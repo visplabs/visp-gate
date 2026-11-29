@@ -95,13 +95,38 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The demo without a clone: the file that each release carries, made
+      # twice to show it comes out the same, and both Compose files checked.
+      - name: Demo Compose files
+        id: demo
+        run: |
+          bash scripts/demo-compose.sh "$RUNNER_TEMP/demo-a.yml"
+          bash scripts/demo-compose.sh "$RUNNER_TEMP/demo-b.yml"
+          cmp "$RUNNER_TEMP/demo-a.yml" "$RUNNER_TEMP/demo-b.yml"
+          mkdir "$RUNNER_TEMP/demo"
+          mv "$RUNNER_TEMP/demo-a.yml" "$RUNNER_TEMP/demo/visp-gate-demo.yml"
+          docker compose -f "$RUNNER_TEMP/demo/visp-gate-demo.yml" config -q
+          docker compose -f deploy/demo/docker-compose.yml config -q
+          image=$(sed -n 's|^    image: \(ghcr.io/.*/visp-gate:.*\)$|\1|p' deploy/demo/docker-compose.yml)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
+      # Loaded under the name the demo files use, so the demo below runs this
+      # build and pulls nothing of the gateway.
       - uses: docker/build-push-action@v6
         with:
           context: .
           push: false
+          load: true
+          tags: ${{ steps.demo.outputs.image }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # The demo as a visitor starts it, from a directory with nothing but
+      # visp-gate-demo.yml in it. The gateway exited at start in two releases
+      # and nothing here noticed.
+      - name: Demo smoke (visp-gate-demo.yml)
+        working-directory: ${{ runner.temp }}/demo
+        timeout-minutes: 20
+        run: bash "$GITHUB_WORKSPACE/scripts/demo-smoke.sh" visp-gate-demo.yml
   web:
     runs-on: ubuntu-latest
     steps:
