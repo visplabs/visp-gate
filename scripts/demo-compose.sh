@@ -14,18 +14,12 @@
 #   - the file names itself visp-gate-demo.yml, and links to docs/*.md point
 #     at the release's tag on GitHub.
 #
-# It accepts only the shapes the demo needs, and refuses the rest loudly:
-#   - an inlined file must end with exactly one newline after a line that is
-#     not blank, and hold only printable UTF-8 (no CR, no control character,
-#     no U+2028/U+2029, no BOM);
-#   - a service may mount named volumes only (`NAME:/path` or
-#     `NAME:/path:ro`, NAME under the top-level `volumes:`, each a plain
-#     name); no bind mount, no long syntax;
-#   - only the gateway publishes a port, on 127.0.0.1;
-#   - only `init` builds, with `context: .` and `dockerfile_inline`;
-#   - no network_mode, privileged, cap_add, devices, pid, ipc, userns_mode,
-#     volumes_from, env_file, include, extends, secrets, develop or file;
-#   - the tools image is visp-gate-demo-tools:<the gateway's version>.
+# It refuses what it cannot carry exactly: an inlined file must end with
+# exactly one newline after a line that is not blank, and hold only printable
+# UTF-8 (no CR, no control character, no U+2028/U+2029, no BOM). It also
+# requires the tools image to be visp-gate-demo-tools:<the gateway's
+# version>, so that each release builds its own. It does not judge what the
+# services do: scripts/demo-smoke.sh checks that on Compose's own model.
 # Nothing is written, to a file or to standard output, unless the whole file
 # is good. The same checkout always gives the same bytes. It needs bash and
 # python3 3.6 or newer (standard library only), and no network.
@@ -49,13 +43,6 @@ REPOSITORY = "https://github.com/visplabs/visp-gate"
 CHECKOUT_NAME = "deploy/demo/docker-compose.yml"
 GATEWAY_BUILD = "    build: ../.."
 CONTENT_INDENT = " " * 6  # `content:` sits at 4; `|2` puts its text at 6.
-FORBIDDEN = {
-    "network_mode", "privileged", "cap_add", "devices", "pid", "ipc", "userns_mode",
-    "volumes_from", "env_file", "include", "extends", "secrets", "develop", "file",
-    "dockerfile", "label_file", "models",
-}
-KEY = re.compile(r"^(?P<indent> *)(?P<dash>- )?(?P<key>[A-Za-z_<][\w.<-]*):(?: +(?P<value>.*))?$")
-SHORT_VOLUME = re.compile(r"(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]*):(?P<target>/[^:]*)(?::ro)?")
 
 
 def fail(message):
@@ -115,110 +102,6 @@ def retarget(line, version):
     return DOC_LINK.sub(lambda m: f"{REPOSITORY}/blob/v{version}/{m.group(0)}", line)
 
 
-def unquote(item):
-    item = item.strip()
-    if len(item) >= 2 and item[0] == item[-1] and item[0] in "'\"":
-        return item[1:-1]
-    return item
-
-
-def flow_items(value, number):
-    items = [item.strip() for item in value[1:-1].split(",") if item.strip()]
-    if not (value.startswith("[") and value.endswith("]")) or any(item.startswith("{") for item in items):
-        fail(f"line {number} of the output: write the list as ['a', 'b'] of plain strings: {value}")
-    return [unquote(item) for item in items]
-
-
-def check_shape(out, version):
-    """Refuses every shape the demo does not need (see the top of the script)."""
-    def refuse(number, message):
-        fail(f"line {number} of the output: {message}: {out[number - 1][0].strip()}")
-
-    top = service = key4 = None
-    scalar = None  # indentation of the key whose block scalar body follows
-    named, mounts, ports, tools_images = set(), [], [], 0
-    volume_block = ports_block = False
-    for number, (line, is_yaml) in enumerate(out, start=1):
-        if not is_yaml:
-            continue
-        stripped = line.strip()
-        indent = len(line) - len(line.lstrip(" "))
-        if scalar is not None:
-            if stripped == "" or indent > scalar:
-                continue
-            scalar = None
-        if stripped == "" or stripped.startswith("#"):
-            continue
-        if re.search(r"(^|: |- )[|>][0-9+-]*$", stripped):
-            scalar = indent
-        if (volume_block or ports_block) and indent > 4:
-            if not re.match(r"^ {6}- \S", line) or re.match(r"^ {6}- [\w-]+: ", line):
-                refuse(number, "only short items (`- NAME:/path`) are allowed here")
-            (mounts if volume_block else ports).append((number, service, unquote(stripped[2:])))
-            continue
-        volume_block = ports_block = False
-        match = KEY.match(line)
-        if not match:
-            continue
-        key, value = match["key"], (match["value"] or "").strip()
-        level = len(match["indent"]) + (2 if match["dash"] else 0)
-        if key in FORBIDDEN:
-            refuse(number, f"`{key}:` is not allowed in the one file")
-        if level == 0:
-            top, service, key4 = key, None, None
-            continue
-        if top == "volumes":
-            if level != 2 or value:
-                refuse(number, "a volume must be a plain name, with no driver or options")
-            named.add(key)
-        elif top == "configs":
-            if not ((level == 2 and not value) or (level == 4 and key == "content")):
-                refuse(number, "a config may have `content:` only")
-        elif top == "services":
-            if level == 2:
-                service, key4 = key, None
-                continue
-            if level == 4:
-                key4 = key
-                if key == "volumes":
-                    if value:
-                        mounts.extend((number, service, item) for item in flow_items(value, number))
-                    else:
-                        volume_block = True
-                elif key == "ports":
-                    if service != "gateway":
-                        refuse(number, "only the gateway publishes a port")
-                    if value:
-                        ports.extend((number, service, item) for item in flow_items(value, number))
-                    else:
-                        ports_block = True
-                elif key == "build" and (service != "init" or value):
-                    refuse(number, "only `init` builds, from `context: .` and `dockerfile_inline`")
-                continue
-            if key4 == "build" and level == 6:
-                if not ((key == "context" and value == ".") or key == "dockerfile_inline"):
-                    refuse(number, "only `context: .` and `dockerfile_inline` are allowed in the build")
-        elif top and top.startswith("x-"):
-            if key == "image" and level == 2:
-                if value != f"visp-gate-demo-tools:{version}":
-                    refuse(number, f"the tools image must be visp-gate-demo-tools:{version}, the gateway's version")
-                tools_images += 1
-            elif level == 2 and key != "image":
-                refuse(number, "an x- block may hold `image:` only")
-        if key == "volumes" and not (level == 0 or (top == "services" and level == 4)):
-            refuse(number, "`volumes:` belongs under a service or at the top level only")
-    if tools_images != 1:
-        fail(f"{CHECKOUT_NAME}: needs exactly one `image: visp-gate-demo-tools:{version}` in an x- block (found {tools_images})")
-    for number, owner, item in mounts:
-        found = SHORT_VOLUME.fullmatch(item)
-        if not found or found["name"] not in named:
-            fail(f"line {number} of the output: service {owner} mounts '{item}'; in the one file a service may mount only a named volume (one of: {', '.join(sorted(named))}) as NAME:/path or NAME:/path:ro")
-    for number, owner, item in ports:
-        if not item.startswith("127.0.0.1:"):
-            fail(f"line {number} of the output: service {owner} publishes '{item}'; publish on 127.0.0.1 only")
-
-
-
 def generate(root):
     demo_dir = os.path.join(root, "deploy", "demo")
     source = read_text(os.path.join(demo_dir, "docker-compose.yml"), CHECKOUT_NAME)
@@ -229,16 +112,16 @@ def generate(root):
         fail(f"{CHECKOUT_NAME}: needs exactly one line '    image: ghcr.io/<owner>/visp-gate:<version>' (found: {found!r})")
     version = found[0]
 
-    out = [  # (line, is YAML of this file rather than inlined content)
-        (f"# visp-gate {version}: the demo in one file. Made by scripts/demo-compose.sh", True),
-        (f"# from {CHECKOUT_NAME} in {REPOSITORY}", True),
-        ("# To change the demo, change that file and make this one again.", True),
-        ("#", True),
+    out = [
+        f"# visp-gate {version}: the demo in one file. Made by scripts/demo-compose.sh",
+        f"# from {CHECKOUT_NAME} in {REPOSITORY}",
+        "# To change the demo, change that file and make this one again.",
+        "#",
     ]
     held, section, builds, contents = [], None, 0, 0
 
     def flush():
-        out.extend((retarget(c, version), True) for c in held)
+        out.extend(retarget(c, version) for c in held)
         held.clear()
 
     for line in source[:-1].split("\n"):
@@ -253,29 +136,29 @@ def generate(root):
             continue
         if line == "configs:":
             held.clear()
-            out.append(("# The files that the services read, inline. Compose reads `$$` as one `$`,", True))
-            out.append(("# so each file arrives in its container byte for byte as in the release.", True))
-            out.append((line, True))
+            out.append("# The files that the services read, inline. Compose reads `$$` as one `$`,")
+            out.append("# so each file arrives in its container byte for byte as in the release.")
+            out.append(line)
             continue
         if section == "configs:" and line.startswith("    file: "):
             flush()
             path = os.path.normpath(os.path.join(demo_dir, line[len("    file: "):]))
             name = os.path.relpath(path, root)
-            lines = block(read_text(path, name), name)
-            out.append((lines[0], True))
-            out.extend((content, False) for content in lines[1:])
+            out.extend(block(read_text(path, name), name))
             contents += 1
             continue
         flush()
-        out.append((retarget(line, version), True))
+        out.append(retarget(line, version))
     flush()
 
     if builds != 1:
         fail(f"{CHECKOUT_NAME}: the gateway needs exactly one line '{GATEWAY_BUILD}', the short form, so that it can be left out (found {builds})")
     if contents < 1:
         fail(f"{CHECKOUT_NAME}: no `file:` under the top-level `configs:`")
-    check_shape(out, version)
-    return "".join(line + "\n" for line, _ in out)
+    tools = re.findall(r"^  image: visp-gate-demo-tools:(\S*)$", source, re.M)
+    if tools != [version]:
+        fail(f"{CHECKOUT_NAME}: needs exactly one line '  image: visp-gate-demo-tools:{version}', the gateway's version (found: {tools!r})")
+    return "".join(line + "\n" for line in out)
 
 
 def main(root, output=None):
