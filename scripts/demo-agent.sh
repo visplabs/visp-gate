@@ -21,7 +21,10 @@ follow=false
 for argument in "$@"; do
   case $argument in
     --follow) follow=true ;;
-    -h | --help) sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help)
+      sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' |
+        sed "s#deploy/demo/docker-compose.yml#${VISP_GATE_DEMO_COMPOSE_FILE:-deploy/demo/docker-compose.yml}#"
+      exit 0 ;;
     *) printf 'Unknown argument: %s (try --help)\n' "$argument" >&2; exit 2 ;;
   esac
 done

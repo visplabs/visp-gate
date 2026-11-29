@@ -164,7 +164,8 @@ docker compose -f deploy/demo/docker-compose.yml down -v
 
 The `Release` workflow checks that the tag matches these versions, publishes
 the image to `ghcr.io/visplabs/visp-gate`, and creates a GitHub release
-with the changelog section and a Linux x86_64 binary.
+with the changelog section, a Linux x86_64 binary and `visp-gate-demo.yml`,
+the demo in one file (`scripts/demo-compose.sh`).
 
 ## Conventions
 

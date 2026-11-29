@@ -17,27 +17,28 @@ use it. In about five minutes, once the images are downloaded, you see:
 data, and it listens on `127.0.0.1` only. Do not put real data behind it. For a
 real installation see [Deployment](deployment.md).
 
-You need Docker with Compose 2.20 or newer and a clone of this repository.
-Nothing else: the scripted agent runs in a container.
+You need Docker with Compose 2.23.1 or newer. Nothing else: no clone, and the
+scripted agent runs in a container.
 
 How long it takes:
 
 - **The first start downloads the released gateway image** and two database
   images. How long that takes depends on your connection.
-- If the released image cannot be downloaded, or if you add `--build`, the
-  gateway is built from your checkout. On a 16-core laptop that took about
-  eight minutes, five of them the Rust build, and it needs several gigabytes
-  of free disk space.
 - Every later start takes about 15 seconds.
 - The walkthrough below takes about five minutes.
 
 ## 1. Start
 
-From the root of the repository:
+In a new, empty directory:
 
 ```sh
-docker compose -f deploy/demo/docker-compose.yml up
+curl -fsSLO https://github.com/visplabs/visp-gate/releases/latest/download/visp-gate-demo.yml && docker compose -f visp-gate-demo.yml up
 ```
+
+`visp-gate-demo.yml` is the whole demo in one Compose file: the services, and
+inline the setup script, the scripted agent and the shop data. Read it before
+you start it if you like. Releases after 0.2.2 carry it; for 0.2.2 and older,
+start the demo from a clone (below).
 
 The command stays in the foreground. It shows the output of one step only, the
 one that sets the demo up through the gateway's public API. When that step is
@@ -53,14 +54,35 @@ The gate is running. Three things to do:
 3. Connect your own agent instead of the script. …
 ```
 
-Leave it running and open a second terminal for the next steps. (To run it
-in the background, add `-d`, and read the output of the setup step with
-`docker compose -f deploy/demo/docker-compose.yml logs seed`.) If port 8080
-is taken, choose another one and use it in every command of this page:
+Leave it running and open a second terminal in the same directory for the
+next steps. (To run it in the background, add `-d`, and read the output of the
+setup step with `docker compose -f visp-gate-demo.yml logs seed`.) If port
+8080 is taken, choose another one and use it in every command of this page:
 
 ```sh
-VISP_GATE_DEMO_PORT=18480 docker compose -f deploy/demo/docker-compose.yml up
+VISP_GATE_DEMO_PORT=18480 docker compose -f visp-gate-demo.yml up
 ```
+
+### From a clone, to change the demo or build from source
+
+```sh
+git clone https://github.com/visplabs/visp-gate.git && cd visp-gate
+docker compose -f deploy/demo/docker-compose.yml up
+```
+
+Then use `-f deploy/demo/docker-compose.yml` in place of
+`-f visp-gate-demo.yml` in every command of this page. The demo reads the
+scripts and the shop data from your checkout: a change to
+`scripts/demo-seed.sh` or `scripts/demo-agent.sh` takes effect at the next
+run, a change to the SQL in `deploy/demo/` after `down -v`.
+
+If the released image cannot be downloaded, or if you add `--build`, the
+gateway is built from your checkout. On a 16-core laptop that took about eight
+minutes, five of them the Rust build, and it needs several gigabytes of free
+disk space.
+
+`scripts/demo-compose.sh` makes `visp-gate-demo.yml` from
+`deploy/demo/docker-compose.yml`.
 
 What the setup step made:
 
@@ -81,7 +103,7 @@ its password.
 ## 2. Watch an agent work through the gate
 
 ```sh
-docker compose -f deploy/demo/docker-compose.yml run --rm agent --follow
+docker compose -f visp-gate-demo.yml run --rm agent --follow
 ```
 
 This plays an agent over the real Model Context Protocol (MCP) endpoint at
@@ -161,7 +183,7 @@ Still in the console, as the reviewer:
 On **Agents → demo-agent**, click **Pause agent**. Then run the agent again:
 
 ```sh
-docker compose -f deploy/demo/docker-compose.yml run --rm agent
+docker compose -f visp-gate-demo.yml run --rm agent
 ```
 
 It fails at its first call: the gateway answers `401` to a paused agent, and
@@ -205,7 +227,7 @@ The setup step prints both of these with the demo's URL and token filled in
 (step 3 of its output). To print them again, with the same token:
 
 ```sh
-docker compose -f deploy/demo/docker-compose.yml run --rm seed
+docker compose -f visp-gate-demo.yml run --rm seed
 ```
 
 Then ask your agent, for example:
@@ -227,7 +249,7 @@ Press Ctrl+C in the first terminal, then remove the containers, the data and
 the demo's master key:
 
 ```sh
-docker compose -f deploy/demo/docker-compose.yml down -v
+docker compose -f visp-gate-demo.yml down -v
 ```
 
 ## What the demo leaves out
@@ -278,11 +300,11 @@ when one did not, and 2 for a wrong command line or a missing token.
 ## If something goes wrong
 
 - **The setup step says the gateway did not become ready.** Read the
-  gateway's log: `docker compose -f deploy/demo/docker-compose.yml logs gateway`.
+  gateway's log: `docker compose -f visp-gate-demo.yml logs gateway`.
 - **"port is already allocated".** Set `VISP_GATE_DEMO_PORT` as shown in step 1.
 - **The agent is refused with `too_many_denials`.** Five refused queries in a
   row stop an agent for up to ten minutes. That is the gate working. Wait, or
-  restart the gateway: `docker compose -f deploy/demo/docker-compose.yml restart gateway`.
+  restart the gateway: `docker compose -f visp-gate-demo.yml restart gateway`.
 - **The agent is refused with 401.** The agent is paused, or the demo was
   removed and started again while an old token was in use. Run the `seed`
   step again; it makes a new token when the old one no longer works.

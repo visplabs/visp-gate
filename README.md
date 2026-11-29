@@ -16,8 +16,16 @@ person has seen what it changes.
 
 ## Quickstart
 
-You need Docker with Compose 2.20 or newer. The demo uses made-up data and
-demo-only passwords, on `127.0.0.1` only.
+You need Docker with Compose 2.23.1 or newer. The demo uses made-up data and
+demo-only passwords, on `127.0.0.1` only. In a new, empty directory:
+
+```sh
+curl -fsSLO https://github.com/visplabs/visp-gate/releases/latest/download/visp-gate-demo.yml && docker compose -f visp-gate-demo.yml up
+```
+
+Releases after 0.2.2 carry `visp-gate-demo.yml`, the demo in one file. Until
+then, or to change the demo, start it from a clone, and use
+`deploy/demo/docker-compose.yml` in place of `visp-gate-demo.yml` below:
 
 ```sh
 git clone https://github.com/visplabs/visp-gate.git && cd visp-gate
@@ -25,10 +33,10 @@ docker compose -f deploy/demo/docker-compose.yml up
 ```
 
 When it prints "The gate is running", watch a scripted agent from a second
-terminal:
+terminal in the same directory:
 
 ```sh
-docker compose -f deploy/demo/docker-compose.yml run --rm agent --follow
+docker compose -f visp-gate-demo.yml run --rm agent --follow
 ```
 
 You see a statement blocked with a hint, a masked column, and an `UPDATE`

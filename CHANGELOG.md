@@ -7,6 +7,19 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+### Added
+
+- The demo starts without a clone. Each release carries `visp-gate-demo.yml`,
+  one Compose file with the setup script, the scripted agent and the shop data
+  inline:
+  `curl -fsSLO https://github.com/visplabs/visp-gate/releases/latest/download/visp-gate-demo.yml && docker compose -f visp-gate-demo.yml up`.
+  `scripts/demo-compose.sh` makes it from `deploy/demo/docker-compose.yml`,
+  which now passes those files to the services as Compose `configs`. The demo
+  needs Compose 2.23.1 or newer (was 2.20).
+- CI starts the demo from `visp-gate-demo.yml` with the image it just built,
+  runs the setup step and the scripted agent, starts it a second time, and
+  removes it (`scripts/demo-smoke.sh`).
+
 ## [0.2.2] - 2026-11-26
 
 ### Changed
