@@ -145,11 +145,13 @@ docker compose -f deploy/demo/docker-compose.yml down -v
 
 `up` returns when the setup step has exited, and exits with 0 even when that
 step failed: read its last line. `scripts/demo-smoke.sh` does all of it and
-more, and fails on the first step that does not behave as the demo says: a
-plain `up` that shows the setup step and returns, the commands and links the
-setup step prints, the six services and nothing else, one published port on
-`127.0.0.1`, no host network, privileged mode or stray bind mount, the files
-in the containers, the agent with and without `--follow`, and a reviewer who
+more, and fails on the first step that does not behave as the demo says:
+Compose's resolved model of the file against an allow-list (the six services,
+a fixed set of keys, the default network, named volumes, one port on
+`127.0.0.1`; the list is in the script), a plain `up` that shows the setup
+step and returns, the commands and links the setup step prints, the ports,
+networks, privileges and bind mounts of the running containers, the files in
+the containers, the agent with and without `--follow`, and a reviewer who
 previews and approves the write through the API, after which exactly three
 orders must have changed. It uses the file's own port, 8080; where 8080 is
 taken, set `VISP_GATE_DEMO_PORT=18480` (or another free port) in front of it.
