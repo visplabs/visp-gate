@@ -32,8 +32,9 @@ git clone https://github.com/visplabs/visp-gate.git && cd visp-gate
 docker compose -f deploy/demo/docker-compose.yml up
 ```
 
-When it prints "The gate is running", watch a scripted agent from a second
-terminal in the same directory:
+The command prints what the setup step did, ending with "The gate is
+running", and returns; the demo keeps running. Then, in the same directory,
+watch a scripted agent:
 
 ```sh
 docker compose -f visp-gate-demo.yml run --rm agent --follow

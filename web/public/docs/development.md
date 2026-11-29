@@ -138,10 +138,23 @@ and exits non-zero when the gate does not behave as the demo says, so it is
 also a test of a running gateway from the outside:
 
 ```sh
-docker compose -f deploy/demo/docker-compose.yml up --build -d
-docker compose -f deploy/demo/docker-compose.yml wait seed
+docker compose -f deploy/demo/docker-compose.yml up
 docker compose -f deploy/demo/docker-compose.yml run --rm agent
 docker compose -f deploy/demo/docker-compose.yml down -v
+```
+
+`up` returns when the setup step has exited, and exits with 0 even when that
+step failed: read its last line. `scripts/demo-smoke.sh` does all of it and
+more, and fails on the first step that does not behave as the demo says: the
+commands and links the setup step prints, ports bound to `127.0.0.1` only,
+the files in the containers, the agent with and without `--follow`, and a
+reviewer who previews and approves the write through the API, after which
+exactly three orders must have changed. CI runs it on `visp-gate-demo.yml`:
+
+```sh
+scripts/demo-smoke.sh deploy/demo/docker-compose.yml   # port 18480
+mkdir -p /tmp/demo && scripts/demo-compose.sh /tmp/demo/visp-gate-demo.yml
+(cd /tmp/demo && "$OLDPWD/scripts/demo-smoke.sh" visp-gate-demo.yml)
 ```
 
 ## Useful scripts

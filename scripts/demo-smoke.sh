@@ -9,14 +9,27 @@
 # directory: the setup step must print its next commands with that path. The
 # gateway image that the file names must already be there (pulled or built).
 #
-# It checks that `up -d` starts everything and the setup step exits 0, that
-# each file the services read is the same, byte for byte, as in this
-# checkout, that the console answers, that the scripted agent passes (without
-# --follow, so it stops at the write that waits for a person), and that a
-# second `up -d` works. Then `down -v`, also when a check fails.
+# It checks that:
+#   - `up -d` starts everything and the setup step exits 0;
+#   - the setup step prints the commands for this file, the console at
+#     http://localhost:$VISP_GATE_DEMO_PORT, and the guide for this kind of
+#     file (docs/DEMO.md in a checkout, the release's page on GitHub for the
+#     one file);
+#   - every published port is bound to 127.0.0.1 only;
+#   - each file the services read is the same, byte for byte, as in this
+#     checkout;
+#   - the console answers at the URL the setup step printed;
+#   - the scripted agent passes without --follow;
+#   - a second `up -d` works and reuses the demo;
+#   - with --follow, the agent waits; the reviewer the setup step printed
+#     signs in, previews and approves the write through the console's API;
+#     the agent prints "executed" and "changed 3 rows" and exits 0; and
+#     exactly the three pending orders of one customer were cancelled.
+# Then `down -v`, also when a check fails. Every wait has its own limit.
 #
 # COMPOSE_PROJECT_NAME (default visp-gate-demo-smoke) and VISP_GATE_DEMO_PORT
-# (default 18480) keep it apart from a demo that is running.
+# (default 18480) keep it apart from a demo that is running. It needs docker,
+# curl and jq.
 set -euo pipefail
 
 [[ $# -eq 1 ]] || { printf 'usage: scripts/demo-smoke.sh COMPOSE_FILE\n' >&2; exit 2; }
@@ -24,16 +37,34 @@ file=$1
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-visp-gate-demo-smoke}
 export VISP_GATE_DEMO_PORT=${VISP_GATE_DEMO_PORT:-18480}
+port=$VISP_GATE_DEMO_PORT
 compose=(docker compose -f "$file")
+for tool in docker curl jq; do command -v "$tool" >/dev/null || { printf 'Missing tool: %s\n' "$tool" >&2; exit 2; }; done
 
-say() { printf '\n== %s\n' "$*"; }
+if [[ $file == deploy/demo/docker-compose.yml ]]; then
+  expected_guide=docs/DEMO.md
+else
+  version=$(sed -n 's|^    image: ghcr.io/[^/]*/visp-gate:\(.*\)$|\1|p' "$file")
+  expected_guide=https://github.com/visplabs/visp-gate/blob/v$version/docs/DEMO.md
+fi
+console=http://localhost:$port
+
+work=$(mktemp -d)
+agent_pid=
+started=$SECONDS
+say() { printf '\n== %s (%ss)\n' "$*" "$((SECONDS - started))"; }
 fail() {
   printf '\nDEMO SMOKE FAILED: %s\n' "$*" >&2
+  [[ -s $work/agent.log ]] && { printf -- '--- the agent with --follow:\n' >&2; cat "$work/agent.log" >&2; }
   "${compose[@]}" ps -a >&2 || true
   "${compose[@]}" logs --no-color --tail 80 gateway seed >&2 || true
   exit 1
 }
-cleanup() { "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; }
+cleanup() {
+  [[ -n $agent_pid ]] && kill "$agent_pid" 2>/dev/null
+  "${compose[@]}" --profile walkthrough down -v --remove-orphans >/dev/null 2>&1 || true
+  rm -rf -- "$work"
+}
 trap cleanup EXIT
 
 # Waits until the setup step has exited and requires exit code 0. (Not
@@ -45,7 +76,12 @@ seed_done() {
     [[ $state == exited* ]] && break
     sleep 1
   done
-  [[ $state == 'exited 0' ]] || fail "the setup step (seed) did not finish with 0 (state: ${state:-none})"
+  [[ $state == 'exited 0' ]] || fail "the setup step (seed) did not finish with 0 in 300 s (state: ${state:-none})"
+}
+# A line that the setup step must have printed, exactly.
+printed() {
+  grep -qxF -- "$1" "$work/seed.log" || fail "the setup step did not print this line: '$1'"
+  printf '   printed: %s\n' "${1#"${1%%[! ]*}"}"
 }
 same_file() {
   local service=$1 target=$2 source=$3 found expected
@@ -54,16 +90,41 @@ same_file() {
   [[ $found == "$expected" ]] || fail "$target in $service differs from $source"
   printf '   %s in %s is %s\n' "$target" "$service" "$source"
 }
+shop() { "${compose[@]}" exec -T demo-postgres psql -U demo -d shop -v ON_ERROR_STOP=1 -tAc "$1"; }
+# One call of the console's API as the reviewer. The answer is left in
+# $work/answer.json; the HTTP status must be the expected one.
+api() {
+  local method=$1 path=$2 expected=$3 body=${4-} status
+  local -a args=(--silent --show-error --max-time 60 --request "$method" --header 'X-Requested-With: vda'
+    --cookie "$work/cookies" --cookie-jar "$work/cookies" --output "$work/answer.json" --write-out '%{http_code}')
+  [[ -n $body ]] && args+=(--header 'Content-Type: application/json' --data-binary "$body")
+  status=$(curl "${args[@]}" "$console/api/v1$path") || fail "$method $path: no answer"
+  [[ $status == "$expected" ]] || fail "$method $path: HTTP $status, expected $expected: $(head -c 600 "$work/answer.json")"
+}
 
-say "up -d ($file, project $COMPOSE_PROJECT_NAME, port $VISP_GATE_DEMO_PORT)"
-timeout 900 "${compose[@]}" up -d || fail 'up -d failed'
+say "up -d ($file, project $COMPOSE_PROJECT_NAME, port $port)"
+timeout 900 "${compose[@]}" up -d || fail 'up -d failed (or took more than 900 s)'
 seed_done
-log=$("${compose[@]}" logs --no-color seed)
-grep -qF "docker compose -f $file run --rm agent --follow" <<< "$log" ||
-  fail "the setup step does not print the agent command for $file"
-grep -qF "docker compose -f $file down -v" <<< "$log" ||
-  fail "the setup step does not print the remove command for $file"
-printf '   the setup step names %s\n' "$file"
+"${compose[@]}" logs --no-color --no-log-prefix seed > "$work/seed.log"
+
+say 'what the setup step printed'
+printed "     docker compose -f $file run --rm agent --follow"
+printed "2. Open the console:  $console"
+printed "Remove everything:  docker compose -f $file down -v"
+printed "Steps and what to look for: $expected_guide"
+reviewer=$(sed -n 's/^ *Sign in as *//p' "$work/seed.log" | head -n 1)
+reviewer_password=$(sed -n 's/^ *Password *//p' "$work/seed.log" | head -n 1)
+[[ -n $reviewer && -n $reviewer_password ]] || fail 'the setup step did not print the reviewer and their password'
+
+say 'published ports'
+# shellcheck disable=SC2046 # one argument per container id
+docker inspect $("${compose[@]}" ps --all --quiet) > "$work/inspect.json"
+jq --exit-status '[.[].HostConfig.PortBindings // {} | to_entries[] | .value[] | .HostIp] | all(. == "127.0.0.1")' \
+  "$work/inspect.json" >/dev/null || fail "a port is published on more than 127.0.0.1: $(jq -c '[.[] | {(.Name): .HostConfig.PortBindings}]' "$work/inspect.json")"
+gateway_ports=$(jq -c '[.[] | select(.Config.Labels["com.docker.compose.service"] == "gateway") | .HostConfig.PortBindings]' "$work/inspect.json")
+[[ $gateway_ports == "[{\"8080/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"$port\"}]}]" ]] ||
+  fail "the gateway should publish 8080 on 127.0.0.1:$port and nothing else: $gateway_ports"
+printf '   only the gateway, on 127.0.0.1:%s\n' "$port"
 
 say 'the files in the containers'
 same_file demo-postgres /docker-entrypoint-initdb.d/001-shop.sql deploy/demo/postgres.sql exec -T
@@ -72,26 +133,76 @@ same_file seed /demo/demo-seed.sh scripts/demo-seed.sh run --rm -T --no-deps --e
 same_file agent /demo/demo-agent.sh scripts/demo-agent.sh run --rm -T --no-deps --entrypoint ''
 
 say 'the console'
-curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:$VISP_GATE_DEMO_PORT/readyz" >/dev/null ||
-  fail "no gateway on port $VISP_GATE_DEMO_PORT"
-page=$(curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:$VISP_GATE_DEMO_PORT/") ||
-  fail "the console does not answer on port $VISP_GATE_DEMO_PORT"
-grep -qi '<html' <<< "$page" || fail "the answer on port $VISP_GATE_DEMO_PORT is not the console"
-printf '   http://127.0.0.1:%s answers\n' "$VISP_GATE_DEMO_PORT"
+curl --fail --silent --show-error --max-time 10 "$console/readyz" >/dev/null || fail "no gateway at $console"
+page=$(curl --fail --silent --show-error --max-time 10 "$console/") || fail "the console does not answer at $console"
+grep -qi '<html' <<< "$page" || fail "the answer at $console is not the console"
+printf '   %s answers\n' "$console"
 
 say 'the scripted agent'
-timeout 300 "${compose[@]}" run --rm -T agent || fail 'the scripted agent failed'
+timeout 300 "${compose[@]}" run --rm -T agent > "$work/agent-once.log" 2>&1 ||
+  { cat "$work/agent-once.log" >&2; fail 'the scripted agent failed (or took more than 300 s)'; }
+grep -qF 'Run this again with --follow' "$work/agent-once.log" || fail 'the scripted agent did not end as the demo says'
+printf '   passed\n'
 
 say 'a second up -d'
-timeout 300 "${compose[@]}" up -d || fail 'the second up -d failed'
+timeout 300 "${compose[@]}" up -d || fail 'the second up -d failed (or took more than 300 s)'
 seed_done
-log=$("${compose[@]}" logs --no-color seed)
-grep -qF 'The database was set up before' <<< "$log" ||
-  fail 'the second setup step did not reuse the demo'
-timeout 300 "${compose[@]}" run --rm -T agent >/dev/null || fail 'the scripted agent failed after the second start'
-printf '   the second start reused the demo, and the agent passed again\n'
+"${compose[@]}" logs --no-color --no-log-prefix seed > "$work/seed.log"
+grep -qF 'The database was set up before' "$work/seed.log" || fail 'the second setup step did not reuse the demo'
+printf '   the setup step reused the demo\n'
+
+say 'a person approves the write (agent with --follow)'
+shop "SELECT id, customer_id, status FROM orders ORDER BY id" > "$work/orders-before" || fail 'cannot read the orders'
+timeout 420 "${compose[@]}" run --rm -T agent --follow > "$work/agent.log" 2>&1 &
+agent_pid=$!
+for _ in $(seq 1 180); do
+  grep -qF 'Waiting for a person to decide' "$work/agent.log" && break
+  kill -0 "$agent_pid" 2>/dev/null || fail 'the agent stopped before it waited for a person'
+  sleep 1
+done
+grep -qF 'Waiting for a person to decide' "$work/agent.log" || fail 'the agent did not wait for a person within 180 s'
+approval=$(sed -n 's/^   request   \([0-9a-f-]\{36\}\)$/\1/p' "$work/agent.log" | tail -n 1)
+customer=$(sed -n 's/^   customer \([0-9]*\) has 3 pending orders$/\1/p' "$work/agent.log" | tail -n 1)
+[[ -n $approval ]] || fail 'the agent did not print its request'
+[[ -n $customer ]] || fail 'the agent did not find a customer with 3 pending orders'
+printf '   the agent waits on request %s (customer %s)\n' "$approval" "$customer"
+
+api POST /auth/login 200 "$(jq -n --arg email "$reviewer" --arg password "$reviewer_password" '{email:$email,password:$password}')"
+api GET "/approvals/$approval" 200
+jq --exit-status '.status == "pending" and .preview == null and .agent.name == "demo-agent"' "$work/answer.json" >/dev/null ||
+  fail "the request should wait for a preview: $(jq -c '{status, preview, agent}' "$work/answer.json")"
+api POST "/approvals/$approval/preview" 200
+jq --exit-status '.preview.affected_rows == 3 and .preview.before.total == 3 and .preview.after.total == 3' "$work/answer.json" >/dev/null ||
+  fail "the preview should show 3 rows before and after: $(jq -c '.preview | {affected_rows, before: .before.total, after: .after.total}' "$work/answer.json")"
+printf '   %s previewed it: 3 rows before and after\n' "$reviewer"
+api POST "/approvals/$approval/approve" 200 '{"note":"demo smoke","run":true}'
+jq --exit-status '.status == "executed" and .receipt.affected_rows == 3' "$work/answer.json" >/dev/null ||
+  fail "approve and run should execute the write on 3 rows: $(jq -c '{status, error, error_code}' "$work/answer.json")"
+printf '   %s approved and ran it: executed, 3 rows\n' "$reviewer"
+api POST /auth/logout 204
+
+# The agent asks every 15 seconds.
+for _ in $(seq 1 90); do kill -0 "$agent_pid" 2>/dev/null || break; sleep 1; done
+kill -0 "$agent_pid" 2>/dev/null && fail 'the agent did not learn the outcome within 90 s'
+if wait "$agent_pid"; then code=0; else code=$?; fi
+agent_pid=
+[[ $code == 0 ]] || fail "the agent with --follow exited with $code"
+grep -qE '^   status +executed' "$work/agent.log" || fail 'the agent did not print the status executed'
+grep -qE '^   changed +3 rows$' "$work/agent.log" || fail 'the agent did not print "changed 3 rows"'
+printf '   the agent printed: executed, changed 3 rows, and exited 0\n'
+
+shop "SELECT id, customer_id, status FROM orders ORDER BY id" > "$work/orders-after" || fail 'cannot read the orders'
+diff "$work/orders-before" "$work/orders-after" > "$work/orders.diff" || true
+found=$(sed -n 's/^> //p' "$work/orders.diff")
+changed=$(grep -c '^[<>]' "$work/orders.diff" || true)
+expected=$(awk -F '|' -v c="$customer" '$2 == c && $3 == "pending" { print $1 "|" $2 "|cancelled" }' "$work/orders-before")
+# Three rows out (as they were) and three in (cancelled), and nothing else.
+[[ $changed == 6 && $(wc -l <<< "$expected") == 3 && $found == "$expected" ]] ||
+  fail "exactly the 3 pending orders of customer $customer should be cancelled; the changed rows are: ${found:-none}"
+printf '   in the database: orders %s cancelled, nothing else changed\n' "$(cut -d '|' -f 1 <<< "$found" | paste -sd ' ')"
 
 say 'down -v'
-"${compose[@]}" down -v --remove-orphans || fail 'down -v failed'
+"${compose[@]}" --profile walkthrough down -v --remove-orphans || fail 'down -v failed'
 trap - EXIT
-printf '\nDemo smoke passed: %s\n' "$file"
+rm -rf -- "$work"
+printf '\nDemo smoke passed: %s in %ss\n' "$file" "$((SECONDS - started))"

@@ -40,24 +40,26 @@ inline the setup script, the scripted agent and the shop data. Read it before
 you start it if you like. Releases after 0.2.2 carry it; for 0.2.2 and older,
 start the demo from a clone (below).
 
-The command stays in the foreground. It shows the output of one step only, the
-one that sets the demo up through the gateway's public API. When that step is
-done you see:
+The command shows the output of one step only, the one that sets the demo up
+through the gateway's public API, and returns when that step is done. The demo
+keeps running: the gateway, its database and the shop database stay up until
+you remove them (see [Tear down](#tear-down)). At the end you see:
 
 ```text
 The gate is running. Three things to do:
 
-1. Watch an agent work through the gate (it takes a few seconds):
+1. Watch an agent work through the gate. --follow makes it wait while you
+   approve its write in the console (step 2), then print the outcome:
    …
 2. Open the console:  http://localhost:8080
    …
 3. Connect your own agent instead of the script. …
 ```
 
-Leave it running and open a second terminal in the same directory for the
-next steps. (To run it in the background, add `-d`, and read the output of the
-setup step with `docker compose -f visp-gate-demo.yml logs seed`.) If port
-8080 is taken, choose another one and use it in every command of this page:
+Its first two items are steps 2 and 3 of this page. Run the next commands in
+the same directory, in the same terminal. To read this output again:
+`docker compose -f visp-gate-demo.yml logs seed`. If port 8080 is taken,
+choose another one and use it in every command of this page:
 
 ```sh
 VISP_GATE_DEMO_PORT=18480 docker compose -f visp-gate-demo.yml up
@@ -245,8 +247,8 @@ the [API reference](api.md#agent-door-bearer-token-no-session).
 
 ## Tear down
 
-Press Ctrl+C in the first terminal, then remove the containers, the data and
-the demo's master key:
+The demo runs until you remove it. Remove the containers, the data and the
+demo's master key:
 
 ```sh
 docker compose -f visp-gate-demo.yml down -v
@@ -299,8 +301,20 @@ when one did not, and 2 for a wrong command line or a missing token.
 
 ## If something goes wrong
 
+- **`up` ends with `seed-1 exited with code 1`.** The setup step failed; the
+  lines above it say why. `up` itself still exits with 0.
 - **The setup step says the gateway did not become ready.** Read the
   gateway's log: `docker compose -f visp-gate-demo.yml logs gateway`.
+- **`error from registry: unauthorized`, or `pull access denied`, for
+  `ghcr.io/visplabs/visp-gate`.** Docker could not download the gateway image
+  that `visp-gate-demo.yml` names. Check on the
+  [releases page](https://github.com/visplabs/visp-gate/releases) that the
+  release is published, and download its `visp-gate-demo.yml` again. Or start
+  from a clone (see step 1): there Compose builds the gateway from the source
+  when it cannot download the image.
+- **`Additional property content is not allowed`.** Your Docker Compose is
+  older than 2.23.1, which `visp-gate-demo.yml` needs. `docker compose version`
+  shows yours; update Docker.
 - **"port is already allocated".** Set `VISP_GATE_DEMO_PORT` as shown in step 1.
 - **The agent is refused with `too_many_denials`.** Five refused queries in a
   row stop an agent for up to ten minutes. That is the gate working. Wait, or

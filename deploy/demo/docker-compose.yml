@@ -25,6 +25,10 @@ services:
   # `down -v` removes it together with the metadata it encrypts.
   init:
     <<: *tools
+    # Always built here, never pulled: the image exists nowhere else, and a
+    # newer demo file with a changed recipe below gets a new image. The
+    # build cache makes a later start fast.
+    pull_policy: build
     build:
       context: .
       dockerfile_inline: |
@@ -165,6 +169,7 @@ services:
       VISP_GATE_DEMO_PUBLIC_URL: http://localhost:${VISP_GATE_DEMO_PORT:-8080}
       VISP_GATE_AGENT_TOKEN_FILE: /state/agent-token
       VISP_GATE_DEMO_COMPOSE_FILE: deploy/demo/docker-compose.yml
+      VISP_GATE_DEMO_GUIDE: docs/DEMO.md
     entrypoint: [bash, /demo/demo-agent.sh]
 
 volumes:
