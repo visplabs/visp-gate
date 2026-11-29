@@ -28,7 +28,8 @@ jobs:
           done
           grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no $version section"; exit 1; }
           # The release job attaches this file; fail before the image is pushed.
-          bash scripts/demo-compose.sh > /dev/null
+          bash scripts/demo-compose.sh "$RUNNER_TEMP/visp-gate-demo.yml"
+          docker compose -f "$RUNNER_TEMP/visp-gate-demo.yml" config -q
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   binary:
