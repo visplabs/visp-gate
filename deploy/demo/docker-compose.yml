@@ -15,9 +15,12 @@ name: visp-gate-demo
 
 # A small image with bash, curl and jq for the one-shot steps and the scripted
 # agent, and a static shell for the gateway's start (see `gateway` below).
-# `init` builds it; the other services use the image that `init` built.
+# `init` builds it; the other services use the image that `init` built. Its
+# tag is the gateway's version, so each release builds it once from the
+# recipe below, and a later start needs no network. (In a checkout, after a
+# change to the recipe: `up --build`.)
 x-tools: &tools
-  image: visp-gate-demo-tools
+  image: visp-gate-demo-tools:0.2.2
 
 services:
   # Makes the master key at the first start and keeps it in the `state`
@@ -25,10 +28,8 @@ services:
   # `down -v` removes it together with the metadata it encrypts.
   init:
     <<: *tools
-    # Always built here, never pulled: the image exists nowhere else, and a
-    # newer demo file with a changed recipe below gets a new image. The
-    # build cache makes a later start fast.
-    pull_policy: build
+    # Built here when it is missing, never pulled: no registry holds it.
+    pull_policy: never
     build:
       context: .
       dockerfile_inline: |
