@@ -16,18 +16,11 @@ change the API and storage schema; migrations run automatically at startup.
   `scripts/demo-compose.sh` makes it from `deploy/demo/docker-compose.yml`,
   which now passes those files to the services as Compose `configs`. The demo
   needs Compose 2.23.1 or newer (was 2.20).
-- CI runs `scripts/demo-smoke.sh` on `visp-gate-demo.yml` with the image it
-  just built. It checks Compose's resolved model of the file against an
-  allow-list: the six services, a fixed set of keys, the default network
-  only, named volumes only, and one port, the gateway's 8080 on `127.0.0.1`.
-  It starts the demo with a plain `up` on the file's own port and requires the
-  setup step's output and exit 0; checks the lines the setup step prints, the
-  published ports, networks, privileges and bind mounts of the running
-  containers, and the four inlined files byte for byte; runs the scripted
-  agent; starts the demo a second time; approves the agent's write as the
-  reviewer through the API and requires that exactly the three pending orders
-  of one customer were cancelled and no other order changed; then removes it
-  all.
+- CI runs the demo from `visp-gate-demo.yml` with the image it just built
+  (`scripts/demo-smoke.sh`). It checks what the file may hold (the six
+  services, named volumes only, one port on `127.0.0.1`), starts the demo the
+  way a visitor does, runs the scripted agent, approves the agent's write as
+  the reviewer, and requires that exactly the three promised orders changed.
 
 ### Fixed
 
