@@ -40,10 +40,13 @@ inline the setup script, the scripted agent and the shop data. Read it before
 you start it if you like. Releases after 0.2.2 carry it; for 0.2.2 and older,
 start the demo from a clone (below).
 
-The command shows the output of one step only, the one that sets the demo up
-through the gateway's public API, and returns when that step is done. The demo
-keeps running: the gateway, its database and the shop database stay up until
-you remove them (see [Tear down](#tear-down)). At the end you see:
+The first start downloads the images and builds a small tools image, and
+shows that progress. Then the command shows the output of one step only, the
+one that sets the demo up through the gateway's public API, each line starting
+with `seed-1  |`, and returns when that step is done; its last line is
+`seed-1 exited with code 0`. The demo keeps running: the gateway, its database
+and the shop database stay up until you remove them (see
+[Tear down](#tear-down)). The setup step prints:
 
 ```text
 The gate is running. Three things to do:
@@ -307,6 +310,12 @@ when one did not, and 2 for a wrong command line or a missing token.
 
 - **`up` ends with `seed-1 exited with code 1`.** The setup step failed; the
   lines above it say why. `up` itself still exits with 0.
+- **`DEMO SEED FAILED: POST /auth/login: expected HTTP 200, received 429`.**
+  The gateway allows ten sign-ins with one email from one address in 15
+  minutes, and each start of the demo signs in once. Wait 15 minutes after the
+  first of those sign-ins, or restart the gateway, which forgets the count:
+  `docker compose -f visp-gate-demo.yml restart gateway`, then
+  `docker compose -f visp-gate-demo.yml run --rm seed`.
 - **The setup step says the gateway did not become ready.** Read the
   gateway's log: `docker compose -f visp-gate-demo.yml logs gateway`.
 - **`error from registry: unauthorized`, or `pull access denied`, for

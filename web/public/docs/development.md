@@ -145,14 +145,18 @@ docker compose -f deploy/demo/docker-compose.yml down -v
 
 `up` returns when the setup step has exited, and exits with 0 even when that
 step failed: read its last line. `scripts/demo-smoke.sh` does all of it and
-more, and fails on the first step that does not behave as the demo says: the
-commands and links the setup step prints, ports bound to `127.0.0.1` only,
-the files in the containers, the agent with and without `--follow`, and a
-reviewer who previews and approves the write through the API, after which
-exactly three orders must have changed. CI runs it on `visp-gate-demo.yml`:
+more, and fails on the first step that does not behave as the demo says: a
+plain `up` that shows the setup step and returns, the commands and links the
+setup step prints, the six services and nothing else, one published port on
+`127.0.0.1`, no host network, privileged mode or stray bind mount, the files
+in the containers, the agent with and without `--follow`, and a reviewer who
+previews and approves the write through the API, after which exactly three
+orders must have changed. It uses the file's own port, 8080; where 8080 is
+taken, set `VISP_GATE_DEMO_PORT=18480` (or another free port) in front of it.
+CI runs it on `visp-gate-demo.yml`, on port 8080:
 
 ```sh
-scripts/demo-smoke.sh deploy/demo/docker-compose.yml   # port 18480
+scripts/demo-smoke.sh deploy/demo/docker-compose.yml
 mkdir -p /tmp/demo && scripts/demo-compose.sh /tmp/demo/visp-gate-demo.yml
 (cd /tmp/demo && "$OLDPWD/scripts/demo-smoke.sh" visp-gate-demo.yml)
 ```
@@ -169,7 +173,9 @@ mkdir -p /tmp/demo && scripts/demo-compose.sh /tmp/demo/visp-gate-demo.yml
 
 1. Set the new version in `Cargo.toml` (`workspace.package.version`),
    `web/package.json`, `version`, `appVersion` and `image.tag` in the Helm
-   chart, and the gateway image tag in `deploy/demo/docker-compose.yml`, then
+   chart, and the gateway and tools image tags in
+   `deploy/demo/docker-compose.yml` (`scripts/demo-compose.sh` refuses a tools
+   tag that is not the gateway's version), then
    run `cargo check` to update `Cargo.lock`.
 2. Move the `Unreleased` entries in `CHANGELOG.md` under the new version and
    date, and update the comparison links at the bottom.

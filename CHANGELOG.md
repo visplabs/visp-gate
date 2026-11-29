@@ -17,7 +17,9 @@ change the API and storage schema; migrations run automatically at startup.
   which now passes those files to the services as Compose `configs`. The demo
   needs Compose 2.23.1 or newer (was 2.20).
 - CI starts the demo from `visp-gate-demo.yml` with the image it just built,
-  checks what the setup step prints and that only `127.0.0.1` is published,
+  with a plain `up` on the file's own port, checks what the setup step prints,
+  that the gateway's port on `127.0.0.1` is the only one published and that
+  no container has host networking, privileged mode or a bind mount,
   runs the scripted agent, starts the demo a second time, approves the
   agent's write as the reviewer through the API, checks that exactly three
   orders changed, and removes it all (`scripts/demo-smoke.sh`).
@@ -27,9 +29,10 @@ change the API and storage schema; migrations run automatically at startup.
 - The demo guide says what `up` does: it prints the setup step and returns,
   and the demo keeps running until `down -v`. It no longer says to keep a
   first terminal open or to press Ctrl+C.
-- The demo's small tools image is always built, never pulled, so a start no
-  longer opens with "pull access denied for visp-gate-demo-tools", and a newer
-  demo file never runs on an older tools image.
+- The demo's small tools image is tagged with the release's version and is
+  built, never pulled: a start no longer opens with "pull access denied for
+  visp-gate-demo-tools", a later start needs no network and does not restart
+  the gateway, and a newer release never runs on an older tools image.
 
 ## [0.2.2] - 2026-11-26
 

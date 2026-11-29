@@ -10,38 +10,50 @@
 # gateway image that the file names must already be there (pulled or built).
 #
 # It checks that:
-#   - `up -d` starts everything and the setup step exits 0;
+#   - a plain `up`, as a visitor runs it (no -d, no terminal), shows the
+#     setup step, returns by itself, and exits 0, and the setup step exited 0;
 #   - the setup step prints the commands for this file, the console at
-#     http://localhost:$VISP_GATE_DEMO_PORT, and the guide for this kind of
-#     file (docs/DEMO.md in a checkout, the release's page on GitHub for the
-#     one file);
-#   - every published port is bound to 127.0.0.1 only;
+#     http://localhost:PORT, and the guide for this kind of file
+#     (docs/DEMO.md in a checkout, the release's page on GitHub for the one
+#     file);
+#   - the file defines exactly the demo's six services, and none of them
+#     uses a network mode, privileged mode, an added capability or a mount
+#     that is not a named volume;
+#   - across all the project's containers: the only published port is the
+#     gateway's 8080 on 127.0.0.1:PORT; every container is on the project's
+#     network, not privileged, with no added capability; no bind mount except,
+#     in a checkout, its own four config files;
 #   - each file the services read is the same, byte for byte, as in this
 #     checkout;
 #   - the console answers at the URL the setup step printed;
-#   - the scripted agent passes without --follow;
+#   - the scripted agent passes without --follow and names the same console;
 #   - a second `up -d` works and reuses the demo;
 #   - with --follow, the agent waits; the reviewer the setup step printed
 #     signs in, previews and approves the write through the console's API;
 #     the agent prints "executed" and "changed 3 rows" and exits 0; and
-#     exactly the three pending orders of one customer were cancelled.
+#     exactly the three pending orders of one customer were cancelled, and no
+#     other order changed.
 # Then `down -v`, also when a check fails. Every wait has its own limit.
 #
-# COMPOSE_PROJECT_NAME (default visp-gate-demo-smoke) and VISP_GATE_DEMO_PORT
-# (default 18480) keep it apart from a demo that is running. It needs docker,
-# curl and jq.
+# PORT is VISP_GATE_DEMO_PORT when it is set. When it is not, the smoke does
+# not set it either, so the file's own default port and URLs are what is
+# tested, and PORT is 8080, the default the docs name. CI runs it that way;
+# set VISP_GATE_DEMO_PORT on a machine where 8080 is taken.
+# COMPOSE_PROJECT_NAME (default visp-gate-demo-smoke) keeps it apart from a
+# demo that is running. It needs docker, curl and jq.
 set -euo pipefail
 
 [[ $# -eq 1 ]] || { printf 'usage: scripts/demo-smoke.sh COMPOSE_FILE\n' >&2; exit 2; }
 file=$1
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-visp-gate-demo-smoke}
-export VISP_GATE_DEMO_PORT=${VISP_GATE_DEMO_PORT:-18480}
-port=$VISP_GATE_DEMO_PORT
+port=${VISP_GATE_DEMO_PORT:-8080}
 compose=(docker compose -f "$file")
 for tool in docker curl jq; do command -v "$tool" >/dev/null || { printf 'Missing tool: %s\n' "$tool" >&2; exit 2; }; done
 
+checkout=false
 if [[ $file == deploy/demo/docker-compose.yml ]]; then
+  checkout=true
   expected_guide=docs/DEMO.md
 else
   version=$(sed -n 's|^    image: ghcr.io/[^/]*/visp-gate:\(.*\)$|\1|p' "$file")
@@ -51,6 +63,7 @@ console=http://localhost:$port
 
 work=$(mktemp -d)
 agent_pid=
+up_pid=
 started=$SECONDS
 say() { printf '\n== %s (%ss)\n' "$*" "$((SECONDS - started))"; }
 fail() {
@@ -62,6 +75,7 @@ fail() {
 }
 cleanup() {
   [[ -n $agent_pid ]] && kill "$agent_pid" 2>/dev/null
+  [[ -n $up_pid ]] && kill "$up_pid" 2>/dev/null
   "${compose[@]}" --profile walkthrough down -v --remove-orphans >/dev/null 2>&1 || true
   rm -rf -- "$work"
 }
@@ -71,12 +85,12 @@ trap cleanup EXIT
 # `compose wait`: it fails when the container has exited already.)
 seed_done() {
   local state=
-  for _ in $(seq 1 300); do
-    state=$("${compose[@]}" ps --all --format '{{.State}} {{.ExitCode}}' seed)
+  for _ in $(seq 1 600); do
+    state=$("${compose[@]}" ps --all --format '{{.State}} {{.ExitCode}}' seed 2>/dev/null || true)
     [[ $state == exited* ]] && break
     sleep 1
   done
-  [[ $state == 'exited 0' ]] || fail "the setup step (seed) did not finish with 0 in 300 s (state: ${state:-none})"
+  [[ $state == 'exited 0' ]] || fail "the setup step (seed) did not finish with 0 in 600 s (state: ${state:-none})"
 }
 # A line that the setup step must have printed, exactly.
 printed() {
@@ -102,9 +116,22 @@ api() {
   [[ $status == "$expected" ]] || fail "$method $path: HTTP $status, expected $expected: $(head -c 600 "$work/answer.json")"
 }
 
-say "up -d ($file, project $COMPOSE_PROJECT_NAME, port $port)"
-timeout 900 "${compose[@]}" up -d || fail 'up -d failed (or took more than 900 s)'
+say "up, as a visitor runs it ($file, project $COMPOSE_PROJECT_NAME, port $port)"
+timeout 900 "${compose[@]}" up < /dev/null > "$work/up.log" 2>&1 &
+up_pid=$!
 seed_done
+# The setup step has exited; `up` must now return by itself.
+for _ in $(seq 1 60); do kill -0 "$up_pid" 2>/dev/null || break; sleep 1; done
+kill -0 "$up_pid" 2>/dev/null && fail 'up did not return within 60 s after the setup step exited'
+if wait "$up_pid"; then code=0; else code=$?; fi
+up_pid=
+[[ $code == 0 ]] || { tail -n 40 "$work/up.log" >&2; fail "up exited with $code"; }
+sed -n 's/^seed-1 *| //p' "$work/up.log" > "$work/up-seed.log"
+for line in 'The gate is running. Three things to do:' "Steps and what to look for: $expected_guide"; do
+  grep -qxF -- "$line" "$work/up-seed.log" ||
+    { tail -n 20 "$work/up.log" >&2; fail "the output of up does not show this line of the setup step: '$line'"; }
+done
+printf '   up showed the setup step, returned, and exited 0\n'
 "${compose[@]}" logs --no-color --no-log-prefix seed > "$work/seed.log"
 
 say 'what the setup step printed'
@@ -116,15 +143,37 @@ reviewer=$(sed -n 's/^ *Sign in as *//p' "$work/seed.log" | head -n 1)
 reviewer_password=$(sed -n 's/^ *Password *//p' "$work/seed.log" | head -n 1)
 [[ -n $reviewer && -n $reviewer_password ]] || fail 'the setup step did not print the reviewer and their password'
 
-say 'published ports'
+say 'services, ports, networks and mounts'
+"${compose[@]}" --profile walkthrough config --format json > "$work/config.json" || fail 'compose config failed'
+services=$(jq -r '.services | keys | join(" ")' "$work/config.json")
+[[ $services == 'agent demo-postgres gateway init metadata seed' ]] ||
+  fail "the file should define exactly the demo's services; it defines: $services"
+odd=$(jq -c '[.services | to_entries[] | select(.value.network_mode != null or .value.privileged == true
+  or (.value.cap_add // [] | length) > 0 or ([.value.volumes[]? | select(.type != "volume")] | length) > 0) | .key]' "$work/config.json")
+[[ $odd == '[]' ]] || fail "services with a network mode, privileged mode, an added capability or a mount that is not a named volume: $odd"
+# The bind mounts that a checkout may have: its own config files, which
+# Compose binds. The one file has none.
+allowed='[]'
+if [[ $checkout == true ]]; then
+  allowed=$(jq -c --arg root "$root/" '[.configs[].file | select(startswith($root))]' "$work/config.json")
+  [[ $(jq length <<< "$allowed") == 4 ]] || fail "the checkout should give its four files as configs: $allowed"
+fi
 # shellcheck disable=SC2046 # one argument per container id
 docker inspect $("${compose[@]}" ps --all --quiet) > "$work/inspect.json"
-jq --exit-status '[.[].HostConfig.PortBindings // {} | to_entries[] | .value[] | .HostIp] | all(. == "127.0.0.1")' \
-  "$work/inspect.json" >/dev/null || fail "a port is published on more than 127.0.0.1: $(jq -c '[.[] | {(.Name): .HostConfig.PortBindings}]' "$work/inspect.json")"
-gateway_ports=$(jq -c '[.[] | select(.Config.Labels["com.docker.compose.service"] == "gateway") | .HostConfig.PortBindings]' "$work/inspect.json")
-[[ $gateway_ports == "[{\"8080/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"$port\"}]}]" ]] ||
-  fail "the gateway should publish 8080 on 127.0.0.1:$port and nothing else: $gateway_ports"
-printf '   only the gateway, on 127.0.0.1:%s\n' "$port"
+bindings=$(jq -c '[.[] | {service: .Config.Labels["com.docker.compose.service"],
+  ports: (.HostConfig.PortBindings // {} | to_entries | map({(.key): (.value | map(.HostIp + ":" + .HostPort))}) | add)}
+  | select(.ports != null)]' "$work/inspect.json")
+[[ $bindings == "[{\"service\":\"gateway\",\"ports\":{\"8080/tcp\":[\"127.0.0.1:$port\"]}}]" ]] ||
+  fail "the only published port should be the gateway's 8080 on 127.0.0.1:$port; published: $bindings"
+printf '   the only published port: gateway 8080 on 127.0.0.1:%s\n' "$port"
+odd=$(jq -c --arg network "${COMPOSE_PROJECT_NAME}_default" '[.[] | select(.HostConfig.NetworkMode != $network
+  or .HostConfig.Privileged or (.HostConfig.CapAdd // [] | length) > 0) | .Name]' "$work/inspect.json")
+[[ $odd == '[]' ]] || fail "containers off the project network, privileged, or with added capabilities: $odd"
+binds=$(jq -c --argjson allowed "$allowed" '[.[] | .Name as $name | .Mounts[] | select(.Type == "bind")
+  | select(.Source as $source | $allowed | index($source) | not) | {($name): .Source}]' "$work/inspect.json")
+[[ $binds == '[]' ]] || fail "bind mounts that the demo must not have: $binds"
+used=$(jq '[.[].Mounts[] | select(.Type == "bind")] | length' "$work/inspect.json")
+printf '   six services, all on the project network, none privileged; bind mounts: %s\n' "$used"
 
 say 'the files in the containers'
 same_file demo-postgres /docker-entrypoint-initdb.d/001-shop.sql deploy/demo/postgres.sql exec -T
@@ -142,7 +191,9 @@ say 'the scripted agent'
 timeout 300 "${compose[@]}" run --rm -T agent > "$work/agent-once.log" 2>&1 ||
   { cat "$work/agent-once.log" >&2; fail 'the scripted agent failed (or took more than 300 s)'; }
 grep -qF 'Run this again with --follow' "$work/agent-once.log" || fail 'the scripted agent did not end as the demo says'
-printf '   passed\n'
+grep -qxF "Now it is your turn. Open $console/approvals and sign in as" "$work/agent-once.log" ||
+  fail "the scripted agent does not send the person to $console/approvals"
+printf '   passed, and sends the person to %s/approvals\n' "$console"
 
 say 'a second up -d'
 timeout 300 "${compose[@]}" up -d || fail 'the second up -d failed (or took more than 300 s)'
@@ -198,8 +249,8 @@ changed=$(grep -c '^[<>]' "$work/orders.diff" || true)
 expected=$(awk -F '|' -v c="$customer" '$2 == c && $3 == "pending" { print $1 "|" $2 "|cancelled" }' "$work/orders-before")
 # Three rows out (as they were) and three in (cancelled), and nothing else.
 [[ $changed == 6 && $(wc -l <<< "$expected") == 3 && $found == "$expected" ]] ||
-  fail "exactly the 3 pending orders of customer $customer should be cancelled; the changed rows are: ${found:-none}"
-printf '   in the database: orders %s cancelled, nothing else changed\n' "$(cut -d '|' -f 1 <<< "$found" | paste -sd ' ')"
+  fail "exactly the 3 pending orders of customer $customer should be cancelled; the changed orders are: ${found:-none}"
+printf '   in the database: orders %s cancelled, no other order changed\n' "$(cut -d '|' -f 1 <<< "$found" | paste -sd ' ')"
 
 say 'down -v'
 "${compose[@]}" --profile walkthrough down -v --remove-orphans || fail 'down -v failed'
