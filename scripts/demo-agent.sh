@@ -2,13 +2,7 @@
 # Plays an AI agent at the gateway's agent door (Model Context Protocol over
 # HTTP) and prints each step. It is the scripted agent of the five-minute demo
 # (docs/DEMO.md), and it is a test too: it exits non-zero when a step does not
-# behave as the demo says.
-#
-#   docker compose -f deploy/demo/docker-compose.yml run --rm agent [--follow]
-#   VISP_GATE_AGENT_TOKEN=… VISP_GATE_DEMO_URL=http://127.0.0.1:8080 scripts/demo-agent.sh [--follow]
-#
-# --follow  after the write is asked for, wait until a person has approved and
-#           run it, or rejected it, in the console, and print the outcome.
+# behave as the demo says. `--help` prints how to run it.
 #
 # It expects the demo's database and policy (scripts/demo-seed.sh): the shop
 # data, a cap of 50 rows a query, `email` and `phone` protected, the table
@@ -17,11 +11,37 @@ set -euo pipefail
 umask 077
 for tool in curl jq; do command -v "$tool" >/dev/null || { printf 'Missing tool: %s\n' "$tool" >&2; exit 1; }; done
 
+# In the demo's Compose file, VISP_GATE_DEMO_COMPOSE_FILE names that file and
+# VISP_GATE_DEMO_GUIDE the demo's guide.
+usage() {
+  local run
+  if [[ -n ${VISP_GATE_DEMO_COMPOSE_FILE:-} ]]; then
+    run="docker compose -f $VISP_GATE_DEMO_COMPOSE_FILE run --rm agent [--follow]"
+  else
+    run='VISP_GATE_AGENT_TOKEN=… VISP_GATE_DEMO_URL=http://127.0.0.1:8080 scripts/demo-agent.sh [--follow]'
+  fi
+  cat <<TEXT
+Plays an AI agent at the gateway's agent door (Model Context Protocol over
+HTTP) and prints each step. It is the scripted agent of the five-minute demo,
+and it is a test too: it exits non-zero when a step does not behave as the
+demo says.
+
+  $run
+
+--follow  after the write is asked for, wait until a person has approved and
+          run it, or rejected it, in the console, and print the outcome.
+
+It expects what the demo's setup step made: the shop data, a cap of 50 rows a
+query, \`email\` and \`phone\` protected, the table \`payment_cards\` blocked, and
+writes that need an approval. The steps: ${VISP_GATE_DEMO_GUIDE:-docs/DEMO.md}
+TEXT
+}
+
 follow=false
 for argument in "$@"; do
   case $argument in
     --follow) follow=true ;;
-    -h | --help) sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) usage; exit 0 ;;
     *) printf 'Unknown argument: %s (try --help)\n' "$argument" >&2; exit 2 ;;
   esac
 done

@@ -24,6 +24,10 @@ target_db=${VISP_GATE_DEMO_TARGET_DATABASE:-shop}
 target_user=${VISP_GATE_DEMO_TARGET_USER:-shop_gate}
 target_password=${VISP_GATE_DEMO_TARGET_PASSWORD:?Set VISP_GATE_DEMO_TARGET_PASSWORD to the password of the database login}
 token_file=${VISP_GATE_DEMO_TOKEN_FILE:-}
+# The Compose file and the guide that the printed next steps name. The file
+# made by scripts/demo-compose.sh sets its own name and a link to the guide.
+compose_file=${VISP_GATE_DEMO_COMPOSE_FILE:-deploy/demo/docker-compose.yml}
+guide=${VISP_GATE_DEMO_GUIDE:-docs/DEMO.md}
 project_name='Demo shop'
 cluster_name='shop-production'
 agent_name='demo-agent'
@@ -54,7 +58,7 @@ for _ in $(seq 1 120); do
   if curl --fail --silent --max-time 3 "$base_url/readyz" >/dev/null 2>&1; then ready=true; break; fi
   sleep 1
 done
-[[ $ready == true ]] || fail "the gateway at $base_url did not become ready in two minutes; read its log with: docker compose -f deploy/demo/docker-compose.yml logs gateway"
+[[ $ready == true ]] || fail "the gateway at $base_url did not become ready in two minutes; read its log with: docker compose -f $compose_file logs gateway"
 
 call POST /auth/login 200 "$(jq -n --arg email "$admin_email" --arg password "$admin_password" '{email:$email,password:$password}')"
 say "Signed in as $admin_email."
@@ -156,7 +160,7 @@ shown_reviewer_password='(the password you set)'
 [[ $admin_password == demo-admin-local-only ]] && shown_admin_password=$admin_password
 [[ $reviewer_password == demo-reviewer-local-only ]] && shown_reviewer_password=$reviewer_password
 if [[ ${VISP_GATE_DEMO_URL:-} == http://gateway:8080 ]]; then
-  agent_command='docker compose -f deploy/demo/docker-compose.yml run --rm agent --follow'
+  agent_command="docker compose -f $compose_file run --rm agent --follow"
 else
   agent_command="VISP_GATE_DEMO_URL=$base_url VISP_GATE_AGENT_TOKEN_FILE=${token_file:-<token file>} bash scripts/demo-agent.sh --follow"
 fi
@@ -207,6 +211,6 @@ The gate is running. Three things to do:
 
    This token is valid for 7 days, for this demo only.
 
-Remove everything:  docker compose -f deploy/demo/docker-compose.yml down -v
-Steps and what to look for: docs/DEMO.md
+Remove everything:  docker compose -f $compose_file down -v
+Steps and what to look for: $guide
 TEXT

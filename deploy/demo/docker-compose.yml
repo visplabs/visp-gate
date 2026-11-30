@@ -9,15 +9,18 @@
 #  Agent:   docker compose -f deploy/demo/docker-compose.yml run --rm agent --follow
 #  Remove:  docker compose -f deploy/demo/docker-compose.yml down -v
 #
-#  The steps are in docs/DEMO.md. Needs Docker Compose 2.20 or newer.
+#  The steps are in docs/DEMO.md. Needs Docker Compose 2.23.1 or newer.
 # ============================================================================
 name: visp-gate-demo
 
 # A small image with bash, curl and jq for the one-shot steps and the scripted
 # agent, and a static shell for the gateway's start (see `gateway` below).
-# `init` builds it; the other services use the image that `init` built.
+# `init` builds it; the other services use the image that `init` built. Its
+# tag is the gateway's version, so each release builds it once from the
+# recipe below, and a later start needs no network. (In a checkout, after a
+# change to the recipe: `up --build`.)
 x-tools: &tools
-  image: visp-gate-demo-tools
+  image: visp-gate-demo-tools:0.2.2
 
 services:
   # Makes the master key at the first start and keeps it in the `state`
@@ -25,6 +28,8 @@ services:
   # `down -v` removes it together with the metadata it encrypts.
   init:
     <<: *tools
+    # Built here when it is missing, never pulled: no registry holds it.
+    pull_policy: never
     build:
       context: .
       dockerfile_inline: |
@@ -78,8 +83,9 @@ services:
     volumes:
       # A named volume, so that `down -v` removes the data with the rest.
       - shop:/var/lib/postgresql/data
-      - ./postgres.sql:/docker-entrypoint-initdb.d/001-shop.sql:ro
-      - ./postgres-gate.sql:/docker-entrypoint-initdb.d/002-gate.sql:ro
+    configs:
+      - {source: shop-sql, target: /docker-entrypoint-initdb.d/001-shop.sql}
+      - {source: shop-gate-sql, target: /docker-entrypoint-initdb.d/002-gate.sql}
     healthcheck:
       # Over TCP: the server that loads the data listens on a socket only.
       test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U demo -d shop']
@@ -88,10 +94,12 @@ services:
       retries: 60
 
   gateway:
-    # The released image. If it cannot be pulled, Compose builds the gateway
-    # from this checkout; `up --build` always builds it from this checkout.
+    # The released image.
     image: ghcr.io/visplabs/visp-gate:0.2.2
     pull_policy: missing
+    # If the image cannot be pulled, Compose builds the gateway from this
+    # checkout; `up --build` always builds it from this checkout. The file
+    # without a clone has no build (scripts/demo-compose.sh drops it).
     build: ../..
     attach: false
     ports: ['127.0.0.1:${VISP_GATE_DEMO_PORT:-8080}:8080']
@@ -128,9 +136,8 @@ services:
   seed:
     <<: *tools
     pull_policy: never
-    volumes:
-      - state:/state
-      - ../../scripts/demo-seed.sh:/demo/demo-seed.sh:ro
+    volumes: ['state:/state']
+    configs: [{source: demo-seed, target: /demo/demo-seed.sh}]
     environment:
       VISP_GATE_DEMO_URL: http://gateway:8080
       VISP_GATE_DEMO_PUBLIC_URL: http://localhost:${VISP_GATE_DEMO_PORT:-8080}
@@ -142,6 +149,9 @@ services:
       VISP_GATE_DEMO_TARGET_USER: shop_gate
       VISP_GATE_DEMO_TARGET_PASSWORD: demo-local-only
       VISP_GATE_DEMO_TOKEN_FILE: /state/agent-token
+      # The commands that the seed step prints name this file.
+      VISP_GATE_DEMO_COMPOSE_FILE: deploy/demo/docker-compose.yml
+      VISP_GATE_DEMO_GUIDE: docs/DEMO.md
     command: [bash, /demo/demo-seed.sh]
     depends_on:
       gateway: {condition: service_healthy}
@@ -153,16 +163,35 @@ services:
     <<: *tools
     pull_policy: never
     profiles: [walkthrough]
-    volumes:
-      - state:/state:ro
-      - ../../scripts/demo-agent.sh:/demo/demo-agent.sh:ro
+    volumes: ['state:/state:ro']
+    configs: [{source: demo-agent, target: /demo/demo-agent.sh}]
     environment:
       VISP_GATE_DEMO_URL: http://gateway:8080
       VISP_GATE_DEMO_PUBLIC_URL: http://localhost:${VISP_GATE_DEMO_PORT:-8080}
       VISP_GATE_AGENT_TOKEN_FILE: /state/agent-token
+      VISP_GATE_DEMO_COMPOSE_FILE: deploy/demo/docker-compose.yml
+      VISP_GATE_DEMO_GUIDE: docs/DEMO.md
     entrypoint: [bash, /demo/demo-agent.sh]
 
 volumes:
   metadata:
   shop:
   state:
+
+# The files that the services read, from this checkout: a change to a script
+# takes effect at the next run.
+#
+# scripts/demo-compose.sh makes visp-gate-demo.yml from this file, the demo in
+# one file that needs no clone; each release carries it. It puts the content
+# of each file below in place of its `file:` line, and leaves out the
+# gateway's `build:` with the comment above it. So a file that a service reads
+# belongs here, not in a bind mount.
+configs:
+  demo-seed:
+    file: ../../scripts/demo-seed.sh
+  demo-agent:
+    file: ../../scripts/demo-agent.sh
+  shop-sql:
+    file: ./postgres.sql
+  shop-gate-sql:
+    file: ./postgres-gate.sql

@@ -27,6 +27,9 @@ jobs:
             fi
           done
           grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no $version section"; exit 1; }
+          # The release job attaches this file; fail before the image is pushed.
+          bash scripts/demo-compose.sh "$RUNNER_TEMP/visp-gate-demo.yml"
+          docker compose -f "$RUNNER_TEMP/visp-gate-demo.yml" config -q
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   binary:
@@ -96,6 +99,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
+          # The demo in one file, for a start without a clone (docs/DEMO.md).
+          bash scripts/demo-compose.sh visp-gate-demo.yml
           awk -v v="$VERSION" '
             $0 ~ "^## \\[" v "\\]" {on=1; next}
             on && /^## \[/ {exit}
@@ -105,7 +110,9 @@ jobs:
           # The backticks are Markdown, not a command.
           # shellcheck disable=SC2016
           printf '\nDocker image: `%s:%s`\n' "$IMAGE" "$VERSION" >> notes.md
+          # shellcheck disable=SC2016
+          printf '\nDemo without a clone: download `visp-gate-demo.yml`, then `docker compose -f visp-gate-demo.yml up`.\n' >> notes.md
           prerelease=""
           [[ $VERSION == *-* ]] && prerelease="--prerelease"
           gh release create "$GITHUB_REF_NAME" --title "v$VERSION" --notes-file notes.md \
-            $prerelease visp-gate-*.tar.gz*
+            $prerelease visp-gate-*.tar.gz* visp-gate-demo.yml
