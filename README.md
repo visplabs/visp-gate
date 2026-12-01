@@ -23,8 +23,8 @@ demo-only passwords, on `127.0.0.1` only. In a new, empty directory:
 curl -fsSLO https://github.com/visplabs/visp-gate/releases/latest/download/visp-gate-demo.yml && docker compose -f visp-gate-demo.yml up
 ```
 
-Releases after 0.2.2 carry `visp-gate-demo.yml`, the demo in one file. Until
-then, or to change the demo, start it from a clone, and use
+Releases after 0.2.2 carry `visp-gate-demo.yml`, the demo in one file. To
+change the demo, start it from a clone, and use
 `deploy/demo/docker-compose.yml` in place of `visp-gate-demo.yml` below:
 
 ```sh
@@ -161,7 +161,7 @@ docker run -p 8080:8080 \
   -e VISP_GATE_MASTER_KEY \
   -e VISP_GATE_BOOTSTRAP_ADMIN_EMAIL=you@example.com \
   -e VISP_GATE_BOOTSTRAP_ADMIN_PASSWORD \
-  ghcr.io/visplabs/visp-gate:0.2.2 serve
+  ghcr.io/visplabs/visp-gate:0.2.3 serve
 ```
 
 Kubernetes, with the chart in this repository:
