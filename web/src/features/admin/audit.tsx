@@ -25,15 +25,27 @@ import { RelativeTime } from '../../components/ui/time';
 import { csvCell, download, formatTime, message } from '../../lib/utils';
 import { dayLabel } from '../../lib/activity';
 import {
+  actionNames,
+  actionScope,
+  auditActionFilter,
   auditSummary,
   integrityView,
   problemPlace,
   verificationText,
   verifyRefusal,
 } from '../../lib/audit';
+import { ActionFilter } from './audit-action-filter';
 export function AuditPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const action = searchParams.get('action') ?? '',
+  const actionFilter = useMemo(
+    () =>
+      auditActionFilter({
+        exact: searchParams.get('action'),
+        start: searchParams.get('action_start'),
+      }),
+    [searchParams],
+  );
+  const action = actionFilter.text,
     actor = searchParams.get('actor_id') ?? 'all',
     from = searchParams.get('from') ?? '',
     to = searchParams.get('to') ?? '';
@@ -46,15 +58,37 @@ export function AuditPage() {
     setSearchParams(next, { replace: true });
   };
   const setActor = (value: string) => update('actor_id', value);
-  // The server matches actions exactly, so wait for typing to pause before querying.
+  // A name chosen from the list is filtered by the server; typed text
+  // matches the start of the name in loaded events once typing pauses.
   const [actionInput, setActionInput] = useState(action);
-  const updateRef = useRef(update);
-  updateRef.current = update;
-  useEffect(() => setActionInput(action), [action]);
+  // What this field put in the address and has not seen come back yet.
+  const wrote = useRef<string[]>([]);
+  const setAction = (key: 'action' | 'action_start', value: string) => {
+    const text = value.trim();
+    if (text !== action) wrote.current.push(text);
+    const next = new URLSearchParams(searchParams);
+    next.delete('action');
+    next.delete('action_start');
+    if (text) next.set(key, text);
+    next.delete('cursor');
+    next.delete('event');
+    setSearchParams(next, { replace: true });
+  };
+  const setActionRef = useRef(setAction);
+  setActionRef.current = setAction;
+  // The address is put into the field only when something else changed it
+  // (a link, Back, Clear filters). The field's own text coming back is
+  // older than the field: echoing it would undo the keys pressed since,
+  // and a space typed last.
   useEffect(() => {
-    if (actionInput === action) return;
+    const own = wrote.current.lastIndexOf(action);
+    wrote.current = own < 0 ? [] : wrote.current.slice(own + 1);
+    if (own < 0) setActionInput(action);
+  }, [action]);
+  useEffect(() => {
+    if (actionInput.trim() === action) return;
     const timer = setTimeout(
-      () => updateRef.current('action', actionInput.trim()),
+      () => setActionRef.current('action_start', actionInput),
       300,
     );
     return () => clearTimeout(timer);
@@ -62,11 +96,12 @@ export function AuditPage() {
   const users = useResource<{ items: User[] }>('/users');
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
   const sentinel = useRef<HTMLDivElement>(null);
+  const serverAction = actionFilter.server;
   const query = useInfiniteQuery({
-    queryKey: ['api', 'audit', action, actor, searchParams.get('cursor')],
+    queryKey: ['api', 'audit', serverAction, actor, searchParams.get('cursor')],
     queryFn: ({ pageParam, signal }) =>
       request<{ items: AuditEvent[]; next_cursor: string | null }>(
-        `/audit${params({ action, actor_id: actor === 'all' ? undefined : actor, limit: 50, cursor: pageParam })}`,
+        `/audit${params({ action: serverAction, actor_id: actor === 'all' ? undefined : actor, limit: 50, cursor: pageParam })}`,
         { signal },
       ),
     initialPageParam: searchParams.get('cursor') as string | null,
@@ -78,13 +113,22 @@ export function AuditPage() {
     isFetchNextPageError,
     fetchNextPage,
   } = query;
+  // While loaded events are filtered here (an action's start, a date
+  // range), more pages are loaded on request only: few matches would keep
+  // the end of the list in view and load the whole log.
+  const filteredHere = actionFilter.prefix || !!from || !!to;
+  // Read when the observer answers: the list can shrink into view before
+  // the effect below has stopped watching.
+  const filteredRef = useRef(filteredHere);
+  filteredRef.current = filteredHere;
   useEffect(() => {
     const element = sentinel.current;
-    if (!element) return;
+    if (!element || filteredHere) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (
           entries.some((entry) => entry.isIntersecting) &&
+          !filteredRef.current &&
           hasNextPage &&
           !isFetchingNextPage &&
           !isFetchNextPageError
@@ -95,15 +139,30 @@ export function AuditPage() {
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+  }, [
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    fetchNextPage,
+    filteredHere,
+  ]);
   const loaded = useMemo(
       () => query.data?.pages.flatMap((page) => page.items) ?? [],
       [query.data],
     ),
     items = useMemo(
-      () => loaded.filter((event) => inDateRange(event.created_at, from, to)),
-      [loaded, from, to],
+      () =>
+        loaded.filter(
+          (event) =>
+            actionFilter.matches(event.action) &&
+            inDateRange(event.created_at, from, to),
+        ),
+      [loaded, from, to, actionFilter],
     );
+  const actionChoices = useMemo(
+    () => actionNames(loaded.map((event) => event.action)),
+    [loaded],
+  );
   const eventLinks = useMemo(
     () =>
       Object.fromEntries(
@@ -177,11 +236,15 @@ export function AuditPage() {
       </div>
       <Integrity />
       <div className="filterbar">
-        <input
+        <ActionFilter
           value={actionInput}
-          onChange={(e) => setActionInput(e.target.value)}
-          aria-label="Filter audit action"
-          placeholder="Filter action, e.g. query.execute"
+          names={actionChoices}
+          onType={setActionInput}
+          onPick={(name) => {
+            setActionInput(name);
+            setAction('action', name);
+          }}
+          describedBy="audit-action-help"
         />
         <Picker
           value={actor}
@@ -219,6 +282,17 @@ export function AuditPage() {
           : !query.data
             ? 'Count unavailable.'
             : `${items.length} matching of ${loaded.length} loaded events. Export includes these rows only.`}
+        <span id="audit-action-help">
+          {actionScope(actionFilter, {
+            more: query.hasNextPage,
+            linked: !!searchParams.get('cursor'),
+            actor:
+              actor === 'all'
+                ? null
+                : (users.data?.items.find((user) => user.id === actor)?.name ??
+                  'the chosen actor'),
+          })}
+        </span>
       </p>
       {query.isPending ? (
         <Skeleton />
@@ -297,7 +371,10 @@ export function AuditPage() {
                         <SealMark sealed={event.sealed} />
                       </td>
                       <td>
-                        <details open={searchParams.get('event') === event.id}>
+                        <details
+                          className="audit-details"
+                          open={searchParams.get('event') === event.id}
+                        >
                           <summary>JSON details</summary>
                           <Link to={eventLinks[event.id] ?? '/audit'}>
                             Link to event

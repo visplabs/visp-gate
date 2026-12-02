@@ -454,3 +454,99 @@ describe('D07 and D16: the History export', () => {
     expect(row).toContain(`"'+evil","'=HYPERLINK(""x"")"`);
   });
 });
+
+import {
+  actionArea,
+  actionNames,
+  actionScope,
+  auditActionFilter,
+  suggestActions,
+} from '../src/lib/audit';
+import { ActionFilter } from '../src/features/admin/audit-action-filter';
+
+describe('D09: the audit action filter', () => {
+  it('sends a chosen action name to the server', () => {
+    const filter = auditActionFilter({ exact: ' query.execute ' });
+    expect(filter.server).toBe('query.execute');
+    expect(filter.prefix).toBe(false);
+    expect(filter.text).toBe('query.execute');
+  });
+  it('matches the start of typed text in loaded events, in any case', () => {
+    const filter = auditActionFilter({ start: 'Agent.tok' });
+    expect(filter.server).toBeUndefined();
+    expect(filter.prefix).toBe(true);
+    expect(filter.matches('agent.token_create')).toBe(true);
+    expect(filter.matches('agent.create')).toBe(false);
+    // A whole name typed is still a start: approval.execute keeps executed.
+    const typed = auditActionFilter({ start: 'approval.execute' });
+    expect(typed.server).toBeUndefined();
+    expect(typed.matches('approval.executed')).toBe(true);
+    expect(auditActionFilter({}).server).toBeUndefined();
+    expect(auditActionFilter({}).prefix).toBe(false);
+    expect(auditActionFilter({ start: ' ' }).matches('anything')).toBe(true);
+  });
+  it('says "all events" only when all were read, and names a chosen actor', () => {
+    const typed = auditActionFilter({ start: 'agent' });
+    const whole = { more: false, linked: false, actor: null };
+    expect(actionScope(typed, whole)).toBe(
+      ' Actions that start with “agent”, among all events.',
+    );
+    expect(actionScope(typed, { ...whole, more: true })).toContain(
+      'among the loaded events only: load more to look further.',
+    );
+    // A list opened from a link to an event starts at that event's page.
+    const linked = actionScope(typed, { ...whole, linked: true });
+    expect(linked).not.toContain('all events');
+    expect(linked).toContain('newer events are not in it');
+    expect(actionScope(typed, { ...whole, actor: 'Sam Chen' })).toBe(
+      ' Actions that start with “agent”, among all events by Sam Chen.',
+    );
+    const chosen = auditActionFilter({ exact: 'agent.create' });
+    expect(actionScope(chosen, whole)).toBe(
+      ' Only “agent.create” events, from the whole log.',
+    );
+    expect(actionScope(chosen, { ...whole, linked: true })).not.toContain(
+      'whole log',
+    );
+    expect(actionScope(auditActionFilter({}), whole)).toBe('');
+  });
+  it('names every group of the list, also the one with a space in it', () => {
+    const html = renderToStaticMarkup(
+      <ActionFilter
+        value=""
+        names={['query.execute', 'POST /api/v1/things']}
+        onType={() => undefined}
+        onPick={() => undefined}
+      />,
+    );
+    const labels = [...html.matchAll(/aria-labelledby="([^"]*)"/g)].map(
+      (match) => match[1]!,
+    );
+    expect(labels).toHaveLength(2);
+    // An id with a space in it is read as two ids, and names nothing.
+    for (const label of labels) {
+      expect(label).not.toMatch(/\s/);
+      expect(html).toContain(`id="${label}"`);
+    }
+    // The list is not a tab stop: the field moves through it.
+    expect(html).toMatch(/role="listbox"[^>]*tabindex="-1"/);
+  });
+  it('offers known names and names seen in events, grouped by area', () => {
+    const names = actionNames(['query.execute', 'POST /api/v1/things']);
+    expect(names.filter((name) => name === 'query.execute')).toHaveLength(1);
+    expect(names).toContain('POST /api/v1/things');
+    expect(suggestActions(names, 'USER.CREATE')).toEqual([
+      'user.create',
+      'user.create_admin',
+    ]);
+    const all = suggestActions(names, '');
+    expect(all.at(-1)).toBe('POST /api/v1/things');
+    expect(actionArea('POST /api/v1/things')).toBe('Failed requests');
+    expect(actionArea('discovery.source.create')).toBe('discovery');
+    const areas = all.map(actionArea);
+    // Each area is one run of names.
+    expect(new Set(areas).size).toBe(
+      areas.filter((area, index) => area !== areas[index - 1]).length,
+    );
+  });
+});

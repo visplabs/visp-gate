@@ -108,6 +108,17 @@ change the API and storage schema; migrations run automatically at startup.
   paused agent's tokens read Paused, not a green Active, with the reason on
   screen, and the agents list counts them as paused. A revoke that fails
   keeps the token, and focus stays on its Revoke button while it runs.
+- The audit log's action filter also matches the start of an action name
+  ("approval", "agent.tok"), in any case, in the loaded events, and says so;
+  while it does, more events load only when asked. Choosing a name from its
+  list (the known names and any seen in the log, grouped by area) filters
+  the whole log by that name on the server, and the page says that too:
+  "all events" and "the whole log" only when nothing is left to load and
+  the list does not start at a linked page, and with the actor when one is
+  chosen. A key pressed while the filter was applied is no longer lost,
+  nor a space typed last, and Tab from the open list goes to the next
+  control.
+  "JSON details" stays on one line.
 
 ## [0.2.3] - 2026-12-01
 

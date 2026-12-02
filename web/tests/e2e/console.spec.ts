@@ -447,7 +447,7 @@ test('audit pagination loads on scroll and filters by action', async ({
     .scrollIntoViewIfNeeded();
   await expect.poll(() => dataRows.count()).toBeGreaterThan(50);
   await page
-    .getByRole('textbox', { name: 'Filter audit action' })
+    .getByRole('combobox', { name: 'Filter audit action' })
     .fill('query.execute');
   await expect(
     page.getByRole('row').filter({ hasText: 'query · blocked' }),

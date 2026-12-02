@@ -1780,3 +1780,244 @@ test('D08: during a slow revoke the focus stays on the Revoke button', async ({
   await release(page);
   await expect(tokens).toContainText('Revoked');
 });
+
+test('D09: audit actions match by the start of their name', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/audit');
+  // A second kind of event: checking the chain writes audit.verify.
+  await page.getByRole('button', { name: 'Verify now', exact: true }).click();
+  await expect(page.locator('.audit-verify [role=status]')).toContainText(
+    'intact',
+  );
+  await go(page, '/audit');
+  const note = page.locator('.loaded-note');
+  await expect(note).toContainText('50 matching of 50 loaded events');
+  const filter = page.getByLabel('Filter audit action');
+  await filter.fill('aud');
+  await expect(note).toContainText('1 matching of 50 loaded events');
+  const rows = page.locator('tbody > tr:not(.day-heading)');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Positions 1 to 120');
+  await expect(note).toContainText(
+    'Actions that start with “aud”, among the loaded events only',
+  );
+  // Case does not matter for typed text.
+  await filter.fill('QUERY');
+  await expect(note).toContainText('49 matching of 50 loaded events');
+});
+
+test('D09: the action list is the app’s own, grouped, and works by keyboard', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page);
+  await go(page, '/audit');
+  const filter = page.getByRole('combobox', { name: 'Filter audit action' });
+  await filter.fill('approval.execut');
+  const list = page.getByRole('listbox', { name: 'Audit actions' });
+  await expect(list).toBeVisible();
+  await expect(list.getByRole('option')).toHaveText([
+    'approval.execute',
+    'approval.executed',
+  ]);
+  await expect(list.getByRole('group', { name: 'approval' })).toBeVisible();
+  const axe = await new AxeBuilder({ page })
+    .include('.action-filter')
+    .withTags(['wcag2a', 'wcag2aa'])
+    .analyze();
+  expect(axe.violations.map((violation) => violation.id)).toEqual([]);
+  // Typing matches the start of the name, and the page says so.
+  await expect(page.locator('.loaded-note')).toContainText(
+    'Actions that start with “approval.execut”',
+  );
+  await filter.fill('audit.v');
+  await page.keyboard.press('ArrowDown');
+  await expect(
+    list.getByRole('option', { name: 'audit.verify' }),
+  ).toHaveAttribute('aria-selected', 'true');
+  // Choosing a name filters the whole log by it, on the server.
+  // The server is asked for that action (the answer is held to see it).
+  await fault(page, { path: '/audit?action=audit.verify', kind: 'hold' });
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.loaded-note')).toContainText('Loading events');
+  await release(page);
+  await expect(list).toBeHidden();
+  await expect(filter).toHaveValue('audit.verify');
+  await expect(page.locator('.loaded-note')).toContainText(
+    'Only “audit.verify” events, from the whole log.',
+  );
+  // Escape closes the list first.
+  await filter.fill('agent');
+  await expect(list).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(list).toBeHidden();
+  await expect(filter).toBeFocused();
+});
+
+test('D09: a typed filter loads more events only when asked', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/audit');
+  const note = page.locator('.loaded-note');
+  const more = page.getByRole('button', { name: 'Load more events' });
+  // Without a filter, reaching the end of the list loads the next page.
+  await more.scrollIntoViewIfNeeded();
+  await expect(note).toContainText('100 matching of 100 loaded events');
+  await page.getByLabel('Filter audit action').fill('agent');
+  await expect(note).toContainText(/· 0 matching of 100 loaded events/);
+  await expect(note).toContainText('load more to look further');
+  await page.keyboard.press('Escape');
+  // The end of the list is in view, and nothing more is loaded by itself.
+  await more.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(800);
+  await expect(note).toContainText(/· 0 matching of 100 loaded events/);
+  await more.click();
+  await expect(more).toHaveCount(0);
+  await expect(note).toContainText(
+    'Actions that start with “agent”, among all events.',
+  );
+});
+
+test('D09: an action in the address is read without its spaces', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/audit?action=%20query.execute%20');
+  await expect(page.getByLabel('Filter audit action')).toHaveValue(
+    'query.execute',
+  );
+  await expect(page.locator('.loaded-note')).toContainText(
+    'Only “query.execute” events',
+  );
+});
+
+test('D09: every typed character stays, at the speed people type', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/audit');
+  const note = page.locator('.loaded-note');
+  await expect(note).toContainText('50 matching of 50 loaded events');
+  const filter = page.getByLabel('Filter audit action');
+  // One key about every 310 ms: each lands just after the field's text was
+  // put in the address (which waits 300 ms).
+  await filter.pressSequentially('query.exec', { delay: 310 });
+  await expect(filter).toHaveValue('query.exec');
+  await expect(note).toContainText('Actions that start with “query.exec”');
+  // A space before a pause is kept: "POST /api…" is typed in two goes.
+  await filter.press('ControlOrMeta+a');
+  await filter.press('Backspace');
+  await filter.pressSequentially('POST ', { delay: 40 });
+  await expect(note).toContainText('Actions that start with “POST”');
+  await page.waitForTimeout(400);
+  await expect(filter).toHaveValue('POST ');
+  await filter.pressSequentially('/api', { delay: 40 });
+  await expect(filter).toHaveValue('POST /api');
+  await expect(note).toContainText('Actions that start with “POST /api”');
+  // A change of the address that the field did not make still shows in it.
+  await go(page, '/audit?action_start=agent');
+  await expect(filter).toHaveValue('agent');
+  await page.goBack();
+  await expect(filter).toHaveValue('POST /api');
+});
+
+test('D09: Tab from the open list goes to the next control', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/audit');
+  await expect(page.locator('.loaded-note')).toContainText(
+    '50 matching of 50 loaded events',
+  );
+  const filter = page.getByRole('combobox', { name: 'Filter audit action' });
+  const list = page.getByRole('listbox', { name: 'Audit actions' });
+  // Every name is offered, so the list scrolls.
+  await filter.focus();
+  await expect(list).toBeVisible();
+  expect(
+    await list.evaluate(
+      (element) => element.scrollHeight > element.clientHeight,
+    ),
+  ).toBe(true);
+  await page.keyboard.press('Tab');
+  await expect(
+    page.getByRole('combobox', { name: 'Audit actor' }),
+  ).toBeFocused();
+  await expect(list).toBeHidden();
+  // And back: the field takes the focus and offers its list again.
+  await page.keyboard.press('Shift+Tab');
+  await expect(filter).toBeFocused();
+  await expect(list).toBeVisible();
+});
+
+test('D09: the action list opens again on a click, picks with the mouse, and Enter ignores case', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/audit');
+  const filter = page.getByRole('combobox', { name: 'Filter audit action' });
+  const list = page.getByRole('listbox', { name: 'Audit actions' });
+  await filter.fill('audit.v');
+  await list.getByRole('option', { name: 'audit.verify' }).click();
+  await expect(filter).toHaveValue('audit.verify');
+  await expect(page).toHaveURL(/[?&]action=audit\.verify/);
+  await expect(list).toBeHidden();
+  await expect(filter).toBeFocused();
+  // The field kept the focus, so only a click can ask for the list again.
+  await filter.click();
+  await expect(list).toBeVisible();
+  // A whole name typed in another case is that name.
+  await filter.fill('QUERY.EXECUTE');
+  await page.keyboard.press('Enter');
+  await expect(filter).toHaveValue('query.execute');
+  await expect(page).toHaveURL(/[?&]action=query\.execute/);
+});
+
+test('D09: "all events" is said only when all events were read', async ({
+  page,
+}) => {
+  await signIn(page);
+  const note = page.locator('.loaded-note');
+  // A list that starts at a linked page holds no newer event.
+  type Events = { next_cursor: string };
+  const first = await api<Events>(page, '/audit?limit=50');
+  const second = await api<Events>(
+    page,
+    `/audit?limit=50&cursor=${encodeURIComponent(first.next_cursor)}`,
+  );
+  const cursor = encodeURIComponent(second.next_cursor);
+  await go(page, `/audit?action_start=query&cursor=${cursor}`);
+  await expect(note).toContainText(/\d+ matching of \d+ loaded event/);
+  await expect(
+    page.getByRole('button', { name: 'Load more events' }),
+  ).toHaveCount(0);
+  await expect(note).not.toContainText('among all events');
+  await expect(note).toContainText(
+    'Actions that start with “query”, among the loaded events only: this list starts at a linked page, so newer events are not in it.',
+  );
+  await go(page, `/audit?action=query.execute&cursor=${cursor}`);
+  await expect(note).toContainText(
+    'Only “query.execute” events, from the linked page on.',
+  );
+  // With an actor chosen, "all" names whose events.
+  await go(
+    page,
+    '/audit?action_start=query&actor_id=00000000-0000-4000-8000-000000000002',
+  );
+  await expect(note).toContainText('40 matching of 40 loaded events');
+  await expect(note).toContainText(
+    'Actions that start with “query”, among all events by Sam Chen.',
+  );
+});
+
+test('V14: "JSON details" stays on one line at 1024', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await signIn(page);
+  await go(page, '/audit');
+  const summary = page.locator('td details > summary').first();
+  await expect(summary).toBeVisible();
+  expect((await summary.boundingBox())!.height).toBeLessThan(24);
+});

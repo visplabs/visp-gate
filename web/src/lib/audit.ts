@@ -217,3 +217,135 @@ export function auditSummary(
     return { text: `Answered with HTTP ${details.status}` };
   return null;
 }
+/** The actions the gateway writes to the audit log. The server filters by
+ * one whole action name; this list offers them as suggestions, with any
+ * other name seen in loaded events. */
+export const AUDIT_ACTIONS: readonly string[] = [
+  'agent.create',
+  'agent.delete',
+  'agent.pause',
+  'agent.resume',
+  'agent.token_create',
+  'agent.token_revoke',
+  'agent.tool',
+  'agent.update',
+  'agent_login.remove',
+  'agent_login.set',
+  'agent_login.status',
+  'approval.approve',
+  'approval.create',
+  'approval.execute',
+  'approval.executed',
+  'approval.expire',
+  'approval.failed',
+  'approval.preview',
+  'approval.reject',
+  'approval.withdraw',
+  'audit.verify',
+  'auth.change_password',
+  'auth.login',
+  'auth.logout',
+  'cluster.create',
+  'cluster.delete',
+  'cluster.update',
+  'discovery.ignore',
+  'discovery.import',
+  'discovery.scan',
+  'discovery.source.create',
+  'discovery.source.delete',
+  'discovery.source.update',
+  'discovery.sync',
+  'discovery.unignore',
+  'grant.create',
+  'grant.delete',
+  'policy.update',
+  'project.create',
+  'project.delete',
+  'project.update',
+  'query.execute',
+  'settings.network',
+  'settings.notices',
+  'settings.notices.secret',
+  'settings.notices.test',
+  'user.bootstrap',
+  'user.create',
+  'user.create_admin',
+  'user.disable',
+  'user.update',
+];
+/**
+ * How the action filter applies. A name chosen from the list (`exact`)
+ * goes to the server, which then finds every such event in the whole log.
+ * Typed text (`start`) matches the start of the action name,
+ * case-insensitively, in the events loaded so far, and the page says so.
+ */
+export function auditActionFilter({
+  exact,
+  start,
+}: {
+  exact?: string | null;
+  start?: string | null;
+}): {
+  server: string | undefined;
+  matches: (action: string) => boolean;
+  prefix: boolean;
+  /** The filter as the field shows it. */
+  text: string;
+} {
+  const name = exact?.trim() ?? '';
+  if (name)
+    return { server: name, matches: () => true, prefix: false, text: name };
+  const text = start?.trim() ?? '';
+  const lower = text.toLowerCase();
+  return {
+    server: undefined,
+    matches: (action) => action.toLowerCase().startsWith(lower),
+    prefix: !!text,
+    text,
+  };
+}
+/** The area an action belongs to, for grouping: the part before its first
+ * dot. A failed request is written as its method and path. */
+export function actionArea(name: string) {
+  return /^[A-Z]+ \//.test(name) ? 'Failed requests' : name.split('.')[0]!;
+}
+/** The action names to offer: the known ones and any seen in loaded
+ * events, once each. */
+export function actionNames(seen: readonly string[]) {
+  return [...new Set([...AUDIT_ACTIONS, ...seen])];
+}
+/** What the action filter covers, said beside the count. "All events" and
+ * "the whole log" are said only when they are true: nothing is left to
+ * load, and the list does not start at a linked page. A chosen actor is
+ * named, because the events of the others are not in the list. */
+export function actionScope(
+  filter: { text: string; prefix: boolean; server?: string },
+  list: { more: boolean; linked: boolean; actor: string | null },
+) {
+  const by = list.actor ? ` by ${list.actor}` : '';
+  if (filter.prefix) {
+    const start = ` Actions that start with “${filter.text}”, among`;
+    if (list.more)
+      return `${start} the loaded events${by} only: load more to look further.`;
+    return list.linked
+      ? `${start} the loaded events${by} only: this list starts at a linked page, so newer events are not in it.`
+      : `${start} all events${by}.`;
+  }
+  if (!filter.server) return '';
+  const range = list.linked ? 'from the linked page on' : 'from the whole log';
+  return ` Only “${filter.text}” events${by}, ${range}.`;
+}
+/** The names that start with `text`, grouped by area (failed requests
+ * last), then by name. */
+export function suggestActions(names: readonly string[], text: string) {
+  const start = text.trim().toLowerCase();
+  const last = (name: string) => actionArea(name) === 'Failed requests';
+  return names
+    .filter((name) => name.toLowerCase().startsWith(start))
+    .sort(
+      (a, b) =>
+        Number(last(a)) - Number(last(b)) ||
+        actionArea(a).localeCompare(actionArea(b)) ||
+        a.localeCompare(b),
+    );
+}

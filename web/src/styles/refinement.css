@@ -1995,6 +1995,51 @@ body {
   outline: 2px solid var(--ink);
   outline-offset: -2px;
 }
+/* "JSON details" stays on one line; the expanded JSON has its own width. */
+.audit-details > summary {
+  white-space: nowrap;
+}
+/* The audit action filter: a field with its own list of action names. */
+.action-filter {
+  position: relative;
+  width: 270px;
+  max-width: 100%;
+}
+.action-filter > input {
+  width: 100%;
+}
+.action-suggestions {
+  position: absolute;
+  z-index: 100;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 100%;
+  max-height: 320px;
+  overflow: auto;
+  padding: 4px;
+  background: var(--surface);
+  border: var(--stroke) solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--floating-shadow);
+}
+.action-area {
+  padding: 8px 12px 4px;
+  color: var(--label-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+.action-option {
+  padding: 6px 12px;
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  cursor: pointer;
+}
+.action-option:hover,
+.action-option[aria-selected='true'] {
+  background: var(--subtle);
+  color: var(--ink);
+}
 /* A cluster name is read whole: it does not break at its hyphens. */
 .history-table td > a[href^='/clusters/'] {
   white-space: nowrap;
