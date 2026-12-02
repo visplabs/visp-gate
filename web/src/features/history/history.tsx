@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { ChevronDown, Terminal } from 'lucide-react';
@@ -38,24 +38,77 @@ function Status({ entry }: { entry: HistoryEntry }) {
  * known outcome, or the gate refused or held it. */
 const notCompleted = (entry: HistoryEntry) =>
   entry.status !== 'ok' && entry.status !== 'running';
+/** Bring a linked row into view: all of it when it fits, else its top just
+ * under the top bar (the page's scroll padding). */
+function bringIntoView(row: HTMLElement) {
+  const scroller = row.closest<HTMLElement>('main') ?? document.documentElement;
+  const padding = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+  const fits = row.offsetHeight <= scroller.clientHeight - 2 * padding;
+  row.scrollIntoView?.({ block: fits ? 'center' : 'start' });
+}
 export function HistoryTable({
   items,
   showUser = true,
-  initialExpanded = null,
+  initialExpanded: linked = null,
   entryLinks = {},
   clusters = [],
 }: {
   items: HistoryEntry[];
   showUser?: boolean;
+  /** The query a link points at (`?entry=`): it opens, and on arrival it
+   * is brought into view and focused. */
   initialExpanded?: string | null;
   entryLinks?: Record<string, string>;
   clusters?: Cluster[];
 }) {
-  const [expanded, setExpanded] = useState<string | null>(initialExpanded);
+  const [expanded, setExpanded] = useState<string | null>(linked);
   const clusterById = useMemo(
     () => new Map(clusters.map((cluster) => [cluster.id, cluster])),
     [clusters],
   );
+  // A link to one query opens it. Arriving by the link (a new page, or a
+  // link from elsewhere) also brings its row into view and focuses it,
+  // once, as soon as the row is loaded (it may come with Load more). A
+  // "Link to query" used on this page only puts the link in the address:
+  // the screen and the focus stay where the person is. The render only
+  // reads `inPage` (React may render twice, or start a render again); it
+  // is set by the click and cleared once the new address is on screen.
+  const [arrival, setArrival] = useState<string | null>(linked);
+  const inPage = useRef<string | null>(null);
+  const [seen, setSeen] = useState(linked);
+  if (linked !== seen) {
+    setSeen(linked);
+    const arrives = !!linked && linked !== inPage.current;
+    // The address names another query now, or none: an arrival that still
+    // waited for its row is over, and the row will not open when it comes.
+    if (arrives) setExpanded(linked);
+    else if (arrival && expanded === arrival) setExpanded(null);
+    setArrival(arrives ? linked : null);
+  }
+  useEffect(() => {
+    inPage.current = null;
+  }, [linked]);
+  // The row of an arrival has come (it may come with Load more): it opens,
+  // whatever was opened by hand while it was not loaded.
+  if (
+    arrival &&
+    linked === seen &&
+    expanded !== arrival &&
+    items.some((row) => row.id === arrival)
+  )
+    setExpanded(arrival);
+  useEffect(() => {
+    if (!arrival) return;
+    const row = document.querySelector<HTMLElement>(
+      `tr[data-entry="${CSS.escape(arrival)}"]`,
+    );
+    if (!row) return;
+    setArrival(null);
+    bringIntoView(row);
+    row
+      .querySelector<HTMLElement>('button[aria-expanded]')
+      ?.focus({ preventScroll: true });
+  }, [arrival, items, expanded]);
   if (!items.length)
     return (
       <Empty
@@ -99,7 +152,10 @@ export function HistoryTable({
                     </th>
                   </tr>
                 )}
-                <tr>
+                <tr
+                  data-entry={entry.id}
+                  data-linked={entry.id === linked || undefined}
+                >
                   <td className="sql-preview">
                     <button
                       type="button"
@@ -152,6 +208,9 @@ export function HistoryTable({
                               entryLinks[entry.id] ??
                               `/history?cluster_id=${entry.cluster_id}&entry=${entry.id}`
                             }
+                            onClick={() => {
+                              inPage.current = entry.id;
+                            }}
                           >
                             Link to query
                           </Link>
@@ -213,13 +272,19 @@ export function HistoryPage() {
     status = searchParams.get('status') ?? 'all',
     actor = searchParams.get('user_id') ?? 'all',
     from = searchParams.get('from') ?? '',
-    to = searchParams.get('to') ?? '';
+    to = searchParams.get('to') ?? '',
+    entry = searchParams.get('entry'),
+    cursor = searchParams.get('cursor');
+  // The page the list starts on (`?cursor=`, for a linked query past the
+  // first page). It follows the address, with one exception (below).
+  const [startCursor, setStartCursor] = useState(cursor);
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams);
     if (value === 'all' || !value) next.delete(key);
     else next.set(key, value);
     next.delete('cursor');
     next.delete('entry');
+    setStartCursor(null);
     setSearchParams(next, { replace: true });
   };
   const setCluster = (value: string) => update('cluster_id', value),
@@ -236,15 +301,30 @@ export function HistoryPage() {
     user_id: actor === 'all' ? undefined : actor,
   };
   const query = useInfiniteQuery({
-    queryKey: ['api', 'history', filter, searchParams.get('cursor')],
+    queryKey: ['api', 'history', filter, startCursor],
     queryFn: ({ pageParam, signal }) =>
       request<{ items: HistoryEntry[]; next_cursor: string | null }>(
         `/history${params({ ...filter, limit: 50, cursor: pageParam })}`,
         { signal },
       ),
-    initialPageParam: searchParams.get('cursor') as string | null,
+    initialPageParam: startCursor,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
+  // The address changed: another link, Back, History in the sidebar. The
+  // list starts where the address now says. Only a "Link to query" used
+  // on this page leaves the rows as they are: it names the page that its
+  // row is already on.
+  const address = searchParams.toString();
+  const [seenAddress, setSeenAddress] = useState(address);
+  if (address !== seenAddress) {
+    setSeenAddress(address);
+    const at =
+      query.data?.pages.findIndex((page) =>
+        page.items.some((row) => row.id === entry),
+      ) ?? -1;
+    if (at < 0 || (query.data?.pageParams[at] ?? null) !== cursor)
+      setStartCursor(cursor);
+  }
   const loaded = useMemo(
       () => query.data?.pages.flatMap((page) => page.items) ?? [],
       [query.data],
@@ -260,8 +340,8 @@ export function HistoryPage() {
           page.items.map((entry) => {
             const next = new URLSearchParams(searchParams);
             next.set('entry', entry.id);
-            const cursor = query.data?.pageParams[index];
-            if (typeof cursor === 'string') next.set('cursor', cursor);
+            const page = query.data?.pageParams[index];
+            if (typeof page === 'string') next.set('cursor', page);
             else next.delete('cursor');
             return [entry.id, `/history?${next}`];
           }),
@@ -302,6 +382,103 @@ export function HistoryPage() {
       ].join('\r\n'),
       'text/csv;charset=utf-8',
     );
+  // Where the linked query is when it is not on screen, in words, and the
+  // way out when there is one. Why a query is not among the loaded rows,
+  // the page cannot know: it says what may be, and blames the filters
+  // only when some are set.
+  const narrowed = cluster !== 'all' || status !== 'all' || actor !== 'all';
+  const CLEAR_FILTERS = {
+    label: 'Clear filters',
+    keys: ['cluster_id', 'status', 'user_id', 'from', 'to', 'cursor'],
+  };
+  const linkedNote: {
+    text: string;
+    clear?: { label: string; keys: readonly string[] };
+  } | null =
+    !entry || !query.data || items.some((row) => row.id === entry)
+      ? null
+      : loaded.some((row) => row.id === entry)
+        ? {
+            text: 'The linked query is hidden by the date range. Clear the dates to see it.',
+            clear: { label: 'Clear the dates', keys: ['from', 'to'] },
+          }
+        : query.hasNextPage
+          ? narrowed
+            ? {
+                text: 'The linked query is not among the loaded rows. It may be older (load more to look for it) or hidden by the filters.',
+                clear: CLEAR_FILTERS,
+              }
+            : {
+                text: 'The linked query is not among the loaded rows. It may be older: load more to look for it.',
+              }
+          : narrowed
+            ? {
+                text: 'The linked query is not in this list. It may be hidden by the filters, older than the history kept, or belong to someone you cannot see.',
+                clear: CLEAR_FILTERS,
+              }
+            : {
+                text: 'The linked query is not in this list. It may be older than the history kept, or belong to someone you cannot see.',
+              };
+  // A button that does its work and goes (the note's own, or Try again)
+  // must not leave the focus on the page. Once the list is read, the
+  // focus moves to the line that then says what is true, unless the
+  // linked row has taken it. Try again under the rows (Load more that
+  // failed) gives it to the first row it brought, where the screen is:
+  // the count is far above, and moving there would leave the new rows.
+  const note = useRef<HTMLParagraphElement>(null),
+    count = useRef<HTMLParagraphElement>(null);
+  const gone = useRef<
+    | { button: 'note'; from: string }
+    | { button: 'retry' }
+    | { button: 'more'; pages: number }
+    | null
+  >(null);
+  useEffect(() => {
+    const went = gone.current;
+    if (!went || !query.data) return;
+    // Not yet: the address has still to change, or the read to end well.
+    if (
+      went.button === 'note'
+        ? went.from === address
+        : query.isFetching || !!query.error
+    )
+      return;
+    gone.current = null;
+    if (document.activeElement !== document.body) return;
+    if (went.button !== 'more') {
+      (went.button === 'note' ? note : count).current?.focus();
+      return;
+    }
+    const shown = new Set(items.map((row) => row.id));
+    const first = query.data.pages
+      .slice(went.pages)
+      .flatMap((page) => page.items)
+      .find((row) => shown.has(row.id));
+    const toggle =
+      first &&
+      document.querySelector<HTMLElement>(
+        `tr[data-entry="${CSS.escape(first.id)}"] button[aria-expanded]`,
+      );
+    (toggle ?? count.current)?.focus({ preventScroll: true });
+  });
+  // The note's way out keeps the link: the table arrives at the linked
+  // row again, opens it, and brings it into view with the focus.
+  const [arrivals, setArrivals] = useState(0);
+  const clearForLink = (keys: readonly string[]) => {
+    const next = new URLSearchParams(searchParams);
+    for (const key of keys) next.delete(key);
+    setSearchParams(next);
+    setArrivals((n) => n + 1);
+    gone.current = { button: 'note', from: address };
+  };
+  const retry = (read: () => Promise<unknown>) => () => {
+    gone.current = { button: 'retry' };
+    void read();
+  };
+  const retryMore = () => {
+    gone.current = { button: 'more', pages: query.data?.pages.length ?? 0 };
+    void query.fetchNextPage();
+  };
   return (
     <>
       <div className="page-heading">
@@ -369,6 +546,7 @@ export function HistoryPage() {
             }
             next.delete('cursor');
             next.delete('entry');
+            setStartCursor(null);
             setSearchParams(next, { replace: true });
           }}
           from={from}
@@ -377,7 +555,7 @@ export function HistoryPage() {
           onTo={(value) => update('to', value)}
         />
       </div>
-      <p className="loaded-note" role="status">
+      <p className="loaded-note" role="status" tabIndex={-1} ref={count}>
         UTC date range ·{' '}
         {query.isPending
           ? 'Loading queries…'
@@ -385,33 +563,44 @@ export function HistoryPage() {
             ? 'Count unavailable.'
             : `${items.length} matching of ${loaded.length} loaded queries. Load more to include older rows.`}
       </p>
-      {searchParams.get('entry') &&
-        !loaded.some((entry) => entry.id === searchParams.get('entry')) &&
-        !query.isPending && (
-          <p className="callout warning">
-            This linked query is not in the loaded rows. Load more, or clear
-            filters.
+      {linkedNote && (
+        <div className="callout warning linked-note">
+          <p role="status" tabIndex={-1} ref={note}>
+            {linkedNote.text}
           </p>
-        )}
+          {linkedNote.clear && (
+            <Button onClick={() => clearForLink(linkedNote.clear!.keys)}>
+              {linkedNote.clear.label}
+            </Button>
+          )}
+        </div>
+      )}
       {query.isPending ? (
         <Skeleton />
-      ) : query.error ? (
-        <ErrorPanel error={query.error} retry={() => void query.refetch()} />
+      ) : query.error && !query.data ? (
+        <ErrorPanel error={query.error} retry={retry(() => query.refetch())} />
       ) : (
-        <HistoryTable
-          clusters={clusters.data?.items ?? []}
-          items={items}
-          key={searchParams.get('entry') ?? 'list'}
-          initialExpanded={searchParams.get('entry')}
-          entryLinks={entryLinks}
-          showUser={user?.org_role === 'admin'}
-        />
+        <>
+          {/* A failed refresh keeps the rows on screen, with the error
+              above them; a retry does not rebuild the table. */}
+          {query.isRefetchError && (
+            <ErrorPanel
+              error={query.error}
+              retry={retry(() => query.refetch())}
+            />
+          )}
+          <HistoryTable
+            key={arrivals}
+            clusters={clusters.data?.items ?? []}
+            items={items}
+            initialExpanded={entry}
+            entryLinks={entryLinks}
+            showUser={user?.org_role === 'admin'}
+          />
+        </>
       )}
       {query.isFetchNextPageError && (
-        <ErrorPanel
-          error={query.error}
-          retry={() => void query.fetchNextPage()}
-        />
+        <ErrorPanel error={query.error} retry={retryMore} />
       )}
       {query.hasNextPage && (
         <Button

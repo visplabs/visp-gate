@@ -1162,3 +1162,422 @@ test('D05: beyond the first 50, Done says what is loaded and the counts follow',
     rows.set(top, Math.min(rows.get(top) ?? Infinity, gap));
   for (const gap of rows.values()) expect(gap).toBeLessThan(12);
 });
+
+/** Runs `sqls` on the production cluster, at once, as the signed-in person. */
+const runAll = (page: Page, sqls: string[]) =>
+  page.evaluate(
+    async ({ cluster, sqls }) => {
+      const modulePath = '/src/api/client.ts';
+      const { request } = await import(modulePath);
+      await Promise.all(
+        sqls.map((sql) =>
+          request(`/clusters/${cluster}/query`, {
+            method: 'POST',
+            body: JSON.stringify({ sql, query_id: crypto.randomUUID() }),
+          }).catch(() => undefined),
+        ),
+      );
+    },
+    { cluster: PRODUCTION, sqls },
+  );
+/** The History id of the newest run of `sql`. */
+const historyIdOf = async (page: Page, sql: string) =>
+  (
+    await api<{ items: { id: string; sql: string }[] }>(
+      page,
+      '/history?limit=50',
+    )
+  ).items.find((row) => row.sql === sql)!.id;
+const longSelect = (lines: number) =>
+  `SELECT id,\n${Array.from({ length: lines - 3 }, (_, n) => `  name AS c${n},`).join('\n')}\n  email\nFROM users`;
+/** The box of the open row (the linked one, as one row is open at a time),
+ * and the bottom of the top bar. */
+const linkedBox = (page: Page) =>
+  page.evaluate(() => {
+    const row = document
+      .querySelector('.history-table button[aria-expanded="true"]')!
+      .closest('tr')!
+      .getBoundingClientRect();
+    const bar = document.querySelector('.topbar')!.getBoundingClientRect();
+    return { top: row.top, bottom: row.bottom, bar: bar.bottom };
+  });
+const linkedToggle = (page: Page) =>
+  page.locator('.history-table button[aria-expanded="true"]');
+/** The note about a linked query that is not on screen. */
+const linkedNote = (page: Page) =>
+  page.getByRole('status').filter({ hasText: 'The linked query' });
+const historyToggles = (page: Page) =>
+  page.locator('.history-table tbody button[aria-expanded]');
+const SIZES = [
+  [1440, 900],
+  [1024, 768],
+  [390, 844],
+] as const;
+const sixtyRuns = (page: Page) =>
+  runAll(
+    page,
+    Array.from({ length: 60 }, (_, n) => `SELECT ${n + 1} AS n`),
+  );
+const mainScroll = (page: Page) =>
+  page.evaluate(() => document.querySelector('main')!.scrollTop);
+
+test('D06: a linked query is all in view and focused at each width', async ({
+  page,
+}) => {
+  await signIn(page);
+  // Tall, but short enough to fit under the top bar at every width.
+  const tall = longSelect(16);
+  await runAll(page, [tall]);
+  // Newer runs push it down the list.
+  await runAll(
+    page,
+    Array.from({ length: 20 }, (_, n) => `SELECT ${n + 1} AS n`),
+  );
+  const entry = await historyIdOf(page, tall);
+  for (const [width, height] of [
+    [1440, 900],
+    [1024, 768],
+    [390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    // Leave History for good, so the next visit is a fresh arrival.
+    await go(page, '/overview');
+    await page.getByRole('heading', { name: 'Workspace overview' }).waitFor();
+    await go(page, `/history?entry=${entry}`);
+    await expect(linkedToggle(page)).toBeFocused();
+    const box = await linkedBox(page);
+    expect(box.bottom - box.top, `${width}`).toBeLessThan(height - box.bar);
+    // The whole row, its two actions included, is on screen.
+    expect(box.top, `${width}`).toBeGreaterThanOrEqual(box.bar);
+    expect(box.bottom, `${width}`).toBeLessThanOrEqual(height);
+  }
+});
+
+test('D06: a linked query taller than the screen starts just under the top bar', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  const tall = longSelect(80);
+  await runAll(page, [tall]);
+  await runAll(
+    page,
+    Array.from({ length: 20 }, (_, n) => `SELECT ${n + 1} AS n`),
+  );
+  const entry = await historyIdOf(page, tall);
+  await go(page, `/history?entry=${entry}`);
+  await expect(linkedToggle(page)).toBeFocused();
+  const box = await linkedBox(page);
+  expect(box.bottom - box.top).toBeGreaterThan(844);
+  expect(box.top).toBeGreaterThanOrEqual(box.bar);
+  expect(box.top).toBeLessThan(box.bar + 40);
+});
+
+test('D06: Link to query on this page keeps the screen and the focus', async ({
+  page,
+}) => {
+  await signIn(page);
+  for (const [width, height] of SIZES) {
+    await page.setViewportSize({ width, height });
+    await go(page, '/overview');
+    await page.getByRole('heading', { name: 'Workspace overview' }).waitFor();
+    await go(page, `/history?entry=${id(435)}`);
+    await expect(linkedToggle(page)).toBeFocused();
+    // Another row, opened by hand, and its own link: the row above it.
+    const rows = page.locator('.history-table tbody tr:not(.day-heading)');
+    const at = await rows.evaluateAll((all) =>
+      all.findIndex((row) => row.querySelector('button[aria-expanded="true"]')),
+    );
+    const other = rows.nth(at - 1);
+    await other.locator('button[aria-expanded]').click();
+    const link = other.getByRole('link', { name: 'Link to query' });
+    await link.scrollIntoViewIfNeeded();
+    const before = await mainScroll(page);
+    await link.click();
+    await expect(page).not.toHaveURL(new RegExp(`entry=${id(435)}`));
+    await page.waitForTimeout(300);
+    expect(
+      Math.abs((await mainScroll(page)) - before),
+      `${width}`,
+    ).toBeLessThanOrEqual(1);
+    await expect(link, `${width}`).toBeFocused();
+  }
+});
+
+test('D06: a linked query that is not on screen says where it is', async ({
+  page,
+}) => {
+  await signIn(page);
+  const note = linkedNote(page);
+  for (const [width, height] of SIZES) {
+    await page.setViewportSize({ width, height });
+    await go(page, '/overview');
+    await go(page, `/history?entry=${id(499)}`);
+    // Every query is loaded and no filter is set: neither is to blame.
+    await expect(note, `${width}`).toHaveText(
+      'The linked query is not in this list. It may be older than the history kept, or belong to someone you cannot see.',
+    );
+    await go(page, '/overview');
+    await go(page, `/history?entry=${id(400)}&from=2099-01-01`);
+    await expect(note, `${width}`).toHaveText(
+      'The linked query is hidden by the date range. Clear the dates to see it.',
+    );
+    // The note's own way out keeps the link: the row opens, marked, in
+    // view and focused.
+    await page.getByRole('button', { name: 'Clear the dates' }).click();
+    await expect(page).toHaveURL(new RegExp(`entry=${id(400)}$`));
+    await expect(linkedToggle(page), `${width}`).toBeFocused();
+    await expect(linkedToggle(page)).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('tr[data-linked]')).toHaveCount(1);
+    await expect(note).toHaveCount(0);
+  }
+});
+
+test('D06: a linked query the filters hide is not said to be older', async ({
+  page,
+}) => {
+  await signIn(page);
+  await sixtyRuns(page);
+  const note = linkedNote(page);
+  // A blocked query, opened with a filter that leaves it out: Load more
+  // can never reach it.
+  await go(page, `/history?entry=${id(435)}&status=ok`);
+  await expect(note).toHaveText(
+    'The linked query is not among the loaded rows. It may be older (load more to look for it) or hidden by the filters.',
+  );
+  const clear = page.getByRole('button', { name: 'Clear filters' });
+  await clear.click();
+  // The filter goes and the link stays. No filter is left to blame, and
+  // the focus is on what is true now.
+  await expect(page).toHaveURL(new RegExp(`/history\\?entry=${id(435)}$`));
+  await expect(note).toHaveText(
+    'The linked query is not among the loaded rows. It may be older: load more to look for it.',
+  );
+  await expect(clear).toHaveCount(0);
+  await expect(note).toBeFocused();
+  await page.getByRole('button', { name: 'Load more queries' }).click();
+  await expect(linkedToggle(page)).toBeFocused();
+  await expect(page.locator('tr[data-linked]')).toHaveCount(1);
+  await expect(note).toHaveCount(0);
+  // Back undoes the clearing in one step.
+  await page.goBack();
+  await expect(page).toHaveURL(/status=ok/);
+});
+
+test('D06: a linked query that does not exist is not said to be older', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await sixtyRuns(page);
+  const note = linkedNote(page);
+  await go(page, `/history?entry=${id(499)}`);
+  await expect(note).toHaveText(
+    'The linked query is not among the loaded rows. It may be older: load more to look for it.',
+  );
+  await page.getByRole('button', { name: 'Load more queries' }).click();
+  await expect(note).toHaveText(
+    'The linked query is not in this list. It may be older than the history kept, or belong to someone you cannot see.',
+  );
+});
+
+test('D06: after a link to a later page, the list follows the address', async ({
+  page,
+}) => {
+  await signIn(page);
+  await sixtyRuns(page);
+  const first = await api<{ items: { sql: string }[]; next_cursor: string }>(
+    page,
+    '/history?limit=50',
+  );
+  const newest = first.items[0]!.sql;
+  // A link copied from a row past the first fifty names its page.
+  await go(
+    page,
+    `/history?entry=${id(435)}&cursor=${encodeURIComponent(first.next_cursor)}`,
+  );
+  await expect(linkedToggle(page)).toBeFocused();
+  await expect(historyToggles(page).first()).not.toContainText(newest);
+  // History in the sidebar: the newest queries, as its address says.
+  await page.getByRole('link', { name: 'History', exact: true }).click();
+  await expect(page).toHaveURL(/\/history$/);
+  await expect(historyToggles(page).first()).toContainText(newest);
+  await expect(historyToggles(page)).toHaveCount(50);
+  // Back: the linked page and its row again. Forward: the newest again.
+  await page.goBack();
+  await expect(page).toHaveURL(/cursor=/);
+  await expect(linkedToggle(page)).toBeFocused();
+  await expect(historyToggles(page).first()).not.toContainText(newest);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/history$/);
+  await expect(historyToggles(page).first()).toContainText(newest);
+  // The same link followed from History itself loads its page too.
+  await go(
+    page,
+    `/history?entry=${id(435)}&cursor=${encodeURIComponent(first.next_cursor)}`,
+  );
+  await expect(linkedToggle(page)).toBeFocused();
+  await expect(linkedNote(page)).toHaveCount(0);
+});
+
+test('D06: a link that waited for its row is over once the address drops it', async ({
+  page,
+}) => {
+  await signIn(page);
+  await sixtyRuns(page);
+  await go(page, `/history?entry=${id(435)}`);
+  await expect(linkedNote(page)).toBeVisible();
+  // A change of the dates takes the link out of the address.
+  await page.getByRole('button', { name: 'Date range' }).click();
+  await page.getByRole('button', { name: 'Last 30 days' }).click();
+  await expect(page).not.toHaveURL(/entry=/);
+  await expect(linkedNote(page)).toHaveCount(0);
+  const more = page.getByRole('button', { name: 'Load more queries' });
+  await more.scrollIntoViewIfNeeded();
+  const before = await mainScroll(page);
+  await more.click();
+  await expect(historyToggles(page)).not.toHaveCount(50);
+  // The row came with the others: not opened, and the screen stays.
+  await expect(linkedToggle(page)).toHaveCount(0);
+  expect(Math.abs((await mainScroll(page)) - before)).toBeLessThanOrEqual(1);
+});
+
+test('D06: a linked query that comes with Load more opens, whatever was opened meanwhile', async ({
+  page,
+}) => {
+  await signIn(page);
+  await sixtyRuns(page);
+  await go(page, `/history?entry=${id(435)}`);
+  await expect(linkedNote(page)).toBeVisible();
+  // Another row is opened by hand while the linked one is not loaded.
+  await historyToggles(page).first().click();
+  await page.getByRole('button', { name: 'Load more queries' }).click();
+  const focused = page.locator('.history-table button:focus');
+  await expect(focused).toHaveAttribute('aria-expanded', 'true');
+  await expect(focused).toContainText('DELETE');
+  const box = await linkedBox(page);
+  expect(box.top).toBeGreaterThanOrEqual(box.bar);
+  expect(box.bottom).toBeLessThanOrEqual(1000);
+});
+
+test('D06: later reads of the list leave the screen and the focus alone', async ({
+  page,
+}) => {
+  // Time can be moved on, so that History reads the queries again.
+  await installAuditTransport(page);
+  await page.clock.install();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page);
+  await runAll(
+    page,
+    Array.from({ length: 10 }, (_, n) => `SELECT ${n + 1} AS n`),
+  );
+  await go(page, `/history?entry=${id(435)}`);
+  await expect(linkedToggle(page)).toBeFocused();
+  expect(await mainScroll(page)).toBeGreaterThan(0);
+  // The person moves on: to the top, with the focus on Export.
+  const exportRows = page.getByRole('button', {
+    name: 'Export loaded rows as CSV',
+  });
+  await exportRows.focus();
+  await page.evaluate(() => {
+    document.querySelector('main')!.scrollTop = 0;
+  });
+  const readAgain = async () => {
+    await page.clock.fastForward(20_000);
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event('visibilitychange')),
+    );
+  };
+  // A read in the background brings a new row.
+  await runAll(page, ['SELECT 4242 AS background']);
+  await readAgain();
+  await expect(historyToggles(page).first()).toContainText('4242');
+  await expect(exportRows).toBeFocused();
+  expect(await mainScroll(page)).toBe(0);
+  // One that fails keeps the rows, with the error above them.
+  await fault(page, { path: '/history', kind: 'error' });
+  await readAgain();
+  const again = page.getByRole('button', { name: 'Try again' });
+  await expect(async () => {
+    await page.clock.fastForward(2000);
+    await expect(again).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await expect(historyToggles(page).first()).toContainText('4242');
+  await expect(exportRows).toBeFocused();
+  expect(await mainScroll(page)).toBe(0);
+  // Try again works: its button goes, and the focus moves to the line
+  // that says what is loaded, not to the page. The linked row stays open
+  // where it is.
+  await release(page);
+  await again.click();
+  await expect(again).toHaveCount(0);
+  await expect(
+    page.getByRole('status').filter({ hasText: 'loaded queries' }),
+  ).toBeFocused();
+  expect(await mainScroll(page)).toBe(0);
+  await expect(linkedToggle(page)).toContainText('DELETE');
+  // A change of filter is not an arrival either.
+  await page.getByRole('button', { name: 'Date range' }).click();
+  await page.getByRole('button', { name: 'Last 30 days' }).click();
+  await expect(page).toHaveURL(/from=/);
+  await page.waitForTimeout(300);
+  expect(await mainScroll(page)).toBe(0);
+  await expect(page.locator('.history-table button:focus')).toHaveCount(0);
+});
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const)
+  test(`D06: Try again after a failed Load more stays at the new rows (${width})`, async ({
+    page,
+  }) => {
+    await installAuditTransport(page);
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    await sixtyRuns(page);
+    await go(page, '/history');
+    await expect(historyToggles(page)).toHaveCount(50);
+    // Only the next page fails.
+    await fault(page, { path: '/history?limit=50&cursor=', kind: 'error' });
+    await page.getByRole('button', { name: 'Load more queries' }).click();
+    const again = page.getByRole('button', { name: 'Try again' });
+    await expect(again).toBeVisible({ timeout: 10_000 });
+    await release(page);
+    await again.scrollIntoViewIfNeeded();
+    const before = await mainScroll(page);
+    expect(before).toBeGreaterThan(0);
+    await again.click();
+    await expect(again).toHaveCount(0);
+    await expect(historyToggles(page)).not.toHaveCount(50);
+    await page.waitForTimeout(300);
+    // The screen stays where the rows arrive, and the focus is on the
+    // first of them, not on the count at the top of the page.
+    expect(Math.abs((await mainScroll(page)) - before)).toBeLessThanOrEqual(1);
+    const first = historyToggles(page).nth(50);
+    await expect(first).toBeFocused();
+    await expect(first).toBeInViewport();
+  });
+
+test('D06: a linked query on a later page opens once Load more brings it', async ({
+  page,
+}) => {
+  await signIn(page);
+  // Sixty newer runs push the linked one past the first page.
+  await runAll(
+    page,
+    Array.from({ length: 60 }, (_, n) => `SELECT ${n + 1} AS n`),
+  );
+  await go(page, `/history?entry=${id(435)}`);
+  await expect(linkedNote(page)).toHaveText(
+    'The linked query is not among the loaded rows. It may be older: load more to look for it.',
+  );
+  await page.getByRole('button', { name: 'Load more queries' }).click();
+  await expect(linkedToggle(page)).toBeFocused();
+  // The whole row, its two actions included, is on screen.
+  const box = await linkedBox(page);
+  expect(box.top).toBeGreaterThanOrEqual(box.bar);
+  expect(box.bottom).toBeLessThanOrEqual(1000);
+  await expect(linkedToggle(page)).toBeInViewport({ ratio: 1 });
+});

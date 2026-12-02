@@ -88,6 +88,14 @@ change the API and storage schema; migrations run automatically at startup.
   says how many requests match in other views and opens them; it also finds
   the requester's email and the cluster. The note Reject asks for reads as an
   error and goes when you move on.
+- A link to one query in History opens its row, brings all of it into view
+  (or its top, just under the top bar, when it is taller than the screen)
+  and focuses it, also when Load more brings it later; it could open below
+  the screen. "Link to query" used on the page keeps the screen and the
+  focus where they are. The linked row has a quiet tint, and when it is not
+  on screen a note says what may be why, and offers to clear what hides it
+  while keeping the link: hidden by the dates or the filters, older than the
+  loaded rows, or not in the list.
 
 ## [0.2.3] - 2026-12-01
 

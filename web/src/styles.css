@@ -929,6 +929,24 @@ td .inline {
 .history-expanded {
   margin-top: var(--space-2);
 }
+/* The query a link points at: a quiet selected tint, as a selected row. */
+.history-table tr[data-linked] > td {
+  background: var(--action-soft);
+}
+/* The note about a linked query that is not on screen, and its way out:
+   on one line when there is room. */
+.linked-note {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.linked-note p {
+  flex: 1 1 280px;
+  margin: 0;
+}
+/* On the note's fill a button takes the surface, or it has no shape. */
+.linked-note .button:not(:hover) {
+  background: var(--surface);
+}
 .history-expanded pre {
   font-size: var(--text-xs);
 }
