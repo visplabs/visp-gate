@@ -1962,14 +1962,10 @@ mark {
 .discovery-sources td:last-child {
   max-width: 235px;
 }
+/* The chosen status is marked by the segment's fill, as in every other
+   tab strip; its layout comes from the shared tab rules. */
 .discovery-status .tab[aria-pressed='true'] {
-  border-bottom: 2px solid var(--ink);
   color: var(--text);
-}
-.discovery-status .tab {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
 }
 .discovery-bulk {
   display: flex;

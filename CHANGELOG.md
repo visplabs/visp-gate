@@ -150,6 +150,10 @@ change the API and storage schema; migrations run automatically at startup.
   switcher reads "Projects" and offers to open a project's clusters, with
   nothing ticked; on a cluster page it says which project the cluster is
   in. A long project name ends in an ellipsis, and the menu fits a phone.
+- Segmented controls and tab rows centre each label in its segment; labels
+  sat at the left with empty space to their right. The chosen resource
+  status in discovery is marked by its fill alone, like every other tab
+  strip, without an extra underline.
 
 ## [0.2.3] - 2026-12-01
 

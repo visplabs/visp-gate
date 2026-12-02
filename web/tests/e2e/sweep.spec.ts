@@ -2954,3 +2954,64 @@ test('D11: a long project name fits the header and its menu at 390', async ({
   expect(menu.x).toBeGreaterThanOrEqual(0);
   expect(menu.x + menu.width).toBeLessThanOrEqual(390);
 });
+
+/** Wait until nothing animates, so measurements and colours are final. */
+const settled = (page: Page) =>
+  page.waitForFunction(() =>
+    document.getAnimations().every((a) => a.playState !== 'running'),
+  );
+
+for (const [width, theme] of [
+  [1440, 'Dark'],
+  [1024, 'Light'],
+  [390, 'Light'],
+] as const)
+  test(`V02: segment labels sit in the middle of their segments (${width}, ${theme})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await signIn(page);
+    // The theme, chosen from the user menu.
+    await page.getByRole('button', { name: 'User menu' }).click();
+    await page.getByRole('menuitem', { name: theme, exact: false }).click();
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-theme',
+      theme.toLowerCase(),
+    );
+    for (const [path, ready] of [
+      [
+        '/settings?tab=preferences',
+        page.getByRole('button', { name: 'Compact' }),
+      ],
+      ['/approvals', page.getByRole('tab', { name: /^Done/ })],
+      [
+        `/clusters/${PRODUCTION}?tab=schema`,
+        page.getByRole('tab', { name: 'Schema', selected: true }),
+      ],
+      [
+        '/clusters?tab=discovered',
+        page.getByRole('heading', { name: 'Clusters' }),
+      ],
+    ] as const) {
+      await go(page, path);
+      await ready.waitFor();
+      await settled(page);
+      const offsets = await page.evaluate(() =>
+        [...document.querySelectorAll('.segmented button, .tabs .tab')]
+          .filter((button) => button.getClientRects().length > 0)
+          .map((button) => {
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            const text = range.getBoundingClientRect();
+            const box = button.getBoundingClientRect();
+            // Only what is on screen: a strip can scroll sideways.
+            return Math.abs(
+              text.left + text.width / 2 - (box.left + box.width / 2),
+            );
+          }),
+      );
+      expect(offsets.length).toBeGreaterThan(1);
+      for (const offset of offsets)
+        expect(offset, path).toBeLessThanOrEqual(0.5);
+    }
+  });

@@ -240,6 +240,10 @@ textarea::placeholder {
 }
 .segmented button,
 .tabs .tab {
+  /* Segments are equal; each label sits in the middle of its own. */
+  display: flex;
+  align-items: center;
+  justify-content: center;
   min-height: 24px;
   min-width: 0;
   white-space: nowrap;
