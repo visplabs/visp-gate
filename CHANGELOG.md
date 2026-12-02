@@ -103,6 +103,11 @@ change the API and storage schema; migrations run automatically at startup.
   and goes with the rows loaded. The CSV export adds the verdict, a readable
   status, the error, the task, and the agent as `agent_id` and `agent_name`
   (empty when the name is not known).
+- Revoking an agent's token asks first, like revoking a grant or deleting an
+  agent, and the question names the agent whose client loses access. A
+  paused agent's tokens read Paused, not a green Active, with the reason on
+  screen, and the agents list counts them as paused. A revoke that fails
+  keeps the token, and focus stays on its Revoke button while it runs.
 
 ## [0.2.3] - 2026-12-01
 

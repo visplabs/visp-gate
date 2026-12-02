@@ -1109,3 +1109,17 @@
     border-left: 0;
   }
 }
+/* A paused agent's token: amber, like the paused agent itself. */
+.agent-token-state[data-state='paused']::before {
+  background: var(--verdict-held-fg);
+}
+/* Why a paused agent's token is not usable, in words on screen. */
+.agent-token-why {
+  flex-basis: 100%;
+  display: block;
+  color: var(--label-secondary);
+  font-size: var(--text-xs);
+}
+.agent-token-state:has(.agent-token-why) {
+  flex-wrap: wrap;
+}

@@ -1690,3 +1690,93 @@ test('D07: on a phone an agent’s row says which agent before its SQL', async (
     'support-assistant',
   );
 });
+
+const DEMO_AGENT = id(900);
+
+test('D27: a paused agent’s token is not shown as Active', async ({ page }) => {
+  await signIn(page, 'member@visp.dev');
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  const tokens = page.getByRole('table', { name: 'Tokens' });
+  const state = tokens.locator('.agent-token-state').first();
+  await expect(state).toHaveText('Active');
+  await page.getByRole('button', { name: 'Pause agent' }).click();
+  await expect(state).toHaveText(/^Paused/);
+  // The reason is on screen, not only in a tooltip.
+  await expect(
+    state.getByText('Refused until the agent is resumed.'),
+  ).toBeVisible();
+  // The list does not count the paused agent's token as active.
+  await go(page, '/agents');
+  const row = page.getByRole('row').filter({ hasText: 'support-assistant' });
+  await expect(row.getByRole('cell').filter({ hasText: /paused$/ })).toHaveText(
+    '1 paused',
+  );
+  await expect(row).not.toContainText('1 active');
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  await page.getByRole('button', { name: 'Resume agent' }).click();
+  await expect(state).toHaveText('Active');
+});
+
+test('D08: the revoke dialog names the agent; Escape keeps the token', async ({
+  page,
+}) => {
+  await signIn(page, 'member@visp.dev');
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  const tokens = page.getByRole('table', { name: 'Tokens' });
+  const revoke = tokens.getByRole('button', { name: /^Revoke token ending/ });
+  await revoke.first().click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading')).toContainText('support-assistant');
+  await expect(dialog).toContainText(
+    'The client that uses it loses access to support-assistant at once.',
+  );
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(tokens).toContainText('Active');
+  await expect(revoke.first()).toBeFocused();
+});
+
+test('D08: a revoke that fails keeps the token and lets you try again', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page, 'member@visp.dev');
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  const tokens = page.getByRole('table', { name: 'Tokens' });
+  const revoke = tokens.getByRole('button', { name: /^Revoke token ending/ });
+  await fault(page, { path: `/agents/${DEMO_AGENT}/tokens/`, kind: 'error' });
+  await revoke.first().click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Revoke token', exact: true })
+    .click();
+  await expect(page.locator('.toast')).toContainText('Database connection');
+  await expect(tokens).toContainText('Active');
+  await release(page);
+  await revoke.first().click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Revoke token', exact: true })
+    .click();
+  await expect(tokens).toContainText('Revoked');
+});
+
+test('D08: during a slow revoke the focus stays on the Revoke button', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page, 'member@visp.dev');
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  const tokens = page.getByRole('table', { name: 'Tokens' });
+  const revoke = tokens.getByRole('button', { name: /^Revoke token ending/ });
+  await fault(page, { path: `/agents/${DEMO_AGENT}/tokens/`, kind: 'hold' });
+  await revoke.first().click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Revoke token', exact: true })
+    .click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(revoke.first()).toBeFocused();
+  await release(page);
+  await expect(tokens).toContainText('Revoked');
+});

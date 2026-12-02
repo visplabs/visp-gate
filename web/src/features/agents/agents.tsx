@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Plus } from 'lucide-react';
-import type { Agent, Cluster, NewAgentToken } from '../../api/types';
+import type {
+  Agent,
+  AgentToken,
+  Cluster,
+  NewAgentToken,
+} from '../../api/types';
 import { useAction, useAllPages, useResource } from '../../lib/query';
 import {
   ActorBadge,
@@ -236,7 +241,8 @@ function AgentRow({
           <span className="muted">None active</span>
         ) : (
           <>
-            {tokens.count} active
+            {/* A paused agent's tokens are refused until it is resumed. */}
+            {tokens.count} {agent.paused ? 'paused' : 'active'}
             {tokens.endsInDays !== undefined && tokens.endsInDays <= 7 && (
               <span className="agent-expiring">
                 ,{' '}
@@ -606,6 +612,10 @@ function Tokens({
 }) {
   const revoke = useAction('Token revoked');
   const [minting, setMinting] = useState(false);
+  const [revoking, setRevoking] = useState<AgentToken | null>(null);
+  // A paused agent's live token cannot connect: it is not shown as Active.
+  const shownState = (state: string) =>
+    agent.paused && state === 'Active' ? 'Paused' : state;
   const heading = useRef<HTMLHeadingElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const revoked = useRef<string | null>(null);
@@ -681,9 +691,14 @@ function Tokens({
                     <td data-label="State">
                       <span
                         className="agent-token-state"
-                        data-state={state.toLowerCase()}
+                        data-state={shownState(state).toLowerCase()}
                       >
-                        {state}
+                        {shownState(state)}
+                        {agent.paused && state === 'Active' && (
+                          <span className="agent-token-why">
+                            Refused until the agent is resumed.
+                          </span>
+                        )}
                         {state === 'Revoked' && token.revoked_at && (
                           <>
                             {' '}
@@ -710,12 +725,7 @@ function Tokens({
                           aria-label={`Revoke token ending ${token.hint}`}
                           aria-disabled={revoke.isPending || undefined}
                           onClick={() => {
-                            if (revoke.isPending) return;
-                            revoked.current = token.id;
-                            revoke.mutate({
-                              path: `${path}/tokens/${token.id}`,
-                              method: 'DELETE',
-                            });
+                            if (!revoke.isPending) setRevoking(token);
                           }}
                         >
                           Revoke
@@ -729,6 +739,30 @@ function Tokens({
           </table>
         </div>
       )}
+      <Confirm
+        open={!!revoking}
+        onOpenChange={(open) => {
+          if (!open) setRevoking(null);
+        }}
+        title={`Revoke ${agent.name}’s token ending ${revoking?.hint ?? ''}?`}
+        description={`The client that uses it loses access to ${agent.name} at once. This cannot be undone: ${agent.name} needs a new token to connect again.`}
+        danger
+        confirmLabel="Revoke token"
+        onConfirm={() => {
+          if (!revoking) return;
+          revoked.current = revoking.id;
+          revoke.mutate(
+            { path: `${path}/tokens/${revoking.id}`, method: 'DELETE' },
+            {
+              // Nothing was revoked: no focus move is waiting for it.
+              onError: () => {
+                revoked.current = null;
+              },
+            },
+          );
+          setRevoking(null);
+        }}
+      />
       {/* Mounted only while open: when it closes, the component that held
           the token is gone, and nothing in this one ever saw it. */}
       {minting && <TokenDialog path={path} onClose={() => setMinting(false)} />}

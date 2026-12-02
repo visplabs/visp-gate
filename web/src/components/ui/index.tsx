@@ -306,10 +306,12 @@ export function Modal({
     </Dialog.Root>
   );
 }
+// A control that is only `aria-disabled` (busy) keeps focus by design: it
+// says it is busy and ignores clicks, but it can still be focused.
 const usable = (element: HTMLElement | null): element is HTMLElement =>
   !!element &&
   element.isConnected &&
-  !element.matches(':disabled, [aria-disabled="true"]') &&
+  !element.matches(':disabled') &&
   element.getClientRects().length > 0;
 /**
  * Give focus back to the control that opened a dialog. The action the dialog
@@ -387,6 +389,7 @@ export function Confirm({
   onConfirm,
   busy = false,
   busyLabel = 'Working…',
+  confirmLabel = 'Confirm',
   children,
   danger = false,
 }: {
@@ -398,6 +401,8 @@ export function Confirm({
   busy?: boolean;
   /** Shown on the confirm button while `busy`. */
   busyLabel?: string;
+  /** What the confirm button does, such as "Delete cluster". */
+  confirmLabel?: string;
   children?: ReactNode;
   danger?: boolean;
 }) {
@@ -437,7 +442,7 @@ export function Confirm({
           variant={danger ? 'danger' : 'primary'}
           onClick={confirm}
         >
-          {busy ? busyLabel : 'Confirm'}
+          {busy ? busyLabel : confirmLabel}
         </Button>
       </div>
     </Modal>

@@ -519,12 +519,24 @@ test('an agent is given a token once on its page, paused, and deleted', async ({
   ).toBeFocused();
   // Revoke: the focus goes to the next token that can still be revoked,
   // then, with none left, to the list's heading.
+  // Each revoke asks first; cancelling keeps the token.
   const revokes = tokens.getByRole('button', { name: /^Revoke token ending/ });
+  const confirmRevoke = page
+    .getByRole('dialog', { name: /^Revoke support-triage’s token ending/ })
+    .getByRole('button', { name: 'Revoke token', exact: true });
   await revokes.first().click();
+  await page
+    .getByRole('dialog', { name: /^Revoke support-triage’s token ending/ })
+    .getByRole('button', { name: 'Cancel', exact: true })
+    .click();
+  await expect(revokes).toHaveCount(2);
+  await revokes.first().click();
+  await confirmRevoke.click();
   await expect(tokens).toContainText('Revoked');
   await expect(revokes).toHaveCount(1);
   await expect(revokes.first()).toBeFocused();
   await revokes.first().click();
+  await confirmRevoke.click();
   await expect(revokes).toHaveCount(0);
   await expect(
     detail.getByRole('heading', { name: 'Tokens', exact: true }),
