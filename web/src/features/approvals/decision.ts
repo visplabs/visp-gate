@@ -39,7 +39,13 @@ export function nextStep(
   >,
   viewer: Viewer,
 ): NextStep {
-  const verdict = verdictOfApproval(approval.status);
+  // Only a request that waits shows the gate's verdict (Held). Once it is
+  // decided, its header speaks of its own outcome, never in the guard's
+  // Allowed green or Blocked red.
+  const verdict =
+    approval.status === 'pending'
+      ? verdictOfApproval(approval.status)
+      : undefined;
   const agentDeleted = !!approval.agent && approval.agent.id === null;
   const previewFirst = !!approval.agent && !approval.preview;
   const reviewer = approval.reviewer?.name;

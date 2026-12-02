@@ -742,3 +742,423 @@ for (const scheme of ['dark', 'light'] as const)
         .analyze();
       expect(axe.violations).toEqual([]);
     });
+
+const EXECUTED = id(817);
+const MYSQL_PENDING = id(800);
+
+test('D05: finished requests have their own view with a count', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/approvals');
+  const done = page.getByRole('tab', { name: /^Done \d+/ });
+  await expect(done).toBeVisible();
+  await done.click();
+  await expect(page).toHaveURL(/tab=done/);
+  const rows = page.locator('.ar-row');
+  await expect(rows.first()).toBeVisible();
+  // Ran, failed, withdrawn and expired requests are here; none still open.
+  for (const words of ['Ran', 'Withdrawn', 'Expired', 'Failed'])
+    await expect(
+      page.locator('.ar-row [data-variant="status"]', { hasText: words }),
+    ).not.toHaveCount(0);
+  await expect(page.locator('.ar-row .verdict-chip')).toHaveCount(0);
+  await expect(
+    page.locator('.ar-row', { hasText: 'Approved — not run yet' }),
+  ).toHaveCount(0);
+  const count = Number((await done.textContent())?.match(/\d+/)?.[0]);
+  await expect(page.locator('.ar-count')).toHaveText(
+    `${count} ${count === 1 ? 'request' : 'requests'}`,
+  );
+  await expect(page.locator(`#row-${EXECUTED}`)).toBeVisible();
+});
+
+test('D17: approval search reads the SQL as it is shown', async ({ page }) => {
+  await signIn(page);
+  await go(page, '/approvals?tab=all');
+  const search = page.getByLabel('Search loaded approvals');
+  // Stored as status = 'paused' and shown so: spacing does not matter.
+  await search.fill("status='paused'");
+  await expect(page.locator('.ar-count')).toHaveText(
+    /^[1-9]\d* of \d+ match “status='paused'”$/,
+  );
+  // The requester's email is searched too.
+  await search.fill('member@visp.dev');
+  await expect(page.locator('.ar-count')).toHaveText(/^[1-9]\d* of \d+ match/);
+});
+
+test('D20: the note Reject asks for is an error, and it goes when the reviewer moves on', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/approvals?tab=all&id=${MYSQL_PENDING}`);
+  const view = page.getByRole('region', { name: 'Query approval' });
+  await view.getByRole('button', { name: 'Reject', exact: true }).click();
+  // Said as an error: an alert with these words, and the field points at it.
+  await expect(view.getByRole('alert')).toHaveText(
+    'Write why you reject it, then press Reject again.',
+  );
+  await expect(view.getByLabel('Review note')).toHaveAttribute(
+    'aria-invalid',
+    'true',
+  );
+  // Moving on to another action clears it: its words are gone, not only
+  // its style.
+  await view.getByRole('button', { name: 'Approve and run' }).click();
+  await expect(view.getByText(/Write why you reject it/)).toHaveCount(0);
+});
+
+const AGENT_REQUEST = id(810);
+const ASKED_FOR = 'Write why you reject it';
+test('D20: the reject note request goes on Preview and on typing, and does not come back', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/approvals?tab=all&id=${AGENT_REQUEST}`);
+  const view = page.getByRole('region', { name: 'Query approval' });
+  await view.getByRole('button', { name: 'Reject', exact: true }).click();
+  await expect(view.getByText(ASKED_FOR)).toBeVisible();
+  await view.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect(view.getByText(ASKED_FOR)).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await view.getByRole('button', { name: 'Reject', exact: true }).click();
+  await expect(view.getByText(ASKED_FOR)).toBeVisible();
+  const note = view.getByLabel('Review note');
+  await note.fill('Not this one');
+  await expect(view.getByText(ASKED_FOR)).toHaveCount(0);
+  // Emptied again, it waits for the next Reject before it asks again.
+  await note.fill('');
+  await expect(view.getByText(ASKED_FOR)).toHaveCount(0);
+});
+
+/** The background of the decision header, and the verdict tints it must not use. */
+const headerPaint = (page: Page) =>
+  page.locator('.ar-header').evaluate((header) => {
+    const probe = document.createElement('span');
+    header.append(probe);
+    const tint = (name: string) => {
+      probe.style.backgroundColor = `var(${name})`;
+      return getComputedStyle(probe).backgroundColor;
+    };
+    const result = {
+      background: getComputedStyle(header).backgroundColor,
+      blocked: tint('--verdict-blocked-bg'),
+      allowed: tint('--verdict-allowed-bg'),
+    };
+    probe.remove();
+    return result;
+  });
+test('D19: a rejected or finished request is not painted as Blocked or Allowed', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/approvals?tab=all&id=${MYSQL_PENDING}`);
+  const view = page.getByRole('region', { name: 'Query approval' });
+  await view.getByLabel('Review note').fill('Not verified');
+  await view.getByRole('button', { name: 'Reject', exact: true }).click();
+  await expect(view.locator('.ar-title')).toHaveText(/^Rejected/);
+  let paint = await headerPaint(page);
+  expect(paint.background).not.toBe(paint.blocked);
+  await expect(view.locator('.ar-decision')).not.toHaveAttribute(
+    'data-verdict',
+    'blocked',
+  );
+  // It is found among the finished requests, with its own word.
+  await go(page, '/approvals?tab=done');
+  await expect(
+    page.locator(`#row-${MYSQL_PENDING} [data-variant="status"]`),
+  ).toHaveText('Rejected');
+  await go(page, `/approvals?tab=all&id=${EXECUTED}`);
+  await expect(view.locator('.ar-title')).toHaveText('Done: it ran');
+  paint = await headerPaint(page);
+  expect(paint.background).not.toBe(paint.allowed);
+});
+
+test('D19: in an agent’s session, a write that ran is not edged in the Allowed green', async ({
+  page,
+}) => {
+  await signIn(page);
+  const agent = id(900);
+  const sessions = await api<{ items: { id: string }[] }>(
+    page,
+    `/agents/${agent}/sessions`,
+  );
+  // The session that ended yesterday: its last step is a write the gate held.
+  await go(page, `/agents/${agent}/sessions/${sessions.items.at(-1)!.id}`);
+  const held = page
+    .getByRole('listitem')
+    .filter({ hasText: 'Close the stale orders' });
+  await expect(held).toBeVisible();
+  const paint = await held.evaluate((step) => {
+    // What the page sets on a held write once its request has run. The
+    // demo's requests are made up, so none of them has.
+    step.setAttribute('data-ran', 'true');
+    const probe = document.createElement('span');
+    step.append(probe);
+    const tint = (name: string) => {
+      probe.style.color = `var(${name})`;
+      return getComputedStyle(probe).color;
+    };
+    const result = {
+      edge: getComputedStyle(step.querySelector('.trail-body')!)
+        .borderLeftColor,
+      allowed: tint('--verdict-allowed-fg'),
+      quiet: tint('--label-secondary'),
+    };
+    probe.remove();
+    return result;
+  });
+  // The edge repeats the request's own word (Ran after approval, a slate
+  // badge), not the guard's verdict.
+  expect(paint.edge).not.toBe(paint.allowed);
+  expect(paint.edge).toBe(paint.quiet);
+});
+
+test('D17: a search with no match here says where it matches', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/approvals');
+  const search = page.getByLabel('Search loaded approvals');
+  // Only a finished request has these words; the view is Pending.
+  await search.fill('Cancel subscription 5');
+  await expect(
+    page.getByRole('heading', {
+      name: 'No requests in Pending match “Cancel subscription 5”',
+    }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Show it in All' }).click();
+  await expect(page.locator(`#row-${EXECUTED}`)).toBeVisible();
+  await expect(search).toHaveValue('Cancel subscription 5');
+  // The button went with the empty state: the focus is on the list's pane.
+  await expect(page.locator('.ar-list-pane')).toBeFocused();
+});
+
+test('D05: a link to a finished request opens the view that holds it', async ({
+  page,
+}) => {
+  await signIn(page);
+  // The Permalink names the request only.
+  await go(page, `/approvals?id=${EXECUTED}`);
+  await expect(page.getByRole('tab', { name: /^Done/ })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(page.locator(`#row-${EXECUTED}`)).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+});
+
+test('D05: a running write is listed under Approved', async ({ page }) => {
+  await signIn(page);
+  await go(page, '/approvals?tab=approved');
+  await expect(
+    page.locator('.ar-row [data-variant="status"]', { hasText: 'Running' }),
+  ).not.toHaveCount(0);
+});
+
+test('D20: opening another request leaves the note request behind', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/approvals?tab=all&id=${MYSQL_PENDING}`);
+  const view = page.getByRole('region', { name: 'Query approval' });
+  await view.getByRole('button', { name: 'Reject', exact: true }).click();
+  await expect(view.getByRole('alert')).toContainText(ASKED_FOR);
+  await page.locator(`#row-${AGENT_REQUEST}`).click();
+  await expect(view.locator('.ar-reason')).toContainText('Anonymize');
+  await expect(view.getByText(ASKED_FOR)).toHaveCount(0);
+  // And it is not waiting on the first request either.
+  await page.locator(`#row-${MYSQL_PENDING}`).click();
+  await expect(view.locator('.ar-reason')).toContainText('Correct a customer');
+  await expect(view.getByText(ASKED_FOR)).toHaveCount(0);
+});
+
+const viewTab = (page: Page, name: string) =>
+  page.getByRole('tab', { name: new RegExp(`^${name} `) });
+const otherViews = (page: Page) => page.getByText(/match(es)? in other views/);
+const showInAll = (page: Page) =>
+  page.getByRole('button', { name: /^Show (it|them) in All$/ });
+test('D17: with a cluster chosen, the matches in other views are that cluster’s', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/approvals?tab=pending&cluster_id=${PRODUCTION}`);
+  await expect(viewTab(page, 'All')).toHaveText(/\d/);
+  const search = page.getByLabel('Search loaded approvals');
+  // The one request with these words is on another cluster.
+  await search.fill('Cancel subscription 5');
+  await expect(page.locator('.ar-count')).toHaveText(
+    '0 of 1 match “Cancel subscription 5”',
+  );
+  await expect(otherViews(page)).toHaveCount(0);
+  await expect(showInAll(page)).toHaveCount(0);
+  // Three of this cluster's requests that no longer wait have these words.
+  await search.fill('Repair an incorrect display name');
+  await expect(otherViews(page)).toHaveText('3 requests match in other views.');
+  await showInAll(page).click();
+  await expect(page.locator('.ar-count')).toHaveText(
+    '3 of 4 match “Repair an incorrect display name”',
+  );
+  await expect(page.locator('.ar-row')).toHaveCount(3);
+});
+
+test('D05: with a cluster chosen, the counts are that cluster’s', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/approvals?cluster_id=${PRODUCTION}`);
+  await expect(page.locator('.ar-row')).toHaveCount(1);
+  await expect(viewTab(page, 'Pending')).toHaveText('Pending 1');
+  await expect(viewTab(page, 'Approved')).toHaveText('Approved 2');
+  await expect(viewTab(page, 'Done')).toHaveText('Done 1');
+  await expect(viewTab(page, 'All')).toHaveText('All 4');
+});
+
+test('D17: spaces alone are not a search', async ({ page }) => {
+  await signIn(page);
+  await go(page, '/approvals?tab=all');
+  const count = page.locator('.ar-count');
+  await expect(count).toHaveText(/^\d+ requests$/);
+  const all = await count.textContent();
+  const search = page.getByLabel('Search loaded approvals');
+  await search.fill('   ');
+  // The field shows what the address holds: the list has been drawn again.
+  await expect(search).toHaveValue('   ');
+  await expect(count).toHaveText(all!);
+  // Spaces around the words are not part of them.
+  await search.fill(' Cancel subscription 5 ');
+  await expect(count).toHaveText(/^1 of \d+ match “Cancel subscription 5”$/);
+});
+
+/** Sixty newer requests, all waiting: every seeded one is past the first page. */
+const sixtyNewer = (page: Page) =>
+  page.evaluate(async (cluster) => {
+    const modulePath = '/src/api/client.ts';
+    const { request } = await import(modulePath);
+    for (let n = 0; n < 60; n++)
+      await request('/approvals', {
+        method: 'POST',
+        body: JSON.stringify({
+          cluster_id: cluster,
+          sql: `UPDATE users SET name = 'n${n}' WHERE id = ${n + 1}`,
+          reason: `Bulk fix ${n}`,
+        }),
+      });
+  }, id(105));
+const loadMore = (page: Page) =>
+  page.getByRole('button', { name: 'Load more', exact: true });
+
+test('D17: beyond the first 50, a search with no match here offers to load more', async ({
+  page,
+}) => {
+  await signIn(page);
+  await sixtyNewer(page);
+  // Finished requests do hold these words, past the fifty that are loaded.
+  await go(page, '/approvals?tab=done&q=UPDATE');
+  await expect(viewTab(page, 'All')).toHaveText(/\d/);
+  await expect(loadMore(page)).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'None in the 50 loaded match “UPDATE”' }),
+  ).toBeVisible();
+  await expect(page.locator('.ar-count')).toHaveText(
+    '0 of 0 match “UPDATE” in the 50 loaded',
+  );
+  // The loaded ones that match, in other views, are still offered.
+  await expect(otherViews(page)).toContainText(
+    '50 loaded requests match in other views.',
+  );
+  await expect(showInAll(page)).toBeVisible();
+  await loadMore(page).click();
+  await expect(page.locator(`#row-${EXECUTED}`)).toBeVisible();
+  await expect(page.locator('.ar-count')).toHaveText(
+    /^[1-9]\d* of \d+ match “UPDATE”$/,
+  );
+  // The button went with the empty state: the focus is on the list's pane.
+  await expect(page.locator('.ar-list-pane')).toBeFocused();
+});
+
+test('D05: beyond the first 50, Approved reads its own requests', async ({
+  page,
+}) => {
+  await signIn(page);
+  await sixtyNewer(page);
+  await go(page, '/approvals?tab=approved');
+  // Both are older than the fifty newest requests of every view.
+  await expect(page.locator(`#row-${id(801)}`)).toBeVisible();
+  await expect(page.locator(`#row-${id(802)}`)).toBeVisible();
+  await expect(page.locator('.ar-count')).toHaveText('2 requests');
+  // This view is read to its end: its count is exact. Others are not.
+  await expect(viewTab(page, 'Approved')).toHaveText('Approved 2');
+  await expect(viewTab(page, 'All')).toHaveText('All 52+');
+});
+
+test('D05: beyond the first 50, a view read to its end has an exact count', async ({
+  page,
+}) => {
+  await signIn(page);
+  await sixtyNewer(page);
+  await go(page, '/approvals');
+  await expect(page.locator('.ar-count')).toHaveText(
+    '50 requests in the 50 loaded',
+  );
+  await expect(viewTab(page, 'Pending')).toHaveText('Pending 50+');
+  await loadMore(page).click();
+  await expect(page.locator('.ar-count')).toHaveText('67 requests');
+  await expect(viewTab(page, 'Pending')).toHaveText('Pending 67');
+  // The other views are still counted from what was read.
+  await expect(viewTab(page, 'All')).toHaveText('All 67+');
+});
+
+test('D05: beyond the first 50, a count does not fall when another view opens', async ({
+  page,
+}) => {
+  await signIn(page);
+  await sixtyNewer(page);
+  await go(page, '/approvals?tab=done');
+  await loadMore(page).click();
+  await expect(viewTab(page, 'Done')).toHaveText('Done 6');
+  // Mine is not read to its end: what was read before is still counted,
+  // and the count says that there may be more.
+  await viewTab(page, 'Mine').click();
+  await expect(page.locator('.ar-count')).toHaveText(
+    '50 requests in the 50 loaded',
+  );
+  await expect(viewTab(page, 'Done')).toHaveText('Done 6+');
+});
+
+test('D05: beyond the first 50, Done says what is loaded and the counts follow', async ({
+  page,
+}) => {
+  await signIn(page);
+  await sixtyNewer(page);
+  await go(page, '/approvals?tab=done');
+  const done = page.getByRole('tab', { name: /^Done/ });
+  await expect(
+    page.getByRole('heading', { name: /^None in the \d+ loaded$/ }),
+  ).toBeVisible();
+  await expect(page.locator('.ar-count')).toHaveText(
+    /^0 requests in the \d+ loaded$/,
+  );
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect(page.locator(`#row-${EXECUTED}`)).toBeVisible();
+  const listed = await page.locator('.ar-row').count();
+  // Everything is loaded now: the tab counts what the list shows.
+  await expect(done).toHaveText(`Done ${listed}`);
+  await expect(page.locator('.ar-count')).toHaveText(`${listed} requests`);
+  // On a phone the two rows of views each fill the width.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await go(page, '/approvals');
+  const tabs = await page.locator('.ar-tabs [role="tab"]').evaluateAll((all) =>
+    all.map((tab) => {
+      const box = tab.getBoundingClientRect();
+      const list = tab.parentElement!.getBoundingClientRect();
+      return { top: Math.round(box.top), gap: list.right - box.right };
+    }),
+  );
+  const rows = new Map<number, number>();
+  for (const { top, gap } of tabs)
+    rows.set(top, Math.min(rows.get(top) ?? Infinity, gap));
+  for (const gap of rows.values()) expect(gap).toBeLessThan(12);
+});

@@ -821,8 +821,9 @@ describe('the approval review as a decision', () => {
     const verdict = (fields: Partial<Approval>, viewer = live) =>
       nextStep(request(fields), viewer).verdict;
     expect(verdict({})).toBe('held');
-    expect(verdict({ status: 'executed' })).toBe('allowed');
-    expect(verdict({ status: 'rejected' })).toBe('blocked');
+    // A decided request has its own outcome, not the guard's verdict.
+    expect(verdict({ status: 'executed' })).toBeUndefined();
+    expect(verdict({ status: 'rejected' })).toBeUndefined();
     expect(verdict({ status: 'expired' })).toBeUndefined();
     // Approved or running: nothing has run, so it is not Allowed yet.
     expect(verdict({ status: 'approved' })).toBeUndefined();

@@ -1,3 +1,4 @@
+import { ApprovalBadge } from '../approvals/request-state';
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -481,7 +482,10 @@ export function StepRow({
   const reason = reasonText(step);
   const history = historyLink(step),
     requestLink = approvalLink(step);
-  const requestVerdict = approval ? verdictOfApproval(approval) : undefined;
+  // Only a waiting request is the gate's (Held); a decided one has its own
+  // outcome, never the guard's Allowed or Blocked.
+  const requestVerdict =
+    approval === 'pending' ? verdictOfApproval(approval) : undefined;
   return (
     <li
       className="trail-step"
@@ -591,7 +595,7 @@ export function StepRow({
                 label={approvalText[approval]}
               />
             ) : (
-              <span className="muted">{approvalText[approval]}</span>
+              <ApprovalBadge status={approval} label={approvalText[approval]} />
             )}
           </p>
         )}

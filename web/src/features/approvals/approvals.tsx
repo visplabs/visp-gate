@@ -1,13 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Link2, MessageSquarePlus, X } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
-import {
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Approval, Cluster, Page } from '../../api/types';
-import { params, request } from '../../api/client';
+import { request } from '../../api/client';
 import { ApiError } from '../../api/errors';
 import { useAction, useResource } from '../../lib/query';
 import {
@@ -18,6 +14,7 @@ import {
   EnvBadge,
   ErrorPanel,
   Field,
+  FormError,
   Picker,
   RiskMeter,
   Skeleton,
@@ -33,6 +30,9 @@ import { useMedia } from '../../lib/media';
 import { RequestState } from './request-state';
 import {
   awaitsAction,
+  inView,
+  viewOf,
+  matchesSearch,
   boundText,
   endedAt,
   isEffectChanged,
@@ -44,6 +44,7 @@ import { ReceiptSection } from './receipt';
 import { ApprovalResult } from './result';
 import { ChecksSection, StatementSection } from './statement';
 import { nextStep, timelineOf, type Step } from './decision';
+import { useRemembered, useRequestList } from './request-list';
 
 /** A request that does not exist, or that this person may not open. */
 const isMissing = (error: unknown) =>
@@ -52,7 +53,7 @@ const isMissing = (error: unknown) =>
  * status, and the decision bar is one row with the note behind a button. */
 const COMPACT_DECISION = '(max-width: 760px), (max-height: 760px)';
 
-const TABS = ['pending', 'approved', 'mine', 'all'] as const;
+const TABS = ['pending', 'approved', 'done', 'mine', 'all'] as const;
 const tabLabel = (tab: string) => tab.charAt(0).toUpperCase() + tab.slice(1);
 
 export function ApprovalsPage() {
@@ -62,10 +63,31 @@ export function ApprovalsPage() {
   const narrow = useMedia('(max-width: 1023px)'),
     user = useUser();
   const counts = useResource<Page<Approval>>('/approvals?limit=50');
-  const tab = searchParams.get('tab') ?? 'pending',
-    selected = searchParams.get('id');
+  const selected = searchParams.get('id');
+  // A link that names a request but no view (the Permalink) opens the view
+  // that holds it, so its row shows and is selected.
+  const linked = useQuery({
+    queryKey: ['api', `/approvals/${selected}`],
+    queryFn: ({ signal }) =>
+      request<Approval>(`/approvals/${selected}`, { signal }),
+    enabled: !!selected && !searchParams.has('tab'),
+  });
+  const tab = searchParams.get('tab') ?? 'pending';
+  // Chosen once, on arrival: the view then stays put while the request
+  // changes (a reject does not carry the screen off to Done).
+  const arrivedIn =
+    !searchParams.has('tab') && linked.data ? viewOf(linked.data.status) : null;
+  useEffect(() => {
+    if (!arrivedIn) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', arrivedIn);
+    setSearchParams(next, { replace: true });
+  }, [arrivedIn, searchParams, setSearchParams]);
   const clusterFilter = searchParams.get('cluster_id') ?? 'all',
-    search = searchParams.get('q') ?? '';
+    typed = searchParams.get('q') ?? '',
+    // Spaces alone are not a search, and spaces around one are not part
+    // of it.
+    search = typed.trim();
   const update = (key: string, value: string | null) => {
     const next = new URLSearchParams(searchParams);
     if (!value || (value === 'all' && key !== 'tab')) next.delete(key);
@@ -75,34 +97,66 @@ export function ApprovalsPage() {
   const setTab = (value: string) => update('tab', value),
     setSelected = (value: string | null) => update('id', value);
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
-  const filter = {
-    cluster_id: clusterFilter === 'all' ? undefined : clusterFilter,
-    status: tab === 'pending' || tab === 'approved' ? tab : undefined,
-    mine: tab === 'mine' ? 'true' : undefined,
-  };
-  const query = useInfiniteQuery({
-    queryKey: ['api', 'approvals', filter],
-    queryFn: ({ pageParam, signal }) =>
-      request<Page<Approval>>(
-        `/approvals${params({ ...filter, limit: 50, cursor: pageParam })}`,
-        { signal },
-      ),
-    initialPageParam: null as string | null,
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-    refetchInterval: 5000,
-  });
-  const loaded = useMemo(
-    () => query.data?.pages.flatMap((page) => page.items) ?? [],
-    [query.data],
+  const clusterId = clusterFilter === 'all' ? undefined : clusterFilter;
+  const query = useRequestList(tab, clusterId);
+  const loaded = useMemo(() => query.data ?? [], [query.data]);
+  const inTab = useMemo(
+    () => loaded.filter((item) => inView(tab, item, user?.id)),
+    [loaded, tab, user?.id],
   );
-  const items = useMemo(() => {
-    const needle = search.toLowerCase();
-    return loaded.filter((item) =>
-      `${item.reason} ${item.sql} ${item.requester.name} ${item.agent?.name ?? ''}`
-        .toLowerCase()
-        .includes(needle),
-    );
-  }, [loaded, search]);
+  const items = useMemo(
+    () => inTab.filter((item) => matchesSearch(item, search)),
+    [inTab, search],
+  );
+  // What is read now: the newest fifty of every view, and this view as far
+  // as it is loaded.
+  const fresh = useMemo(() => {
+    const byId = new Map<string, Approval>();
+    for (const item of [...(counts.data?.items ?? []), ...loaded])
+      byId.set(item.id, item);
+    return [...byId.values()];
+  }, [counts.data, loaded]);
+  const known = useRemembered(fresh);
+  // With a cluster chosen, the counts and the matches are that cluster's.
+  const inCluster = (item: Approval) =>
+    !clusterId || item.cluster_id === clusterId;
+  // The count of a view is exact when all of its requests are read now:
+  // there are no more than the newest fifty, or this view is read to its
+  // end and is that view, or reads every status (Done, All). Otherwise it
+  // counts what has been read since the page opened, and says "+".
+  const allRead = !!counts.data && !counts.data.next_cursor;
+  const viewRead = !!query.data && !query.hasNextPage;
+  const countOf = (view: string) => {
+    const here = viewRead && (view === tab || tab === 'done' || tab === 'all');
+    const read = here ? loaded : allRead ? fresh : [...known.values()];
+    return {
+      count: read.filter(
+        (item) => inCluster(item) && inView(view, item, user?.id),
+      ).length,
+      exact: here || allRead,
+    };
+  };
+  // A search with no match here may match in another view. Only requests
+  // that All shows as it opens are counted, so "Show them in All" does.
+  const elsewhere = search
+    ? fresh.filter(
+        (item) =>
+          inCluster(item) &&
+          !inView(tab, item, user?.id) &&
+          matchesSearch(item, search),
+      ).length
+    : 0;
+  const showInAll = elsewhere > 0 && (
+    <Button
+      onClick={(event) => {
+        // The button goes with the empty state: the focus stays in the pane.
+        keepFocus(event.currentTarget);
+        setTab('all');
+      }}
+    >
+      Show {elsewhere === 1 ? 'it' : 'them'} in All
+    </Button>
+  );
   const clusterById = useMemo(
     () => new Map(clusters.data?.items.map((c) => [c.id, c]) ?? []),
     [clusters.data],
@@ -139,7 +193,7 @@ export function ApprovalsPage() {
             aria-label="Search loaded approvals"
             placeholder="Search requests"
             type="search"
-            value={search}
+            value={typed}
             onChange={(event) => update('q', event.target.value)}
           />
           <Picker
@@ -160,35 +214,39 @@ export function ApprovalsPage() {
         className="ar-tabs"
         value={tab}
         onChange={setTab}
-        items={TABS.map((value) => ({
-          value,
-          label: (
-            <span>
-              {tabLabel(value)}{' '}
-              <span className="muted">
-                {counts.data?.items.filter(
-                  (item) =>
-                    value === 'all' ||
-                    (value === 'mine'
-                      ? item.requester.id === user?.id
-                      : item.status === value),
-                ).length ?? '—'}
-                {counts.data?.next_cursor ? '+' : ''}
+        items={TABS.map((value) => {
+          const { count, exact } = countOf(value);
+          return {
+            value,
+            label: (
+              <span>
+                {tabLabel(value)}{' '}
+                <span className="muted">
+                  {counts.data || exact ? count : '—'}
+                  {counts.data && !exact ? '+' : ''}
+                </span>
               </span>
-            </span>
-          ),
-        }))}
+            ),
+          };
+        })}
       >
         <div className="ar-split">
-          <div className="ar-list-pane" ref={listPane} tabIndex={-1}>
+          <div
+            className="ar-list-pane"
+            ref={listPane}
+            tabIndex={-1}
+            data-focus-return
+          >
             <p className="ar-count" role="status">
               {query.isPending
                 ? 'Loading requests…'
                 : !query.data
                   ? 'Requests are unavailable.'
-                  : search
-                    ? `${items.length} of ${loaded.length} match “${search}”`
-                    : `${loaded.length} ${loaded.length === 1 ? 'request' : 'requests'}`}
+                  : `${
+                      search
+                        ? `${items.length} of ${inTab.length} match “${search}”`
+                        : `${inTab.length} ${inTab.length === 1 ? 'request' : 'requests'}`
+                    }${query.hasNextPage ? ` in the ${loaded.length} loaded` : ''}`}
             </p>
             {query.isPending ? (
               <Skeleton />
@@ -199,6 +257,38 @@ export function ApprovalsPage() {
                   void query.refetch();
                   if (counts.isError) void counts.refetch();
                 }}
+              />
+            ) : items.length === 0 && query.hasNextPage ? (
+              // More can load: that comes first, whatever else is known.
+              <Empty
+                title={`None in the ${loaded.length} loaded${search ? ` match “${search}”` : ''}`}
+                description={`Older requests are not loaded yet. Load more to look further back.${
+                  elsewhere
+                    ? ` ${elsewhere} loaded ${elsewhere === 1 ? 'request matches' : 'requests match'} in other views.`
+                    : ''
+                }`}
+                action={
+                  <>
+                    <Button
+                      disabled={query.isFetchingNextPage}
+                      onClick={(event) => {
+                        // It goes when requests come: the focus stays in
+                        // the pane.
+                        keepFocus(event.currentTarget);
+                        void query.fetchNextPage();
+                      }}
+                    >
+                      {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
+                    </Button>
+                    {showInAll}
+                  </>
+                }
+              />
+            ) : items.length === 0 && elsewhere > 0 ? (
+              <Empty
+                title={`No requests in ${tabLabel(tab)} match “${search}”`}
+                description={`${elsewhere} ${elsewhere === 1 ? 'request matches' : 'requests match'} in other views.`}
+                action={showInAll}
               />
             ) : items.length === 0 ? (
               <Empty
@@ -234,7 +324,7 @@ export function ApprovalsPage() {
                 retry={() => void query.fetchNextPage()}
               />
             )}
-            {query.hasNextPage && (
+            {query.hasNextPage && items.length > 0 && (
               <Button
                 className="ar-more"
                 disabled={query.isFetchingNextPage}
@@ -501,7 +591,7 @@ function Decision({
   refetch: () => Promise<Approval | undefined>;
 }) {
   const id = data.id;
-  const [confirming, setConfirming] = useState<
+  const [confirming, setConfirmingState] = useState<
     'execute' | 'run' | 'withdraw' | null
   >(null);
   // No toasts: the header and the timeline already say what happened, and a
@@ -515,7 +605,12 @@ function Decision({
   // Reject was pressed without a note: the field says why it is needed.
   const [noteAsked, setNoteAsked] = useState(false);
   const noteRef = useRef<HTMLTextAreaElement>(null);
+  const setConfirming = (kind: 'execute' | 'run' | 'withdraw' | null) => {
+    if (kind) setNoteAsked(false);
+    setConfirmingState(kind);
+  };
   const showNote = !compact || noteOpen || !!note.trim() || noteAsked;
+  const noteMissing = noteAsked && !note.trim();
   const openNote = () => {
     setNoteOpen(true);
     // The field mounts on this render; focus it once it is there.
@@ -544,6 +639,8 @@ function Decision({
   const act = (target: string, body?: unknown) => {
     if (lock.current) return;
     lock.current = true;
+    // Any other action moves on from the note that Reject asked for.
+    if (target !== 'reject') setNoteAsked(false);
     setFailure(null);
     // The control that started it; focus stays near it as the screen changes.
     const control = document.activeElement;
@@ -725,20 +822,29 @@ function Decision({
             <div className="ar-note-field" id={`note-${id}`}>
               <Field
                 label="Review note"
-                hint={
-                  noteAsked && !note.trim()
-                    ? `Write why you reject it, then press Reject again. ${readers}`
-                    : `Required when rejecting a request. ${readers}`
-                }
+                hint={`Required when rejecting a request. ${readers}`}
               >
                 <textarea
                   ref={noteRef}
                   value={note}
-                  aria-invalid={(noteAsked && !note.trim()) || undefined}
-                  onChange={(e) => setNote(e.target.value)}
+                  aria-invalid={noteMissing || undefined}
+                  aria-describedby={
+                    noteMissing ? `note-error-${id}` : undefined
+                  }
+                  onChange={(e) => {
+                    setNote(e.target.value);
+                    // Written once, the note is no longer missing; emptying
+                    // it again does not repeat the alert until Reject asks.
+                    if (e.target.value.trim()) setNoteAsked(false);
+                  }}
                   rows={1}
                 />
               </Field>
+              {noteMissing && (
+                <FormError id={`note-error-${id}`}>
+                  Write why you reject it, then press Reject again.
+                </FormError>
+              )}
             </div>
           )}
           <div className="ar-buttons">
@@ -816,7 +922,10 @@ function Decision({
                   aria-describedby={
                     canReview && compact ? `approve-blocked-${id}` : undefined
                   }
-                  onClick={preview.ask}
+                  onClick={() => {
+                    setNoteAsked(false);
+                    preview.ask();
+                  }}
                 >
                   {preview.busy ? 'Previewing…' : 'Preview'}
                 </Button>

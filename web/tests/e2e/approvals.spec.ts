@@ -163,7 +163,11 @@ test('a reviewer previews an agent’s request, approves and runs it, and sees a
     view.getByRole('button', { name: 'Run approved write' }),
   ).toHaveCount(0);
   await expect(title(page)).toHaveText('Done: it ran');
-  await expect(view.locator('.ar-header .verdict-chip')).toHaveText('Allowed');
+  // The request's own outcome, not the guard's verdict.
+  await expect(view.locator('.ar-header [data-variant="status"]')).toHaveText(
+    'Ran',
+  );
+  await expect(view.locator('.ar-header .verdict-chip')).toHaveCount(0);
 
   // A receipt that names another key is not verified, and says so plainly.
   await go(page, `/approvals?tab=all&id=${SIGNED_EARLIER}`);
@@ -224,7 +228,11 @@ test('a preview of a request decided meanwhile says what happened', async ({
     'Only a pending request without a preview can be previewed This request was rejected by Alex Morgan a moment ago.',
   );
   await expect(title(page)).toHaveText('Rejected by Alex Morgan');
-  await expect(view.locator('.ar-header .verdict-chip')).toHaveText('Blocked');
+  // Rejected by a person, which is not the guard's Blocked.
+  await expect(view.locator('.ar-header [data-variant="status"]')).toHaveText(
+    'Rejected',
+  );
+  await expect(view.locator('.ar-header .verdict-chip')).toHaveCount(0);
 });
 
 test('an insert lists each column once and marks a protected one as masked', async ({

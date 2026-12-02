@@ -346,3 +346,73 @@ describe('D02: why a query from the console failed', () => {
     expect(waiting).toContain('Waiting for the safety check.');
   });
 });
+
+import {
+  inView,
+  matchesSearch,
+  viewOf,
+} from '../src/lib/approval-presentation';
+import type { Approval } from '../src/api/types';
+
+const me = 'u1';
+const request = (status: Approval['status'], requester = me) => ({
+  status,
+  requester: { id: requester, email: 'a@visp.dev', name: 'Alex' },
+});
+
+describe('D05: the approvals inbox views', () => {
+  it('Done holds every request that will not run again', () => {
+    for (const status of [
+      'executed',
+      'failed',
+      'rejected',
+      'withdrawn',
+      'expired',
+    ] as const)
+      expect(inView('done', request(status), me), status).toBe(true);
+    for (const status of ['pending', 'approved', 'executing'] as const)
+      expect(inView('done', request(status), me), status).toBe(false);
+  });
+  it('a request that ran leaves Approved and is found in Done', () => {
+    expect(inView('approved', request('executed'), me)).toBe(false);
+    expect(inView('done', request('executed'), me)).toBe(true);
+    expect(inView('mine', request('executed', 'u2'), me)).toBe(false);
+    expect(inView('all', request('executed', 'u2'), me)).toBe(true);
+  });
+});
+
+describe('D17: searching approvals', () => {
+  const approval = {
+    reason: 'Cancel test order',
+    sql: "UPDATE orders SET status='cancelled' WHERE id=4242",
+    requester: { id: 'u1', email: 'member@visp.dev', name: 'Jordan Lee' },
+    agent: { id: 'g1', name: 'support-assistant' },
+    cluster_name: 'shop-production',
+  };
+  it('finds the SQL as it is shown, whatever the spacing', () => {
+    expect(matchesSearch(approval, "status = 'cancelled'")).toBe(true);
+    expect(matchesSearch(approval, 'UPDATE   orders')).toBe(true);
+    expect(matchesSearch(approval, 'WHERE id = 4242')).toBe(true);
+  });
+  it('finds the agent, the email and the cluster', () => {
+    expect(matchesSearch(approval, 'support-assistant')).toBe(true);
+    expect(matchesSearch(approval, 'member@visp')).toBe(true);
+    expect(matchesSearch(approval, 'shop-production')).toBe(true);
+    expect(matchesSearch(approval, 'zzzz')).toBe(false);
+  });
+  it('never matches across two fields', () => {
+    // The SQL ends in 4242 and the name starts with Jordan.
+    expect(matchesSearch(approval, '4242 jordan')).toBe(false);
+    expect(matchesSearch(approval, 'leemember')).toBe(false);
+  });
+});
+
+describe('D05: the view a request belongs to', () => {
+  it('a running write stays with the approved ones', () => {
+    expect(inView('approved', request('executing'), me)).toBe(true);
+    expect(viewOf('executing')).toBe('approved');
+    expect(viewOf('pending')).toBe('pending');
+    for (const status of ['executed', 'rejected', 'withdrawn'] as const)
+      expect(viewOf(status), status).toBe('done');
+  });
+});

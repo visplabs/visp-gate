@@ -1188,3 +1188,15 @@
     transition: none;
   }
 }
+.ar-note-field .form-error {
+  margin-top: 6px;
+  padding: 4px 8px;
+  font-size: var(--text-xs);
+}
+/* On a phone the five views wrap onto two rows: each row fills the width,
+   so a short second row is not left hanging at the left. */
+@media (max-width: 600px) {
+  .ar-tabs > .tabs .tab {
+    flex: 1 1 auto;
+  }
+}

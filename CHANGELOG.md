@@ -74,6 +74,20 @@ change the API and storage schema; migrations run automatically at startup.
   write needs a new request and approval. An agent reads the same code, with
   the advice to ask its owner and to propose the write again only if the
   limit was raised.
+- Approvals has a Done view, with its count, for requests that ran, failed,
+  or were rejected, withdrawn or expired; before, they were found only under
+  All. A write that is running is listed under Approved. A link to a request
+  opens the view that holds it. Beyond the first 50 requests the list says
+  what is loaded and offers Load more, also when a search matches nothing
+  yet, and Approved reads its own requests. A count is exact once its view
+  is read to the end; a "+" marks one that may still grow. With a cluster
+  chosen, the counts and the matches in other views are that cluster's. A
+  finished request shows its own outcome (Ran, Rejected, Withdrawn,
+  Expired), in its header too and in an agent's session, not the guard's
+  Allowed green or Blocked red. A search that matches nothing in the view
+  says how many requests match in other views and opens them; it also finds
+  the requester's email and the cluster. The note Reject asks for reads as an
+  error and goes when you move on.
 
 ## [0.2.3] - 2026-12-01
 
