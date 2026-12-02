@@ -5,6 +5,7 @@ import type { User } from '../api/types';
 import { useUser } from '../features/auth/session';
 import { Button, Field, Modal } from './ui';
 import { loginMessage } from '../lib/utils';
+import { rememberConsolePage } from '../lib/page-title';
 /** Reauthenticates the same identity without unloading the current route or editor. */
 export function SessionRecovery() {
   const user = useUser(),
@@ -14,7 +15,12 @@ export function SessionRecovery() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   useEffect(() => {
-    const expire = () => setExpired(true),
+    // Whoever signs in next may be someone else: the help pages no longer
+    // offer the page shown (it is written again if the same person resumes).
+    const expire = () => {
+        setExpired(true);
+        rememberConsolePage(null);
+      },
       unreachable = () => setOffline(true);
     window.addEventListener('vda:session-expired', expire);
     window.addEventListener('vda:unreachable', unreachable);
@@ -88,6 +94,8 @@ export function SessionRecovery() {
                 );
               }
               cache.setQueryData(['api', '/auth/me'], value);
+              const { pathname, search, hash } = window.location;
+              rememberConsolePage(`${pathname}${search}${hash}`);
               setExpired(false);
               void cache.invalidateQueries();
             } catch (error) {

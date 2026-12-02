@@ -55,6 +55,13 @@ export function message(error: unknown): string {
     (error.code === 'busy' || error.code === 'rate_limited')
   )
     return `${error.message} Wait a moment before trying again.`;
+  // fetch() rejects with a TypeError when the gateway cannot be reached;
+  // its own words ("Failed to fetch") mean nothing to a person.
+  if (
+    error instanceof TypeError &&
+    /failed to fetch|networkerror|load failed/i.test(error.message)
+  )
+    return 'The gateway could not be reached. Check your connection, then try again.';
   return error instanceof Error
     ? error.message
     : 'Something went wrong. Please retry.';

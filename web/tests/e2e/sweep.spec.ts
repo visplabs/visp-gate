@@ -4279,3 +4279,337 @@ test('D13: Approvals, Access, Clusters and Users clear their filters the same wa
   await page.getByRole('button', { name: 'Clear search' }).click();
   await expect(users).toBeFocused();
 });
+
+test('D21: a page that is not there says so, and takes the focus at its heading', async ({
+  page,
+}) => {
+  await signIn(page);
+  for (const [path, name] of [
+    [`/clusters/${id(199)}`, 'Cluster not found'],
+    [`/agents?agent=${id(199)}`, 'Agent not found'],
+    [`/agents/${DEMO_AGENT}/sessions/${id(199)}`, 'Session not found'],
+    ['/no-such-page', 'Page not found'],
+    ['/clusters/%20', 'Cluster not found'],
+  ] as const) {
+    await go(page, path);
+    const heading = page.getByRole('heading', { level: 1, name });
+    await expect(heading).toBeVisible();
+    await expect(heading).toBeFocused();
+    await expect(page.getByText('Resource not found')).toHaveCount(0);
+    await go(page, '/overview');
+  }
+});
+
+test('D21: no access is said apart from not found; a malformed id is not found', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page);
+  await fault(page, {
+    path: `/clusters/${PRODUCTION}`,
+    kind: 'answer',
+    answer: { code: 'forbidden', message: 'Access denied', status: 403 },
+  });
+  await go(page, `/clusters/${PRODUCTION}`);
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'No access to this cluster' }),
+  ).toBeVisible();
+  await expect(page.locator('main')).toContainText('Ask an administrator');
+  await go(page, '/overview');
+  await fault(page, {
+    path: `/clusters/${PRODUCTION}`,
+    kind: 'answer',
+    answer: { code: 'validation', message: 'Invalid UUID', status: 400 },
+  });
+  await go(page, `/clusters/${PRODUCTION}`);
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Cluster not found' }),
+  ).toBeVisible();
+  // A request link with an id that is not one.
+  await fault(page, {
+    path: '/approvals/not-a-uuid',
+    kind: 'answer',
+    answer: { code: 'validation', message: 'Invalid UUID', status: 400 },
+  });
+  await go(page, '/approvals?tab=all&id=not-a-uuid');
+  await expect(
+    page.getByText('This request is not here (or you cannot see it)'),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+});
+
+test('D21: a gateway that cannot be reached is said in plain words', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page);
+  await fault(page, { path: `/clusters/${PRODUCTION}`, kind: 'offline' });
+  await go(page, `/clusters/${PRODUCTION}?tab=health`);
+  await expect(page.locator('main')).toContainText(
+    'The gateway could not be reached.',
+  );
+  await expect(page.locator('main')).not.toContainText('Failed to fetch');
+});
+
+test('D21: an unknown help document is a page of its own', async ({ page }) => {
+  await page.goto('/help/nope');
+  const heading = page.getByRole('heading', {
+    level: 1,
+    name: 'Document not found',
+  });
+  await expect(heading).toBeVisible();
+  await expect(heading).toBeFocused();
+  await expect(page).toHaveTitle('Document not found — visp gate docs');
+  await expect(page.getByRole('link', { name: 'Open Settings' })).toBeVisible();
+});
+
+test('D22: the browser tab names the page, the most specific part first', async ({
+  page,
+}) => {
+  await page.goto('/login');
+  await expect(page).toHaveTitle('Sign in — visp gate');
+  await signIn(page);
+  await go(page, `/clusters/${id(199)}`);
+  await expect(page).toHaveTitle('Cluster not found — visp gate');
+  await go(page, '/no-such-page');
+  await expect(page).toHaveTitle('Page not found — visp gate');
+  await go(page, `/clusters/${PRODUCTION}?tab=agent-login`);
+  await expect(page).toHaveTitle('Agent login · commerce-primary — visp gate');
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  await expect(page).toHaveTitle('support-assistant · Agents — visp gate');
+  const sessions = await api<{ items: { id: string }[] }>(
+    page,
+    `/agents/${DEMO_AGENT}/sessions`,
+  );
+  await go(page, `/agents/${DEMO_AGENT}/sessions/${sessions.items[0]!.id}`);
+  await expect(page).toHaveTitle(
+    'Session · support-assistant · Agents — visp gate',
+  );
+  await go(page, `/approvals?tab=all&id=${id(810)}`);
+  await expect(page).toHaveTitle(
+    `Request ${id(810).slice(0, 8)} · Approvals — visp gate`,
+  );
+  // A rename shows at once.
+  await go(page, `/clusters/${STAGING}?tab=settings`);
+  await page
+    .getByLabel('Cluster name', { exact: true })
+    .fill('renamed-staging');
+  await page.getByRole('button', { name: 'Save connection' }).click();
+  await expect(page).toHaveTitle('Settings · renamed-staging — visp gate');
+  await page.goto('/help/api');
+  await expect(page).toHaveTitle('HTTP API contract (v1) — visp gate docs');
+});
+
+test('D21: a new page takes the focus at its heading', async ({ page }) => {
+  await signIn(page);
+  await page
+    .getByRole('navigation')
+    .getByRole('link', { name: 'History', exact: true })
+    .click();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Query history' }),
+  ).toBeFocused();
+});
+
+test('D21: a visit that starts at the bare address reaches the skip link first', async ({
+  page,
+}) => {
+  // Signed out: `/` → sign-in → back to `/`, which shows the overview.
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/login$/);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const heading = page.getByRole('heading', {
+    level: 1,
+    name: 'Workspace overview',
+  });
+  await expect(heading).toBeVisible();
+  await expect(page).toHaveURL(/\/overview$/);
+  // The first page of a visit keeps the focus where the browser put it.
+  await page.waitForTimeout(300);
+  await expect(heading).not.toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.locator('.skip-link')).toBeFocused();
+});
+
+test('D21: a visit to the bare address with a live session reaches the skip link first', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await page.addInitScript(() => {
+    window.__uiAuditAutoLogin = true;
+  });
+  await page.goto('/');
+  const heading = page.getByRole('heading', {
+    level: 1,
+    name: 'Workspace overview',
+  });
+  await expect(heading).toBeVisible();
+  await expect(page).toHaveURL(/\/overview$/);
+  await page.waitForTimeout(300);
+  await expect(heading).not.toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.locator('.skip-link')).toBeFocused();
+});
+
+test('D23: the console page shown last is forgotten at sign-out and when the session is lost', async ({
+  page,
+}) => {
+  const last = () =>
+    page.evaluate(() => sessionStorage.getItem('vda.lastPage'));
+  await installAuditTransport(page);
+  await signIn(page);
+  await go(page, '/history?search=private');
+  await page
+    .getByRole('heading', { level: 1, name: 'Query history' })
+    .waitFor();
+  expect(await last()).toBe('/history?search=private');
+  // A lost session: the next person must not be sent to this page. The
+  // same person who signs in again stays on it.
+  await page.evaluate(() => {
+    window.__uiAuditFault = { path: '/approvals', kind: 'expired' };
+  });
+  await go(page, '/approvals');
+  await expect(
+    page.getByRole('dialog', { name: 'Your session expired' }),
+  ).toBeVisible();
+  expect(await last()).toBeNull();
+  await page.evaluate(() => {
+    delete window.__uiAuditFault;
+  });
+  await page
+    .getByRole('dialog')
+    .getByLabel('Password', { exact: true })
+    .fill('demo-password');
+  await page.getByRole('button', { name: 'Resume session' }).click();
+  await expect(
+    page.getByRole('dialog', { name: 'Your session expired' }),
+  ).toHaveCount(0);
+  expect(await last()).toBe('/approvals');
+  // Sign-out.
+  await go(page, '/history?search=private');
+  await page
+    .getByRole('heading', { level: 1, name: 'Query history' })
+    .waitFor();
+  await page.getByRole('button', { name: 'User menu' }).click();
+  await page.getByRole('menuitem', { name: /Log out/ }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  expect(await last()).toBeNull();
+  await page.goto('/help/api');
+  await expect(
+    page.getByRole('banner').getByRole('link', { name: 'Open the console' }),
+  ).toHaveAttribute('href', '/overview');
+  // A session found gone when the console loads (the mock forgets it on
+  // a new load): the sign-in page shows, and the page is forgotten too.
+  await signIn(page);
+  await go(page, '/history?search=private');
+  await page
+    .getByRole('heading', { level: 1, name: 'Query history' })
+    .waitFor();
+  await page.goto('/agents');
+  await expect(page).toHaveURL(/\/login$/);
+  expect(await last()).toBeNull();
+});
+
+test('D21: a detail page takes the focus at its heading, however it is reached', async ({
+  page,
+}) => {
+  await signIn(page);
+  // A cluster seen for the first time shows a stand-in while it loads.
+  await page
+    .getByRole('navigation')
+    .getByRole('link', { name: 'Clusters', exact: true })
+    .click();
+  await page.getByRole('link', { name: 'orders-replica' }).first().click();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'orders-replica' }),
+  ).toBeFocused();
+  // An agent's page and the list share one path: `?agent=` is a page too.
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  const agent = page.getByRole('heading', {
+    level: 1,
+    name: 'Agent support-assistant',
+  });
+  await expect(agent).toBeFocused();
+  const list = page.getByRole('heading', { level: 1, name: 'Agents' });
+  await page
+    .getByRole('navigation', { name: 'Breadcrumb' })
+    .getByRole('link', { name: 'Agents' })
+    .click();
+  await expect(list).toBeFocused();
+  await page.goBack();
+  await expect(agent).toBeFocused();
+  await page.goForward();
+  await expect(list).toBeFocused();
+  await go(page, `/agents?agent=${id(199)}`);
+  await page.getByRole('link', { name: 'Back to agents' }).click();
+  await expect(list).toBeFocused();
+});
+
+test('D22: settings tabs, the connect wizard and an error page name the tab', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page);
+  for (const [path, title] of [
+    ['/settings?tab=notices', 'Notices · Settings — visp gate'],
+    ['/settings?tab=discovery', 'Cloud discovery · Settings — visp gate'],
+    [
+      '/settings?tab=preferences',
+      'Profile and preferences · Settings — visp gate',
+    ],
+    ['/settings', 'Settings — visp gate'],
+    ['/agents?connect=true', 'Connect an agent · Agents — visp gate'],
+  ] as const) {
+    await go(page, path);
+    await expect(page, path).toHaveTitle(title);
+  }
+  await fault(page, { path: `/clusters/${PRODUCTION}`, kind: 'error' });
+  await go(page, `/clusters/${PRODUCTION}?tab=health`);
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(page).toHaveTitle('Cluster not loaded — visp gate');
+  await fault(page, { path: `/agents/${DEMO_AGENT}`, kind: 'error' });
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(page).toHaveTitle('Agent not loaded — visp gate');
+});
+
+test('D23: the help page goes back where the reader came from, and says so', async ({
+  page,
+}) => {
+  // The session lives on across loads (the mock forgets it otherwise, and
+  // the console would then go on to the sign-in page).
+  await installAuditTransport(page);
+  await page.addInitScript(() => {
+    window.__uiAuditAutoLogin = true;
+  });
+  // Opened on its own (a new tab): the link opens the console.
+  await page.goto('/help/api');
+  const open = page.getByRole('link', { name: 'Open the console' });
+  await expect(open).toHaveAttribute('href', '/overview');
+  await open.click();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Workspace overview' }),
+  ).toBeVisible();
+  // Opened from a page of the console in the same tab, with no referrer
+  // (the gateway sends none): its back link returns to that page, also
+  // after moving around its contents.
+  await go(page, '/history?status=blocked');
+  await page
+    .getByRole('heading', { level: 1, name: 'Query history' })
+    .waitFor();
+  await page.goto('/help/api');
+  expect(await page.evaluate(() => document.referrer)).toBe('');
+  const contents = page.getByRole('navigation').first();
+  await page.getByRole('link', { name: 'Endpoints' }).first().click();
+  await page.getByRole('link', { name: 'Shared types' }).first().click();
+  await expect(contents).toBeVisible();
+  const back = page.getByRole('banner').getByRole('link');
+  await back.click();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Query history' }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/\/history\?status=blocked$/);
+  // It says where it goes.
+  await page.goto('/help/architecture');
+  await expect(back).toHaveText('Back to the console');
+});

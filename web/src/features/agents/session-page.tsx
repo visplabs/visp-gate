@@ -1,4 +1,3 @@
-import { ApprovalBadge } from '../approvals/request-state';
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -38,6 +37,10 @@ import {
   summarize,
   type TrailFilter,
 } from './session-trail';
+import { isMissing } from '../../lib/missing';
+import { MissingPage } from '../../components/not-found';
+import { ApprovalBadge } from '../approvals/request-state';
+import { usePageTitle } from '../../lib/page-title';
 
 const FILTERS: readonly TrailFilter[] = [
   'all',
@@ -50,13 +53,6 @@ const FILTERS: readonly TrailFilter[] = [
 ];
 const filterOf = (value: string | null): TrailFilter =>
   FILTERS.find((filter) => filter === value) ?? 'all';
-
-/** A missing or invisible agent or session: the server says 404, or 400 for
- * an id that is not one. */
-const isMissing = (error: unknown) => {
-  const status = (error as { status?: number } | null)?.status;
-  return status === 404 || status === 400;
-};
 
 /** One agent session on a page of its own: a decision trail of every call. */
 export function SessionPage() {
@@ -73,11 +69,13 @@ export function SessionPage() {
     encodeURIComponent(sessionId),
     paused,
   );
-  if (
-    (agent.error && isMissing(agent.error)) ||
-    (steps.error && !steps.data && isMissing(steps.error))
-  )
-    return <SessionMissing />;
+  const missing =
+    (!!agent.error && isMissing(agent.error)) ||
+    (!!steps.error && !steps.data && isMissing(steps.error));
+  usePageTitle(
+    !missing && agent.data ? `Session · ${agent.data.name} · Agents` : null,
+  );
+  if (missing) return <SessionMissing />;
   if (agent.error && !agent.data)
     return (
       <ErrorPanel error={agent.error} retry={() => void agent.refetch()} />
@@ -103,17 +101,17 @@ function SessionMissing() {
   return (
     <div className="trail-page">
       <Crumbs />
-      {/* The page's own heading: a page that is not there is still a page. */}
-      <section className="empty trail-missing" aria-labelledby="trail-missing">
-        <h1 id="trail-missing">Session not found</h1>
-        <p>
-          It may have been deleted with its agent or after the retention time,
-          or you may not be able to see this agent.
-        </p>
-        <Link className="button primary" to="/agents">
-          Back to agents
-        </Link>
-      </section>
+      <MissingPage
+        title="Session not found"
+        action={
+          <Link className="button primary" to="/agents">
+            Back to agents
+          </Link>
+        }
+      >
+        It may have been deleted with its agent or after the retention time, or
+        you may not be able to see this agent.
+      </MissingPage>
     </div>
   );
 }

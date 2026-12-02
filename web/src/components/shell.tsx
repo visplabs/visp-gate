@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { holdUnsaved, leaveUnsaved } from './unsaved-guard';
@@ -33,6 +33,7 @@ import { BrandMark } from './ui/brand';
 import { CommandPalette } from './command-palette';
 import { SessionRecovery } from './session-recovery';
 import { PopoverLayerContext } from '../lib/popover-layer';
+import { PageTitleContext, rememberConsolePage } from '../lib/page-title';
 import { useMedia } from '../lib/media';
 import { modifierLabel } from '../lib/platform';
 import { initials } from '../lib/utils';
@@ -45,7 +46,9 @@ import {
   AccountName,
   Button,
   Field,
+  focusPage,
   Modal,
+  pageOf,
   RouteBoundary,
   Skeleton,
 } from './ui';
@@ -221,24 +224,60 @@ export function Shell() {
   const workspace =
     location.pathname === '/console' ||
     (/^\/clusters\/[^/]+$/.test(location.pathname) && detailTab === 'console');
-  const page =
-    current && location.pathname.startsWith('/clusters/')
-      ? ((
+  // A cluster page names its tab once the cluster is known, and only
+  // "Cluster" before: never the list it is not.
+  const page = location.pathname.startsWith('/clusters/')
+    ? !current
+      ? 'Cluster'
+      : ((
           {
             console: 'Console',
             schema: 'Schema',
             health: 'Health',
             access: 'Access',
             policy: 'Policy',
+            'agent-login': 'Agent login',
             settings: 'Settings',
           } as Record<string, string>
         )[detailTab] ?? 'Cluster')
-      : ([...navigation, ...administration].find((item) =>
-          location.pathname.startsWith(item.to),
-        )?.text ?? 'Cluster');
+    : [...navigation, ...administration].find((item) =>
+        location.pathname.startsWith(item.to),
+      )?.text;
+  // A new page takes the focus at its heading, which a screen reader then
+  // reads, so the person starts at the top of what they opened, not on the
+  // link that is gone (see `focusPage`). Not on the first page of a visit:
+  // the page is compared with the one shown before, so an effect that runs
+  // twice (React's strict mode) does not count as a change. The bare
+  // address `/` is no page: it only sends on to the overview, so a visit
+  // that starts there starts on the overview, and one that passes it
+  // compares the overview with the page before.
+  const shownPage = pageOf(location);
+  const lastPage = useRef<string | null>(
+    location.pathname === '/' ? null : shownPage,
+  );
   useEffect(() => {
-    document.title = `${page}${current ? ` · ${current.name}` : ''} — visp gate`;
-  }, [page, current]);
+    if (location.pathname === '/' || lastPage.current === shownPage) return;
+    const first = lastPage.current === null;
+    lastPage.current = shownPage;
+    if (!first) return focusPage({ take: true });
+  }, [shownPage, location.pathname]);
+  // The help pages open in this tab too: their back link returns to the
+  // console page shown last, which the gateway's no-referrer policy would
+  // otherwise hide from them.
+  useEffect(() => {
+    rememberConsolePage(
+      `${location.pathname}${location.search}${location.hash}`,
+    );
+  }, [location.pathname, location.search, location.hash]);
+  // A page that knows better (an agent's name, "Cluster not found") says it.
+  const [pageTitle, setPageTitle] = useState<string | null>(null);
+  useEffect(() => {
+    document.title = pageTitle
+      ? `${pageTitle} — visp gate`
+      : page
+        ? `${page}${current ? ` · ${current.name}` : ''} — visp gate`
+        : 'visp gate';
+  }, [page, current, pageTitle]);
   return (
     <PopoverLayerContext.Provider value={popoverLayer}>
       <div
@@ -479,6 +518,7 @@ export function Shell() {
                             {
                               onSuccess: () => {
                                 cache.clear();
+                                rememberConsolePage(null);
                                 navigate('/login', { replace: true });
                               },
                               onError: holdUnsaved,
@@ -506,12 +546,14 @@ export function Shell() {
               <Suspense
                 fallback={
                   <>
-                    <h1>Loading workspace</h1>
+                    <h1 data-loading-page>Loading workspace</h1>
                     <Skeleton />
                   </>
                 }
               >
-                <Outlet />
+                <PageTitleContext.Provider value={setPageTitle}>
+                  <Outlet />
+                </PageTitleContext.Provider>
               </Suspense>
             </RouteBoundary>
           </main>

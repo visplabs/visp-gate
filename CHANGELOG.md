@@ -203,6 +203,22 @@ change the API and storage schema; migrations run automatically at startup.
   is not applied, and the Date range button says why. A field is marked
   as wrong only once it is left: a year still being typed is
   not judged. Each empty Approvals view says what it holds.
+- An unknown cluster has a page of its own ("Cluster not found") instead of
+  "Resource not found · Try again", and so do an unknown agent, session,
+  help document and address; each takes the focus at its heading. A
+  cluster you may not open says so ("No access to this cluster") apart from
+  one that is not there, and an address with a malformed id (a request
+  link too) is "not found", not an error to retry. A network failure is
+  said in plain words, not "Failed to fetch". The browser tab names the
+  page, the most specific part first: an agent, a session, a request, a
+  cluster's tab, a settings tab, the connect wizard, a help document, a
+  page that is not found and a cluster or agent that could not be loaded.
+  A new page takes the focus at its heading, also an agent's page, the
+  agents list, a cluster still loading and another cluster in the
+  console, and a dialog that opens another page leaves it there. The help
+  page's back link returns to the console page you came from in the same
+  browser tab, also after moving around its contents or to another
+  document, and says "Open the console" when it was opened on its own.
 
 ## [0.2.3] - 2026-12-01
 

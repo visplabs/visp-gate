@@ -24,6 +24,7 @@ import { CloudLabel } from '../../components/ui/cluster-heading';
 import { RelativeTime } from '../../components/ui/time';
 import { counted, formatTime } from '../../lib/utils';
 import { useUser } from '../auth/session';
+import { usePageTitle } from '../../lib/page-title';
 import { InlineTime, SessionList } from './sessions';
 import { sessionPath } from './session-trail';
 import {
@@ -42,6 +43,8 @@ import {
   tokenState,
 } from './facts';
 import { PauseButton } from './pause';
+import { isMissing } from '../../lib/missing';
+import { MissingPage } from '../../components/not-found';
 
 /** The tools every agent gets at the agent door, in the order it uses them. */
 const tools = [
@@ -73,6 +76,7 @@ export function AgentsPage() {
   // heading, never to the page.
   const deleted = useRef(false);
   const open = params.has('agent') || params.has('connect');
+  usePageTitle(params.has('connect') ? 'Connect an agent · Agents' : null);
   useEffect(() => {
     if (open || !deleted.current) return;
     deleted.current = false;
@@ -330,11 +334,6 @@ function Crumbs({ name }: { name?: string }) {
   );
 }
 
-const isMissing = (error: unknown) => {
-  const status = (error as { status?: number } | null)?.status;
-  return status === 404 || status === 400;
-};
-
 /** One agent on a page of its own: who it is, what it can reach and how the
  * gate answers it, what it did, and the tokens it connects with. */
 function AgentPage({
@@ -351,20 +350,32 @@ function AgentPage({
   const user = useUser();
   const agent = useResource<Agent>(`/agents/${encodeURIComponent(id)}`);
   const [editing, setEditing] = useState(false);
-  if (agent.error && isMissing(agent.error))
+  const missing = !!agent.error && isMissing(agent.error);
+  // What is shown, then where it is: "support-assistant · Agents".
+  usePageTitle(
+    missing
+      ? null
+      : agent.data
+        ? `${agent.data.name} · Agents`
+        : agent.error
+          ? 'Agent not loaded'
+          : null,
+  );
+  if (missing)
     return (
       <div className="agent-page">
         <Crumbs />
-        <section className="empty trail-missing" aria-labelledby="agent-gone">
-          <h1 id="agent-gone">Agent not found</h1>
-          <p>
-            It may have been deleted, or you may not be able to see it. An agent
-            is listed for its owner and for administrators.
-          </p>
-          <Link className="button primary" to="/agents">
-            Back to agents
-          </Link>
-        </section>
+        <MissingPage
+          title="Agent not found"
+          action={
+            <Link className="button primary" to="/agents">
+              Back to agents
+            </Link>
+          }
+        >
+          It may have been deleted, or you may not be able to see it. An agent
+          is listed for its owner and for administrators.
+        </MissingPage>
       </div>
     );
   if (agent.error && !agent.data)

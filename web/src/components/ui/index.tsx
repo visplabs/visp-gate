@@ -246,12 +246,17 @@ export function Modal({
   const opener = useRef<{
     element: HTMLElement | null;
     fallback: HTMLElement | null;
+    page?: string;
   }>({ element: null, fallback: null });
   // Remember what had focus when the dialog opened: focus goes back there.
   // Recorded during render, before the dialog moves focus into itself.
   if (open && !opener.current.element) {
     const element = openerOf(document.activeElement);
-    opener.current = { element, fallback: focusFallback(element) };
+    opener.current = {
+      element,
+      fallback: focusFallback(element),
+      page: pageOf(window.location),
+    };
   }
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -276,8 +281,14 @@ export function Modal({
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            const { element, fallback } = opener.current;
+            const { element, fallback, page } = opener.current;
             opener.current = { element: null, fallback: null };
+            // The dialog led to another page (a deleted cluster, Back): that
+            // page's heading takes the focus.
+            if (page !== pageOf(window.location)) {
+              focusPage({ take: true });
+              return;
+            }
             // The control that opened the dialog may be gone (the confirmed
             // action removed it): then the stable place of its own area,
             // when the page has one and still shows it, or the page's
@@ -342,35 +353,84 @@ function openerOf(active: Element | null) {
   return (trigger && document.getElementById(trigger)) || active;
 }
 /**
- * Where focus goes when nothing nearer is left (the page the dialog was
- * opened on is gone, or has no area of its own): the page's heading, or
- * the page; never `<body>`. A page that is still loading swaps its
- * heading: for a moment the new one takes the focus over, until the person
- * presses a key or a button.
+ * The page's heading takes the focus, or the page itself; never `<body>`.
+ * It is the one rule for a change of page (`take`: the new page takes the
+ * focus from the link that was used, unless the page has put it in itself,
+ * such as on a linked row, or a dialog or menu still holds it), and the
+ * last place for focus that nothing nearer can take (a dialog whose opener
+ * is gone). A heading in `[data-loading-page]` stands in while the page
+ * loads: a new page waits for its own, and lost focus rests on the stand-in
+ * meanwhile. For a few seconds, focus that the page loses as it swaps its
+ * heading or the content that had it goes to the heading, until the person
+ * presses a key or a button. Returns a function that stops watching.
  */
-function focusPage() {
-  let held: HTMLElement | null = null;
+export function focusPage({ take = false }: { take?: boolean } = {}) {
+  let held: HTMLElement | null = null,
+    taking = take;
   const place = () => {
+    const main = document.getElementById('main-content');
+    if (!main) return;
     const active = document.activeElement;
     const lost = !active || active === document.body;
-    if (!lost && !(active === held && !usable(held))) return;
-    const main = document.getElementById('main-content');
-    held = main?.querySelector<HTMLElement>('h1') ?? main;
-    if (!held) return;
+    const heading = main.querySelector<HTMLElement>('h1');
+    const loading = !!heading?.closest('[data-loading-page]');
+    if (taking) {
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+      if (!lost && active !== held && main.contains(active)) {
+        taking = false;
+        return;
+      }
+      if (loading && !lost) return;
+      taking = loading;
+    } else {
+      const stale =
+        !!held &&
+        active === held &&
+        (!usable(held) ||
+          (!loading &&
+            held !== heading &&
+            !!held.closest('[data-loading-page]')));
+      if (!lost && !stale) return;
+    }
+    held = heading ?? main;
     if (!held.hasAttribute('tabindex')) held.tabIndex = -1;
-    focusQuietly(held);
+    held.focus({ preventScroll: true });
   };
   place();
   const watch = new MutationObserver(place);
   watch.observe(document.body, { subtree: true, childList: true });
   const stop = () => {
     watch.disconnect();
+    clearTimeout(timer);
     window.removeEventListener('keydown', stop, true);
     window.removeEventListener('pointerdown', stop, true);
   };
   window.addEventListener('keydown', stop, true);
   window.addEventListener('pointerdown', stop, true);
-  setTimeout(stop, 4000);
+  // A new page may still have to load its code and data.
+  const timer = setTimeout(stop, take ? 10000 : 4000);
+  return stop;
+}
+/** The page an address shows, as far as the focus is concerned: its path,
+ * and on the pages whose address names what they show, that name (an agent
+ * or the connect wizard on Agents, the cluster on the console). A tab, a
+ * filter or a linked row is not another page. */
+export function pageOf({
+  pathname,
+  search,
+}: {
+  pathname: string;
+  search: string;
+}) {
+  const params = new URLSearchParams(search);
+  const named: Record<string, string[]> = {
+    '/agents': ['agent', 'connect'],
+    '/console': ['cluster_id'],
+  };
+  return [
+    pathname,
+    ...(named[pathname] ?? []).map((key) => `${key}=${params.get(key)}`),
+  ].join(' ');
 }
 /** The stable place near `element` that focus falls back to. */
 function focusFallback(element: HTMLElement | null) {

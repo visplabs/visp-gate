@@ -9,7 +9,6 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Approval, Cluster, Page } from '../../api/types';
 import { request } from '../../api/client';
-import { ApiError } from '../../api/errors';
 import { useAction, useResource } from '../../lib/query';
 import {
   ActorBadge,
@@ -51,10 +50,9 @@ import { ChecksSection, StatementSection } from './statement';
 import { nextStep, timelineOf, type Step } from './decision';
 import { useRemembered, useRequestList } from './request-list';
 import { useClearFilters } from '../../lib/filters';
+import { isMissing } from '../../lib/missing';
+import { usePageTitle } from '../../lib/page-title';
 
-/** A request that does not exist, or that this person may not open. */
-const isMissing = (error: unknown) =>
-  error instanceof ApiError && (error.status === 404 || error.status === 403);
 /** Two panes need this much room on the page (not in the window: the
  * sidebar may be wide or a rail): below it the list would cut who asked and
  * where, so the list and the request are two views. Until the page is
@@ -613,6 +611,8 @@ function ApprovalDetail({
     refetchInterval: (query) =>
       query.state.data?.status === 'executing' ? 2000 : false,
   });
+  // The request on its own names the tab: "Request 3f2a91c0 · Approvals".
+  usePageTitle(approval.data ? `Request ${id.slice(0, 8)} · Approvals` : null);
   const user = useUser();
   // Re-render once at the moment of expiry so review/execute controls are
   // withdrawn on time; the visible countdown lives in <ExpiryNotice />.

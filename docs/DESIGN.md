@@ -372,6 +372,19 @@ left. When the page has no such area, or the action left the page (a
 deleted cluster), it goes to the page's heading. It never falls to the
 document itself.
 
+A new page takes the focus at its heading, so a screen reader starts at
+the top of what was opened, not on the link that is gone. A new page is a
+new path, or on Agents and the console the agent, the connect wizard or
+the cluster that the address names; a tab, a filter or a linked row is
+not. The first page of a visit leaves the focus where the browser puts it.
+A page that puts the focus in itself (a linked History row, a not-found
+heading) keeps it, and so does a dialog or a menu that is still open. A
+heading that stands in while the page loads (`data-loading-page`) does not
+take it from the link: the page's own heading does when it comes. A
+dialog that leads to another page (a palette choice, a deleted cluster)
+leaves the focus to that page's heading. One function applies this rule
+and the last resort above (`focusPage` in `web/src/components/ui`).
+
 ## The pre-flight bar
 
 The console's verdict lives in one bar under the SQL editor, next to the

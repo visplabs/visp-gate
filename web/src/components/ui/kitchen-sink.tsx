@@ -1,5 +1,5 @@
 import { modifierLabel } from '../../lib/platform';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Badge,
@@ -27,6 +27,9 @@ import { VERDICTS } from '../../lib/verdict';
 import { useToast } from './toast';
 import { BrandMark } from './brand';
 export function KitchenSink() {
+  useEffect(() => {
+    document.title = 'Components — visp gate';
+  }, []);
   const [params] = useSearchParams(),
     [enabled, setEnabled] = useState(true),
     [modal, setModal] = useState(false),

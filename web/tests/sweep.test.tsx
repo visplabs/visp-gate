@@ -771,3 +771,14 @@ describe('D30: audit targets and time values', () => {
     );
   });
 });
+
+import { message } from '../src/lib/utils';
+
+describe('D21: a failed fetch in words', () => {
+  it('says a failed fetch in human words', () => {
+    expect(message(new TypeError('Failed to fetch'))).toBe(
+      'The gateway could not be reached. Check your connection, then try again.',
+    );
+    expect(message(new TypeError('x is undefined'))).toBe('x is undefined');
+  });
+});

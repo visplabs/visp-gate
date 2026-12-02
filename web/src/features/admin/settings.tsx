@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { UnsavedChangesGuard } from '../../components/unsaved-guard';
 import { useUser } from '../auth/session';
+import { usePageTitle } from '../../lib/page-title';
 import { AboutConsole } from './about';
 import { PersonalSettings } from './preferences';
 import { NoticeSettingsPanel } from './notices';
@@ -29,20 +30,24 @@ export function SettingsPage() {
         ? asked
         : 'general'
       : 'preferences';
+  const tabs = [
+    ...(admin
+      ? [
+          { value: 'general', label: 'General' },
+          { value: 'notices', label: 'Notices' },
+          { value: 'discovery', label: 'Cloud discovery' },
+        ]
+      : []),
+    { value: 'preferences', label: 'Profile and preferences' },
+  ];
+  // The browser tab names the settings tab: "Notices · Settings".
+  const label = tabs.find((item) => item.value === tab)?.label;
+  usePageTitle(tab === 'general' || !label ? null : `${label} · Settings`);
   return (
     <TabBar
       value={tab}
       onChange={(value) => setParams({ tab: value })}
-      items={[
-        ...(admin
-          ? [
-              { value: 'general', label: 'General' },
-              { value: 'notices', label: 'Notices' },
-              { value: 'discovery', label: 'Cloud discovery' },
-            ]
-          : []),
-        { value: 'preferences', label: 'Profile and preferences' },
-      ]}
+      items={tabs}
     >
       {tab === 'preferences' ? (
         <PersonalSettings />

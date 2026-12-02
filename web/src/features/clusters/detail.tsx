@@ -1,5 +1,7 @@
 import { lazy, Suspense, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { usePageTitle } from '../../lib/page-title';
+import { clusterListPath } from '../../lib/workspace';
 import type { Cluster, Grant } from '../../api/types';
 import { useResource } from '../../lib/query';
 import { Button, ErrorPanel, Skeleton, TabBar } from '../../components/ui';
@@ -16,6 +18,8 @@ import { ClusterSettings } from './settings';
 import { ClusterHeading } from '../../components/ui/cluster-heading';
 import { ClusterDriftBanner } from '../discovery/drift';
 import { AgentLoginPage } from './agent-login';
+import { missingKind } from '../../lib/missing';
+import { MissingPage } from '../../components/not-found';
 export function ClusterDetail() {
   const { id } = useParams();
   const query = useResource<Cluster>(`/clusters/${id}`);
@@ -29,10 +33,42 @@ export function ClusterDetail() {
     setSeenParamSql(paramSql);
     if (paramSql !== undefined) setSql(paramSql);
   }
+  // An address whose id is blank (`/clusters/%20`) names no cluster, even
+  // when something answers it.
+  const missing =
+    missingKind(query.error) ??
+    (!id?.trim() || (query.data && !query.data.health) ? 'missing' : null);
+  // A cluster that could not be read says so in the tab too. (While it
+  // loads, the shell names it "Cluster".)
+  usePageTitle(!missing && query.error ? 'Cluster not loaded' : null);
+  if (missing)
+    return (
+      <MissingPage
+        title={
+          missing === 'forbidden'
+            ? 'No access to this cluster'
+            : 'Cluster not found'
+        }
+        action={
+          <Link className="button primary" to={clusterListPath()}>
+            Back to clusters
+          </Link>
+        }
+      >
+        {missing === 'forbidden'
+          ? 'You do not have access to this cluster. Ask an administrator of its project for a grant if you need it.'
+          : 'It may have been deleted, or the address may be wrong.'}
+      </MissingPage>
+    );
   if (query.isPending || query.error)
     return (
       <>
-        <div className="page-heading">
+        {/* A stand-in while it loads: the focus waits for the cluster's
+            own heading (see `focusPage`). */}
+        <div
+          className="page-heading"
+          data-loading-page={query.isPending || undefined}
+        >
           <h1>Cluster</h1>
         </div>
         {query.isPending ? (

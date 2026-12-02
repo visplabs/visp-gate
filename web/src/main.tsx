@@ -3,7 +3,6 @@ import '@fontsource-variable/geist-mono';
 import { StrictMode, Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Link,
   Navigate,
   Outlet,
   Route,
@@ -25,8 +24,9 @@ import { PreferencesProvider } from './lib/preferences';
 import { ThemeProvider } from './lib/theme';
 import { Shell } from './components/shell';
 import { ToastProvider } from './components/ui/toast';
-import { Empty, RouteBoundary, Skeleton } from './components/ui';
+import { RouteBoundary, Skeleton } from './components/ui';
 import { Login } from './features/auth/login';
+import { NotFound } from './components/not-found';
 import { AdminOnly, Session } from './features/auth/session';
 const HelpDocument = lazy(() =>
   import('./features/help/doc').then((module) => ({
@@ -189,23 +189,7 @@ const router = createBrowserRouter(
             )
           }
         />
-        <Route
-          path="*"
-          element={
-            <>
-              <h1>Page not found</h1>
-              <Empty
-                title="This page isn’t here"
-                description="Check the address or return to your workspace."
-                action={
-                  <Link className="button primary" to="/overview">
-                    Back to overview
-                  </Link>
-                }
-              />
-            </>
-          }
-        />
+        <Route path="*" element={<NotFound />} />
       </Route>
     </Route>,
   ),
