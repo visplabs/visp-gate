@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { counted } from '../../lib/utils';
+import { clusterListPath } from '../../lib/workspace';
 import { ArrowUpRight, ChevronRight, Radar } from 'lucide-react';
 import type { Cluster } from '../../api/types';
 import { useResource } from '../../lib/query';
@@ -120,7 +121,8 @@ function DatabaseHealth({ data }: { data: Overview }) {
     <section className="ov-health" aria-labelledby="ov-health-title">
       <div className="ov-section-head">
         <h2 id="ov-health-title">Database health</h2>
-        <Link to="/clusters" className="ov-head-link">
+        {/* Every database, whichever project the cluster list keeps. */}
+        <Link to={clusterListPath('all')} className="ov-head-link">
           All databases
         </Link>
       </div>

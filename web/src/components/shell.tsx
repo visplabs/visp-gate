@@ -36,6 +36,11 @@ import { PopoverLayerContext } from '../lib/popover-layer';
 import { useMedia } from '../lib/media';
 import { modifierLabel } from '../lib/platform';
 import { initials } from '../lib/utils';
+import { clusterListPath } from '../lib/workspace';
+import {
+  rememberProject,
+  useRememberedProject,
+} from '../lib/remembered-project';
 import {
   AccountName,
   Button,
@@ -93,17 +98,22 @@ export function Shell() {
       ),
     [isAdmin, canManageAccess],
   );
+  // Gone, or not this person's: the hook gives `all` then.
+  const chosen = useRememberedProject();
   const palettePages = useMemo(
     () => [
-      ...navigation,
+      ...navigation.map((item) =>
+        item.to === '/clusters'
+          ? { ...item, to: clusterListPath(chosen) }
+          : item,
+      ),
       ...adminLinks,
       ...(isAdmin ? [] : [{ to: '/settings', text: 'Settings' }]),
     ],
-    [adminLinks, isAdmin],
+    [adminLinks, isAdmin, chosen],
   );
   const overview = useResource<{ pending_approvals: number }>('/overview');
   const mod = modifierLabel();
-  const [rememberedProject, setRememberedProject] = useState('all');
   const logout = useAction(''),
     changePassword = useAction('Password changed');
   useEffect(() => {
@@ -184,18 +194,28 @@ export function Shell() {
   const listProject = onClusterList
     ? (new URLSearchParams(location.search).get('project_id') ?? 'all')
     : null;
-  const project = listProject ?? current?.project_id ?? 'all';
-  const projectName =
-    projects.data?.items.find((item) => item.id === project)?.name ??
-    'All projects';
   const workspaceWide = listProject === null && !current;
-  useEffect(() => {
-    if (listProject !== null) setRememberedProject(listProject);
-  }, [listProject]);
-  const clustersLink =
-    rememberedProject === 'all'
-      ? '/clusters'
-      : `/clusters?project_id=${encodeURIComponent(rememberedProject)}`;
+  const project = listProject ?? current?.project_id ?? chosen;
+  // On a page that is not about one project, the switcher names no project:
+  // it is a way to open a project's clusters, not a filter of this page.
+  const projectName = workspaceWide
+    ? 'Projects'
+    : (projects.data?.items.find((item) => item.id === project)?.name ??
+      'All projects');
+  // A link that names a project shows it; only a choice (this switcher,
+  // the list's own filter) is remembered.
+  const clustersLink = clusterListPath(chosen);
+  const projectChoices = [
+    { value: 'all', label: 'All projects' },
+    ...(projects.data?.items.map((item) => ({
+      value: item.id,
+      label: item.name,
+    })) ?? []),
+  ];
+  const openProject = (value: string) => {
+    rememberProject(user?.id, value);
+    navigate(clusterListPath(value));
+  };
   const detailTab =
     new URLSearchParams(location.search).get('tab') ?? 'console';
   const workspace =
@@ -344,43 +364,56 @@ export function Shell() {
                 <Button
                   variant="ghost"
                   className="project-switcher"
-                  aria-label={`Project: ${projectName}${workspaceWide ? ' (this page shows every project)' : ''}`}
+                  aria-label={
+                    workspaceWide
+                      ? 'Projects: open a project’s clusters'
+                      : `Project: ${projectName}`
+                  }
                   title={
                     workspaceWide
-                      ? 'This page shows every project'
-                      : `Showing ${projectName}`
+                      ? 'Open a project’s clusters'
+                      : current
+                        ? `This cluster is in ${projectName}`
+                        : `Showing ${projectName}`
                   }
                 >
-                  {projectName}
+                  <span className="project-switcher-name">{projectName}</span>
                   <ChevronDown size={14} />
                 </Button>
               </Dropdown.Trigger>
               <Dropdown.Portal container={popoverLayer}>
-                <Dropdown.Content className="dropdown" align="start">
-                  <Dropdown.RadioGroup
-                    value={project}
-                    onValueChange={(value) => {
-                      setRememberedProject(value);
-                      navigate(
-                        value === 'all'
-                          ? '/clusters'
-                          : `/clusters?project_id=${encodeURIComponent(value)}`,
-                      );
-                    }}
-                  >
-                    {[
-                      { value: 'all', label: 'All projects' },
-                      ...(projects.data?.items.map((item) => ({
-                        value: item.id,
-                        label: item.name,
-                      })) ?? []),
-                    ].map((item) => (
-                      <Dropdown.RadioItem key={item.value} value={item.value}>
-                        {item.label}
-                        {project === item.value && <span>✓</span>}
-                      </Dropdown.RadioItem>
-                    ))}
-                  </Dropdown.RadioGroup>
+                <Dropdown.Content
+                  className="dropdown project-menu"
+                  align="start"
+                >
+                  {workspaceWide ? (
+                    // This page has no project to tick: each item opens one.
+                    <>
+                      <Dropdown.Label className="dropdown-label">
+                        Open clusters in…
+                      </Dropdown.Label>
+                      {projectChoices.map((item) => (
+                        <Dropdown.Item
+                          key={item.value}
+                          onSelect={() => openProject(item.value)}
+                        >
+                          {item.label}
+                        </Dropdown.Item>
+                      ))}
+                    </>
+                  ) : (
+                    <Dropdown.RadioGroup
+                      value={project}
+                      onValueChange={openProject}
+                    >
+                      {projectChoices.map((item) => (
+                        <Dropdown.RadioItem key={item.value} value={item.value}>
+                          {item.label}
+                          {project === item.value && <span>✓</span>}
+                        </Dropdown.RadioItem>
+                      ))}
+                    </Dropdown.RadioGroup>
+                  )}
                 </Dropdown.Content>
               </Dropdown.Portal>
             </Dropdown.Root>

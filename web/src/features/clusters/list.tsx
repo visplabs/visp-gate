@@ -11,6 +11,7 @@ import type {
 } from '../../api/types';
 import { useResource } from '../../lib/query';
 import { useUser } from '../auth/session';
+import { rememberProject } from '../../lib/remembered-project';
 import {
   Badge,
   Button,
@@ -181,7 +182,11 @@ export function Clusters() {
               </div>
               <Picker
                 value={projectId ?? 'all'}
-                onChange={(value) => update('project_id', value)}
+                onChange={(value) => {
+                  // Choosing here is a choice to keep for the list.
+                  rememberProject(user?.id, value);
+                  update('project_id', value);
+                }}
                 label="Filter project"
                 options={[
                   { value: 'all', label: 'All projects' },
@@ -264,6 +269,7 @@ export function Clusters() {
                         'project_id',
                       ])
                         next.delete(key);
+                      rememberProject(user?.id, 'all');
                       setParams(next, { replace: true });
                     }}
                   >

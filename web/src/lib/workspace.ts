@@ -153,3 +153,9 @@ export function setupSteps(state: {
     state.queries > 0,
   ];
 }
+/** The cluster list, filtered to `project` unless that is `all`. Links
+ * build it through useClusterListPath (lib/remembered-project). */
+export const clusterListPath = (project = 'all') =>
+  project === 'all'
+    ? '/clusters'
+    : `/clusters?project_id=${encodeURIComponent(project)}`;

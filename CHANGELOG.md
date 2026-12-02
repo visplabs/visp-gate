@@ -141,6 +141,15 @@ change the API and storage schema; migrations run automatically at startup.
   moves the focus to the first such value instead of waiting disabled; the
   summary above keeps the saved values meanwhile, and
   nothing shows through below the policy's save bar.
+- The project chosen for the cluster list is kept, for each person in this
+  browser and across tabs: the sidebar's Clusters link, a cluster's back
+  arrow and the command palette open the list on it again. Only a choice
+  (the project switcher, the list's project filter, Clear filters) changes
+  it; a link that names a project shows it without keeping it, and a
+  project that is gone is no choice. On pages that show every project, the
+  switcher reads "Projects" and offers to open a project's clusters, with
+  nothing ticked; on a cluster page it says which project the cluster is
+  in. A long project name ends in an ellipsis, and the menu fits a phone.
 
 ## [0.2.3] - 2026-12-01
 

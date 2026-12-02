@@ -5,6 +5,7 @@ import { Button, Confirm, Field } from '../../components/ui';
 import { useAction } from '../../lib/query';
 import { endpointChanged } from '../../lib/connection';
 import { useUser } from '../auth/session';
+import { useClusterListPath } from '../../lib/remembered-project';
 import {
   releaseUnsaved,
   UnsavedChangesGuard,
@@ -24,7 +25,8 @@ export function ClusterSettings({ cluster }: { cluster: Cluster }) {
   const save = useAction('Cluster connection updated'),
     remove = useAction('Cluster deleted'),
     user = useUser(),
-    navigate = useNavigate();
+    navigate = useNavigate(),
+    clusterListPath = useClusterListPath();
   const requirePassword = endpointChanged(cluster, draft);
   const dirty =
     JSON.stringify(draft) !== JSON.stringify(connectionDraft(cluster));
@@ -119,7 +121,7 @@ export function ClusterSettings({ cluster }: { cluster: Cluster }) {
                 onSuccess: () => {
                   // Unsaved changes to a deleted cluster are moot.
                   releaseUnsaved();
-                  navigate('/clusters');
+                  navigate(clusterListPath());
                 },
               },
             );

@@ -478,6 +478,31 @@ textarea::placeholder {
 }
 .project-switcher {
   font-weight: 400;
+  min-width: 0;
+}
+/* A long project name ends in an ellipsis; the chevron stays. */
+.project-switcher-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-switcher > svg {
+  flex: none;
+}
+/* The project menu fits a phone's width, with its gutters. */
+.project-menu {
+  max-width: calc(100vw - 32px);
+}
+.project-menu [role='menuitem'],
+.project-menu [role='menuitemradio'] {
+  overflow-wrap: anywhere;
+}
+.dropdown-label {
+  padding: 6px 8px 4px;
+  color: var(--label-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
 }
 .search-trigger {
   border: 0;

@@ -2694,3 +2694,263 @@ test('D26: a list of patterns the server would refuse says why', async ({
     /Use address ranges in CIDR form, such as 10\.0\.0\.0\/8/,
   );
 });
+
+/** The ids of the signed-in person and of a project, by name. */
+const me = async (page: Page) =>
+  (await api<{ user: { id: string } }>(page, '/auth/me')).user.id;
+const projectId = async (page: Page, name: string) =>
+  (
+    await api<{ items: { id: string; name: string }[] }>(page, '/projects')
+  ).items.find((project) => project.name === name)!.id;
+const sidebarClusters = (page: Page) =>
+  page
+    .getByRole('navigation')
+    .getByRole('link', { name: 'Clusters', exact: true });
+const chooseProject = async (page: Page, name: RegExp) => {
+  await page.getByRole('button', { name: /^Project: / }).click();
+  await page.getByRole('menuitemradio', { name }).click();
+};
+
+/** A new tab of the same browser: it starts at the bare address, with no
+ * project in it, and signs in (mock sessions live in each page's memory). */
+const newTab = async (page: Page, email?: string) => {
+  const tab = await page.context().newPage();
+  await signIn(tab, email);
+  return tab;
+};
+
+test('D11: a stale or unknown remembered project is no choice', async ({
+  page,
+}) => {
+  await signIn(page);
+  const user = await me(page);
+  const platform = await projectId(page, 'Platform');
+  await go(page, '/clusters');
+  await chooseProject(page, /Platform/);
+  // The choice is in the browser: a new tab's list opens on it.
+  const kept = await newTab(page);
+  await sidebarClusters(kept).click();
+  await expect(kept).toHaveURL(new RegExp(`project_id=${platform}`));
+  await kept.close();
+  // The project is gone (or is one this person cannot see).
+  const stale = '00000000-0000-4000-8000-00000000dead';
+  await page.evaluate(
+    ({ user, stale }) => {
+      localStorage.setItem('vda.project', stale);
+      localStorage.setItem(`vda.project.${user}`, stale);
+    },
+    { user, stale },
+  );
+  const tab = await newTab(page);
+  await expect(sidebarClusters(tab)).toHaveAttribute('href', '/clusters');
+  await go(tab, `/clusters/${PRODUCTION}?tab=health`);
+  await tab.getByRole('link', { name: 'All clusters' }).click();
+  await expect(tab).not.toHaveURL(/project_id=/);
+  await expect(tab).toHaveURL(/\/clusters$/);
+  // It is not written back either.
+  await sidebarClusters(tab).click();
+  await expect(tab).not.toHaveURL(/project_id=/);
+});
+
+test('D11: the chosen project is kept for a new tab, for its person only', async ({
+  page,
+}) => {
+  await signIn(page);
+  const platform = await projectId(page, 'Platform');
+  await go(page, '/clusters');
+  await chooseProject(page, /Platform/);
+  await expect(page).toHaveURL(new RegExp(`project_id=${platform}`));
+  // Nothing in a new tab's address names the project: the browser kept it.
+  const tab = await newTab(page);
+  await expect(tab).not.toHaveURL(/project_id=/);
+  await sidebarClusters(tab).click();
+  await expect(tab).toHaveURL(new RegExp(`project_id=${platform}`));
+  // Another person in this browser, who can see Platform too, does not
+  // get it.
+  await api(tab, '/users', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Second Admin',
+      email: 'second@visp.dev',
+      org_role: 'admin',
+      password: 'second-demo-password',
+    }),
+  });
+  await tab.getByRole('button', { name: 'User menu' }).click();
+  await tab.getByRole('menuitem', { name: 'Log out' }).click();
+  await tab.getByLabel('Email', { exact: true }).fill('second@visp.dev');
+  await tab
+    .getByLabel('Password', { exact: true })
+    .fill('second-demo-password');
+  await tab.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await tab.getByRole('heading', { name: 'Workspace overview' }).waitFor();
+  await sidebarClusters(tab).click();
+  await expect(tab).not.toHaveURL(/project_id=/);
+});
+
+test('D11: a choice in one tab reaches the others without moving them', async ({
+  page,
+}) => {
+  await signIn(page);
+  const platform = await projectId(page, 'Platform');
+  const commerce = await projectId(page, 'Commerce');
+  // The second tab shows Commerce from a link, which is no choice.
+  const other = await newTab(page);
+  await go(other, `/clusters?project_id=${commerce}`);
+  const header = other.getByRole('button', { name: 'Project: Commerce' });
+  const filter = other.getByRole('combobox', { name: 'Filter project' });
+  await expect(header).toBeVisible();
+  await expect(filter).toHaveText('Commerce');
+  await expect(sidebarClusters(other)).toHaveAttribute('href', '/clusters');
+  // The first tab chooses Platform.
+  await go(page, '/clusters');
+  await chooseProject(page, /Platform/);
+  await expect(page).toHaveURL(new RegExp(`project_id=${platform}`));
+  // The second tab's way to the list follows, untouched and unfocused…
+  await expect(sidebarClusters(other)).toHaveAttribute(
+    'href',
+    `/clusters?project_id=${platform}`,
+  );
+  // …and what it shows stays: its address, its header and its filter.
+  await expect(other).toHaveURL(new RegExp(`project_id=${commerce}$`));
+  await expect(header).toBeVisible();
+  await expect(filter).toHaveText('Commerce');
+  // A third tab opens the list on the last choice.
+  const third = await newTab(page);
+  await sidebarClusters(third).click();
+  await expect(third).toHaveURL(new RegExp(`project_id=${platform}`));
+});
+
+test('D11: All databases, Clear filters and a deleted cluster treat the choice as said', async ({
+  page,
+}) => {
+  await signIn(page);
+  const platform = await projectId(page, 'Platform');
+  const kept = new RegExp(`/clusters\\?project_id=${platform}$`);
+  await go(page, '/clusters');
+  await chooseProject(page, /Platform/);
+  // Overview's "All databases" is every project's, whatever is kept…
+  await go(page, '/overview');
+  await page.getByRole('link', { name: 'All databases' }).click();
+  await expect(page).toHaveURL(/\/clusters$/);
+  // …and it is no choice: the kept project is still where the list opens.
+  await sidebarClusters(page).click();
+  await expect(page).toHaveURL(kept);
+  // After a cluster is deleted, the list opens on the kept project.
+  const { items } = await api<{
+    items: { id: string; name: string; project_id: string }[];
+  }>(page, '/clusters');
+  const cluster = items.find((item) => item.project_id === platform)!;
+  await go(page, `/clusters/${cluster.id}?tab=settings`);
+  await page.getByRole('button', { name: 'Delete cluster' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Delete cluster?' });
+  await dialog.getByLabel('Cluster name to confirm').fill(cluster.name);
+  await dialog
+    .getByRole('button', { name: /^(Confirm|Delete cluster)$/ })
+    .click();
+  await expect(page).toHaveURL(kept);
+  // Clear filters is a choice of every project.
+  await page.getByLabel('Search clusters').fill('no-such-cluster-zz');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page).toHaveURL(/\/clusters$/);
+  await go(page, '/history');
+  await expect(sidebarClusters(page)).toHaveAttribute('href', '/clusters');
+});
+
+test('D11: every way to the list keeps the choice; only a choice changes it', async ({
+  page,
+}) => {
+  await signIn(page);
+  const platform = await projectId(page, 'Platform');
+  const commerce = await projectId(page, 'Commerce');
+  await go(page, '/clusters');
+  await chooseProject(page, /Platform/);
+  // A link that names another project shows it without keeping it, and the
+  // list without a project (the discovered tab) does not clear it.
+  await go(page, `/clusters?project_id=${commerce}`);
+  await go(page, '/clusters?tab=discovered');
+  await go(page, '/clusters');
+  await go(page, '/history');
+  await sidebarClusters(page).click();
+  await expect(page).toHaveURL(new RegExp(`project_id=${platform}`));
+  // The command palette's Clusters.
+  await go(page, '/history');
+  await page.keyboard.press('Control+k');
+  await page
+    .getByRole('textbox', { name: 'Search pages and clusters' })
+    .fill('Clusters');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(new RegExp(`project_id=${platform}`));
+  // The list's own filter is a choice.
+  await page.getByRole('combobox', { name: 'Filter project' }).click();
+  await page.getByRole('option', { name: 'Commerce', exact: true }).click();
+  await go(page, '/history');
+  await sidebarClusters(page).click();
+  await expect(page).toHaveURL(new RegExp(`project_id=${commerce}`));
+  // "All projects" clears it.
+  await chooseProject(page, /All projects/);
+  await go(page, '/history');
+  await sidebarClusters(page).click();
+  await expect(page).not.toHaveURL(/project_id=/);
+});
+
+test('D11: the header names the page’s scope, and a workspace page ticks none', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=health`);
+  const cluster = page.getByRole('button', { name: 'Project: Commerce' });
+  await expect(cluster).toHaveAttribute('title', 'This cluster is in Commerce');
+  await go(page, '/history');
+  const trigger = page.getByRole('button', {
+    name: 'Projects: open a project’s clusters',
+  });
+  await expect(trigger).toHaveText('Projects');
+  await trigger.click();
+  await expect(page.getByRole('menuitemradio')).toHaveCount(0);
+  await expect(page.getByRole('menu')).toContainText('Open clusters in…');
+  await page.getByRole('menuitem', { name: 'Platform' }).click();
+  await expect(page).toHaveURL(/\/clusters\?project_id=/);
+});
+
+test('D11: a long project name fits the header and its menu at 390', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  await signIn(page);
+  const platform = await projectId(page, 'Platform');
+  await api(page, `/projects/${platform}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      name: 'Platform engineering and shared infrastructure services',
+    }),
+  });
+  // The header reads the projects again when the window comes back.
+  await page.clock.fastForward(20_000);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await go(page, `/clusters?project_id=${platform}`);
+  const trigger = page.getByRole('button', { name: /^Project: Platform/ });
+  await expect(trigger).toContainText('shared infrastructure');
+  const fit = await trigger.evaluate((button) => {
+    const chevron = button.querySelector('svg')!.getBoundingClientRect();
+    const box = button.getBoundingClientRect();
+    // The element that holds the name is cut with an ellipsis.
+    const holder = [...button.querySelectorAll<HTMLElement>('span')].find(
+      (element) => element.textContent?.includes('Platform'),
+    );
+    return {
+      chevronInside: chevron.width > 0 && chevron.right <= box.right + 0.5,
+      ellipsis:
+        !!holder &&
+        getComputedStyle(holder).textOverflow === 'ellipsis' &&
+        holder.scrollWidth > holder.clientWidth,
+    };
+  });
+  expect(fit.chevronInside).toBe(true);
+  expect(fit.ellipsis).toBe(true);
+  await trigger.click();
+  const menu = (await page.getByRole('menu').boundingBox())!;
+  expect(menu.x).toBeGreaterThanOrEqual(0);
+  expect(menu.x + menu.width).toBeLessThanOrEqual(390);
+});
