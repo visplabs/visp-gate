@@ -2,7 +2,7 @@ import { useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { CalendarDays, Check } from 'lucide-react';
 import { Button, Field } from '.';
-import { datePreset } from '../../lib/activity';
+import { dayKey, datePreset, chosenZone, zoneDates } from '../../lib/activity';
 export function DateRange({
   from,
   to,
@@ -82,7 +82,7 @@ export function DateRange({
                   min={from || undefined}
                 />
               </Field>
-              <p className="muted">UTC dates · loaded records only</p>
+              <p className="muted">{zoneDates()} · loaded records only</p>
               <Button onClick={() => setOpen(false)}>Done</Button>
             </div>
           )}
@@ -91,8 +91,14 @@ export function DateRange({
     </Popover.Root>
   );
 }
-/** Inclusive UTC calendar-day filtering for loaded records; server cursors are untouched. */
-export function inDateRange(value: string, from: string, to: string): boolean {
-  const day = value.slice(0, 10);
+/** Inclusive calendar-day filtering of loaded records in the chosen time
+ * zone (the one the rows are shown in); server cursors are untouched. */
+export function inDateRange(
+  value: string,
+  from: string,
+  to: string,
+  zone = chosenZone(),
+): boolean {
+  const day = dayKey(value, zone);
   return (!from || day >= from) && (!to || day <= to);
 }

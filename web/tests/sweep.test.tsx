@@ -654,3 +654,80 @@ describe('D26: policy values that cannot be saved say why', () => {
     );
   });
 });
+
+import { auditTarget, type TargetNames } from '../src/lib/audit';
+import { timeValue } from '../src/lib/time-value';
+import { zoneDates } from '../src/lib/activity';
+
+describe('D30: audit targets and time values', () => {
+  const names: TargetNames = {
+    cluster: new Map([['c1000000-0000', 'orders-db']]),
+    user: new Map([['u1000000-0000', 'ana@visp.dev']]),
+    agent: new Map([['a1000000-0000', 'support-assistant']]),
+  };
+  const of = (
+    target_type: string | null,
+    target_id: string | null,
+    details = {},
+  ) => auditTarget({ target_type, target_id, details }, names);
+  it('names every kind of target, or gives its kind and a short id', () => {
+    expect(of('cluster', 'c1000000-0000')).toEqual({
+      label: 'orders-db',
+      href: '/clusters/c1000000-0000',
+      title: 'c1000000-0000',
+    });
+    expect(of('agent_login', 'c1000000-0000').label).toBe(
+      'Agent login of orders-db',
+    );
+    expect(of('policy', 'c1000000-0000').label).toBe('Policy of orders-db');
+    expect(of('agent', 'a1000000-0000').href).toBe(
+      '/agents?agent=a1000000-0000',
+    );
+    // A deleted agent: the name its event recorded, no link.
+    expect(of('agent', 'a9999999-0000', { name: 'old-bot' })).toEqual({
+      label: 'old-bot',
+      title: 'a9999999-0000',
+    });
+    expect(of('agent', 'a9999999-0000').label).toBe('Agent a9999999');
+    expect(of('user', 'u1000000-0000')).toMatchObject({
+      label: 'ana@visp.dev',
+      href: '/users',
+    });
+    expect(of('user', 'u9999999-0000').label).toBe('User u9999999');
+    expect(of('approval', 'r1234567-89ab')).toEqual({
+      label: 'Request r1234567',
+      href: '/approvals?id=r1234567-89ab',
+      title: 'r1234567-89ab',
+    });
+    expect(of('cluster', 'c9999999-0000').label).toBe('Cluster c9999999');
+    expect(of(null, 'x1234567-0000').label).toBe('x1234567');
+    expect(of('audit', null).label).toBe('Audit');
+    expect(of(null, null).label).toBe('—');
+  });
+  it('shows a time value whole, so different values never read the same', () => {
+    const a = timeValue('1999-11-02T19:58:32Z'),
+      b = timeValue('2026-11-02T19:58:32Z'),
+      c = timeValue('2026-11-02T19:58:55Z');
+    expect(new Set([a, b, c]).size).toBe(3);
+    expect(b).toMatch(/^2026-11-0[23] \d{2}:\d{2}:32 /);
+    // Short and compact offsets read the same as long ones.
+    expect(timeValue('2026-11-20 19:58:32.099966+00')).toBe(
+      timeValue('2026-11-20T19:58:32Z'),
+    );
+    expect(timeValue('2026-11-21 01:28:32+0530')).toBe(
+      timeValue('2026-11-20T19:58:32Z'),
+    );
+    // Without a zone: its own clock, the fraction trimmed.
+    expect(timeValue('2026-11-20 19:58:32.099966')).toBe('2026-11-20 19:58:32');
+    // Not a real date: shown as sent.
+    expect(timeValue('2026-02-30T10:00:00Z')).toBeNull();
+    expect(timeValue('2026-02-30 10:00:00')).toBeNull();
+    expect(timeValue('not a time')).toBeNull();
+  });
+  it('names the zone dates are in', () => {
+    expect(zoneDates('UTC')).toBe('UTC dates');
+    expect(zoneDates(undefined)).toMatch(
+      /^Dates in your time zone \(GMT([+-]\d{1,2}(:\d{2})?)?\)$/,
+    );
+  });
+});

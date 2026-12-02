@@ -178,6 +178,16 @@ change the API and storage schema; migrations run automatically at startup.
   Opening a request there is a step: Back and Escape return to the list,
   with its view and search, and to the row; Escape in the review note
   leaves the note first. The request's title takes the focus when it opens.
+- History and the audit log use one time zone for dates: day headings, date
+  presets and the date filter follow the zone the rows are shown in (set in
+  Preferences) and name it ("GMT+5:30"); "Today" picked the UTC date while
+  rows showed local time. Audit targets show names, linked to their page,
+  with the id on hover: a person by email, a deleted agent by the name it
+  had, an agent login or a policy by its cluster, a request by its short
+  id; anything else by its kind and a short id. A time in an approval's
+  preview reads whole, with its year and seconds, in the chosen zone
+  (a time without a zone keeps its clock), with the value as sent a focus
+  away; a date that does not exist is shown as sent.
 
 ## [0.2.3] - 2026-12-01
 

@@ -3,7 +3,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { EyeOff, Lock, TriangleAlert } from 'lucide-react';
 import { json, request } from '../../api/client';
 import type { Approval, Preview, RowSample } from '../../api/types';
-import { Confirm, SqlText } from '../../components/ui';
+import { Confirm, SqlText, Tip } from '../../components/ui';
+import { timeValue } from '../../lib/time-value';
 import {
   boundText,
   changeSummary,
@@ -513,11 +514,19 @@ function MaskedCell({ value }: { value: unknown }) {
 }
 
 function Value({ value }: { value: unknown }) {
-  return value == null ? (
-    <span className="ar-null">NULL</span>
-  ) : (
-    <CellValue text={cellText(value)} />
-  );
+  if (value == null) return <span className="ar-null">NULL</span>;
+  // A time reads whole (year and seconds), in the chosen zone; the value
+  // as sent is a focus or a hover away.
+  const time = typeof value === 'string' ? timeValue(value) : null;
+  if (time && typeof value === 'string')
+    return (
+      <Tip text={value}>
+        <time dateTime={value} tabIndex={0} aria-label={`${time} (${value})`}>
+          {time}
+        </time>
+      </Tip>
+    );
+  return <CellValue text={cellText(value)} />;
 }
 
 /** A long value is cut in the middle on a phone, where its end tells rows

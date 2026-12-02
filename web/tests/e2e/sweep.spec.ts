@@ -3798,3 +3798,105 @@ test('V05: Back from a request opened in the list returns to the list', async ({
   await page.goBack();
   await expect(page).not.toHaveURL(/\/approvals/);
 });
+
+test('D30: audit targets show a name, linked, with the id on hover', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/audit');
+  const rows = page.locator('tbody > tr:not(.day-heading)');
+  await expect(rows.first()).toContainText('query · execute');
+  const target = rows.first().locator('td').nth(2).getByRole('link');
+  await expect(target).not.toHaveText(/^[0-9a-f]{8}-/);
+  await expect(target).toHaveAttribute('title', /^[0-9a-f-]{36}$/);
+});
+
+test('D30: a time in the approval preview reads whole, with the value as sent at hand', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/approvals?tab=all&id=${id(810)}`);
+  const view = page.getByRole('region', { name: 'Query approval' });
+  await view.getByRole('button', { name: 'Preview', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: 'Preview this write?' })
+    .getByRole('button', { name: 'Preview write', exact: true })
+    .click();
+  const changes = view.getByRole('region', { name: 'What changes' });
+  await expect(changes.locator('table').first()).toBeVisible();
+  // Not the raw ISO text...
+  await expect(changes).not.toContainText(/T\d{2}:\d{2}:\d{2}/);
+  // ...but every part of it: the year and the seconds.
+  const time = changes.locator('time').first();
+  await expect(time).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+/);
+  // The value as sent is a focus away.
+  const sent = (await time.getAttribute('datetime'))!;
+  await time.focus();
+  await expect(page.getByRole('tooltip')).toContainText(sent);
+});
+
+test('D30: audit targets name what they point at, or say their kind and id', async ({
+  page,
+}) => {
+  // Time can be moved on, so that the page reads the people again.
+  await page.clock.install();
+  await signIn(page);
+  await api(page, '/users', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Audit Target',
+      email: 'target@visp.dev',
+      org_role: 'member',
+      password: 'audit-target-password',
+    }),
+  });
+  const agents = await api<{ items: { id: string; name: string }[] }>(
+    page,
+    '/agents?limit=200',
+  );
+  const gone = agents.items.find((agent) => agent.name === 'pricing-bot')!;
+  await api(page, `/agents/${gone.id}`, { method: 'DELETE' });
+  await api(page, `/approvals/${id(810)}/preview`, { method: 'POST' });
+  await page.clock.fastForward(20_000);
+  await go(page, '/audit');
+  const target = (action: RegExp) =>
+    page
+      .locator('tbody > tr:not(.day-heading)')
+      .filter({ hasText: action })
+      .first()
+      .locator('td')
+      .nth(2);
+  // A person by email, linked to Users.
+  await expect(target(/user · create/)).toHaveText('target@visp.dev');
+  await expect(target(/user · create/).getByRole('link')).toHaveAttribute(
+    'href',
+    '/users',
+  );
+  // A deleted agent by the name its event recorded, not linked.
+  await expect(target(/agent · delete/)).toHaveText('pricing-bot');
+  await expect(target(/agent · delete/).getByRole('link')).toHaveCount(0);
+  // A request by its short id, linked to it, with the whole id on hover.
+  const request = target(/approval · preview/).getByRole('link');
+  await expect(request).toHaveText(`Request ${id(810).slice(0, 8)}`);
+  await expect(request).toHaveAttribute('title', id(810));
+});
+
+test.describe('D30: a day is the day where the person is', () => {
+  test.use({ timezoneId: 'Asia/Colombo' });
+  test('fifteen minutes after midnight in Colombo is already the next day', async ({
+    page,
+  }) => {
+    // 18:45 UTC on 2 December is 00:15 on 3 December in Colombo.
+    await page.clock.install({ time: new Date('2026-12-02T18:45:00Z') });
+    await signIn(page);
+    await go(page, '/history');
+    await expect(page.locator('.loaded-note')).toContainText(
+      'Dates in your time zone (GMT+5:30)',
+    );
+    await page.getByRole('button', { name: 'Date range', exact: true }).click();
+    await page.getByRole('button', { name: 'Today', exact: true }).click();
+    const params = new URL(page.url()).searchParams;
+    expect(params.get('from')).toBe('2026-12-03');
+    expect(params.get('to')).toBe('2026-12-03');
+  });
+});

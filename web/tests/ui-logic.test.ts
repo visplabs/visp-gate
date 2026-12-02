@@ -78,10 +78,16 @@ describe('browser drafts', () => {
 import { inDateRange } from '../src/components/ui/date-range';
 import { expiryLabel, sqlDiff } from '../src/lib/sql-diff';
 it('filters inclusive UTC calendar dates without accepting unsupported API filters', () => {
-  expect(inDateRange('2026-10-02T23:59:59Z', '2026-10-02', '2026-10-02')).toBe(
-    true,
+  expect(
+    inDateRange('2026-10-02T23:59:59Z', '2026-10-02', '2026-10-02', 'UTC'),
+  ).toBe(true);
+  expect(inDateRange('2026-10-01T23:59:59Z', '2026-10-02', '', 'UTC')).toBe(
+    false,
   );
-  expect(inDateRange('2026-10-01T23:59:59Z', '2026-10-02', '')).toBe(false);
+  // The same instant is on the 2nd in Colombo: the filter follows the zone.
+  expect(
+    inDateRange('2026-10-01T23:59:59Z', '2026-10-02', '', 'Asia/Colombo'),
+  ).toBe(true);
 });
 it('shows live expiry and lossless SQL changes', () => {
   expect(

@@ -3,6 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Clock, Lock } from 'lucide-react';
 import type {
+  Agent,
+  Page,
   AuditEvent,
   AuditIntegrity,
   AuditVerification,
@@ -29,11 +31,13 @@ import {
   formatTime,
   message,
 } from '../../lib/utils';
-import { dayLabel } from '../../lib/activity';
+import { dayKey, dayLabel, zoneDates } from '../../lib/activity';
 import {
   actionNames,
   actionScope,
   auditActionFilter,
+  auditTarget,
+  type TargetNames,
   auditSummary,
   integrityView,
   problemPlace,
@@ -189,6 +193,19 @@ export function AuditPage() {
     () => new Map(clusters.data?.items.map((c) => [c.id, c])),
     [clusters.data],
   );
+  const agents = useResource<Page<Agent>>(
+    '/agents?limit=200',
+    loaded.some((event) => event.target_type === 'agent'),
+  );
+  // Names of the things events point at, by type and id.
+  const names = useMemo(
+    () => ({
+      cluster: new Map(clusters.data?.items.map((c) => [c.id, c.name])),
+      user: new Map(users.data?.items.map((u) => [u.id, u.email])),
+      agent: new Map(agents.data?.items.map((a) => [a.id, a.name])),
+    }),
+    [clusters.data, users.data, agents.data],
+  );
   const exportRows = () =>
     download(
       'audit-log.csv',
@@ -282,7 +299,7 @@ export function AuditPage() {
         />
       </div>
       <p className="loaded-note" role="status">
-        UTC date range ·{' '}
+        {zoneDates()} ·{' '}
         {query.isPending
           ? 'Loading events…'
           : !query.data
@@ -334,8 +351,8 @@ export function AuditPage() {
                 return (
                   <Fragment key={event.id}>
                     {(index === 0 ||
-                      items[index - 1]?.created_at.slice(0, 10) !==
-                        event.created_at.slice(0, 10)) && (
+                      dayKey(items[index - 1]!.created_at) !==
+                        dayKey(event.created_at)) && (
                       <tr className="day-heading">
                         <th colSpan={7} scope="colgroup">
                           {dayLabel(event.created_at)}
@@ -348,24 +365,10 @@ export function AuditPage() {
                       </td>
                       <td>{event.actor?.email ?? 'System'}</td>
                       <td>
-                        {event.target_type === 'cluster' && event.target_id ? (
-                          <Link to={`/clusters/${event.target_id}`}>
-                            {clusterById.get(event.target_id)?.name ??
-                              'Cluster'}
-                          </Link>
-                        ) : (
-                          event.target_type
-                        )}
-                        {target ? (
+                        <AuditTarget event={event} names={names} />
+                        {target && (
                           <small>
                             <EnvBadge environment={target.environment} />
-                          </small>
-                        ) : (
-                          <small
-                            className="mono"
-                            title={event.target_id ?? undefined}
-                          >
-                            {event.target_id ?? '—'}
                           </small>
                         )}
                       </td>
@@ -415,6 +418,25 @@ export function AuditPage() {
         )}
       </div>
     </>
+  );
+}
+
+/** What an event acted on: its name, linked where it has a page, or its
+ * kind and a short id; the full id on hover and in the export. */
+function AuditTarget({
+  event,
+  names,
+}: {
+  event: AuditEvent;
+  names: TargetNames;
+}) {
+  const target = auditTarget(event, names);
+  return target.href ? (
+    <Link to={target.href} title={target.title}>
+      {target.label}
+    </Link>
+  ) : (
+    <span title={target.title}>{target.label}</span>
   );
 }
 

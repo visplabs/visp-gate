@@ -349,3 +349,68 @@ export function suggestActions(names: readonly string[], text: string) {
         a.localeCompare(b),
     );
 }
+
+/** Names of the things audit events point at, by id: clusters and agents
+ * by name, people by email. */
+export type TargetNames = Record<
+  'cluster' | 'user' | 'agent',
+  Map<string, string>
+>;
+/** What an event acted on, as the audit log shows it: a name where one is
+ * known, linked to its page; otherwise the kind and a short id. The full id
+ * is always the `title`. */
+export function auditTarget(
+  event: Pick<AuditEvent, 'target_type' | 'target_id' | 'details'>,
+  names: TargetNames,
+): { label: string; href?: string; title?: string } {
+  const type = event.target_type ?? '';
+  const id = event.target_id;
+  const kind = type
+    ? (type.charAt(0).toUpperCase() + type.slice(1)).replace('_', ' ')
+    : '';
+  if (!id) return { label: kind || '—' };
+  const short = id.slice(0, 8);
+  const details = (event.details ?? {}) as Record<string, unknown>;
+  switch (type) {
+    // The agent login and the policy belong to a cluster: their target is
+    // the cluster's id.
+    case 'cluster':
+    case 'agent_login':
+    case 'policy': {
+      const name = names.cluster.get(id);
+      return {
+        label: name
+          ? type === 'cluster'
+            ? name
+            : `${kind} of ${name}`
+          : `${kind} ${short}`,
+        href: name ? `/clusters/${id}` : undefined,
+        title: id,
+      };
+    }
+    case 'agent': {
+      const name = names.agent.get(id);
+      // A deleted agent is known by the name its events recorded.
+      const recorded = typeof details.name === 'string' ? details.name : null;
+      return name
+        ? { label: name, href: `/agents?agent=${id}`, title: id }
+        : { label: recorded ?? `Agent ${short}`, title: id };
+    }
+    case 'approval':
+      return {
+        label: `Request ${short}`,
+        href: `/approvals?id=${id}`,
+        title: id,
+      };
+    case 'user': {
+      const email = names.user.get(id);
+      return {
+        label: email ?? `User ${short}`,
+        href: email ? '/users' : undefined,
+        title: id,
+      };
+    }
+    default:
+      return { label: kind ? `${kind} ${short}` : short, title: id };
+  }
+}

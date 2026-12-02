@@ -22,7 +22,12 @@ import { historyCsv, historyState, runStatusWords } from '../../lib/history';
 import { DateRange, inDateRange } from '../../components/ui/date-range';
 import { RelativeTime } from '../../components/ui/time';
 import { counted, download } from '../../lib/utils';
-import { dayLabel, statementSummary } from '../../lib/activity';
+import {
+  dayKey,
+  dayLabel,
+  zoneDates,
+  statementSummary,
+} from '../../lib/activity';
 import { SqlPreview } from '../../components/ui/sql-preview';
 /** Who ran a row: an agent for its owner, or a person ("You" for oneself). */
 function Who({
@@ -178,8 +183,8 @@ export function HistoryTable({
             return (
               <Fragment key={entry.id}>
                 {(index === 0 ||
-                  items[index - 1]?.created_at.slice(0, 10) !==
-                    entry.created_at.slice(0, 10)) && (
+                  dayKey(items[index - 1]!.created_at) !==
+                    dayKey(entry.created_at)) && (
                   <tr className="day-heading">
                     <th colSpan={columns} scope="colgroup">
                       {dayLabel(entry.created_at)}
@@ -596,7 +601,7 @@ export function HistoryPage() {
         />
       </div>
       <p className="loaded-note" role="status" tabIndex={-1} ref={count}>
-        UTC date range ·{' '}
+        {zoneDates()} ·{' '}
         {query.isPending
           ? 'Loading queries…'
           : !query.data

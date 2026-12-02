@@ -227,7 +227,9 @@ view.
   row before its SQL and, on a phone, above its SQL. How a run ended is a
   square status badge with an icon, not a verdict chip: _Failed_ coral,
   _Outcome unknown_ amber, _Cancelled_ slate. The date-range popover
-  offers Today, Last 7 days, Last 30 days and Custom.
+  offers Today, Last 7 days, Last 30 days and Custom. Day headings, the
+  presets and the filter use the time zone the rows are shown in (the
+  Preferences choice), and the page says which.
 - **Audit integrity.** Above the filters, one quiet line states the hash
   chain: "Chain intact up to _time_ · _N_ rows sealed · _M_ waiting". It is
   read again every fifteen seconds and never from a cache. Rows that another

@@ -59,11 +59,29 @@ describe('activity presentation', () => {
   });
   it('uses UTC calendar days consistently with loaded-record date filters', () => {
     const now = new Date('2026-10-05T00:30:00Z');
-    expect(dayLabel('2026-10-05T00:05:00Z', now)).toBe('Today');
-    expect(dayLabel('2026-10-04T23:55:00Z', now)).toBe('Yesterday');
-    expect(datePreset(7, now)).toEqual({
+    expect(dayLabel('2026-10-05T00:05:00Z', now, 'UTC')).toBe('Today');
+    expect(dayLabel('2026-10-04T23:55:00Z', now, 'UTC')).toBe('Yesterday');
+    expect(datePreset(7, now, 'UTC')).toEqual({
       from: '2026-09-29',
       to: '2026-10-05',
+    });
+  });
+  it('uses the calendar days of the zone the rows are shown in', () => {
+    // 00:30 UTC on 5 October is 06:00 in Colombo; 23:55 UTC on the 4th is
+    // 05:25 on the 5th there, so it is Today, not Yesterday.
+    const now = new Date('2026-10-05T00:30:00Z'),
+      zone = 'Asia/Colombo';
+    expect(dayLabel('2026-10-04T23:55:00Z', now, zone)).toBe('Today');
+    expect(dayLabel('2026-10-04T18:00:00Z', now, zone)).toBe('Yesterday');
+    // Late on 5 October in Los Angeles is already the 6th in UTC.
+    const evening = new Date('2026-10-06T05:00:00Z');
+    expect(datePreset(1, evening, 'America/Los_Angeles')).toEqual({
+      from: '2026-10-05',
+      to: '2026-10-05',
+    });
+    expect(datePreset(1, evening, 'UTC')).toEqual({
+      from: '2026-10-06',
+      to: '2026-10-06',
     });
   });
 });

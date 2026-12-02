@@ -91,8 +91,9 @@ test('date presets update both URL boundaries atomically', async ({ page }) => {
   expect(Date.parse(params.get('to')!) - Date.parse(params.get('from')!)).toBe(
     6 * 86400000,
   );
+  // The rows show local time (the default), so the dates are local too.
   await expect(
-    page.getByText('UTC date range', { exact: false }),
+    page.getByText(/Dates in your time zone \(GMT[^)]*\) ·/),
   ).toBeVisible();
 });
 test('segmented preferences respond to arrow keys and persist in this browser', async ({
