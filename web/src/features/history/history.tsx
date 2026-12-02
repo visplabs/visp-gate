@@ -2,11 +2,12 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { ChevronDown, Terminal } from 'lucide-react';
-import type { Cluster, HistoryEntry, User } from '../../api/types';
+import type { Agent, Cluster, HistoryEntry, Page, User } from '../../api/types';
 import { params, request } from '../../api/client';
 import { useResource } from '../../lib/query';
 import { useUser } from '../auth/session';
 import {
+  ActorBadge,
   Button,
   Empty,
   ErrorPanel,
@@ -16,12 +17,33 @@ import {
   RunEndingBadge,
   VerdictChip,
 } from '../../components/ui';
-import { historyState, runStatusWords } from '../../lib/history';
+import { actorOfHistory } from '../overview/model';
+import { historyCsv, historyState, runStatusWords } from '../../lib/history';
 import { DateRange, inDateRange } from '../../components/ui/date-range';
 import { RelativeTime } from '../../components/ui/time';
-import { csvCell, download } from '../../lib/utils';
+import { download } from '../../lib/utils';
 import { dayLabel, statementSummary } from '../../lib/activity';
 import { SqlPreview } from '../../components/ui/sql-preview';
+/** Who ran a row: an agent for its owner, or a person ("You" for oneself). */
+function Who({
+  entry,
+  agents,
+  me,
+}: {
+  entry: HistoryEntry;
+  agents: ReadonlyMap<string, Pick<Agent, 'name'>>;
+  me: string | undefined;
+}) {
+  const actor = actorOfHistory(entry, { agents, me: me ? { id: me } : null });
+  return actor.kind === 'agent' ? (
+    <span className="history-who">
+      <ActorBadge kind="agent" name={actor.name} />
+      <span className="history-owner">for {actor.owner}</span>
+    </span>
+  ) : (
+    <span className="muted">{actor.name}</span>
+  );
+}
 /** The Status cell: the gate's verdict and how the run ended, or first of
  * all that it failed. */
 function Status({ entry }: { entry: HistoryEntry }) {
@@ -52,6 +74,8 @@ export function HistoryTable({
   initialExpanded: linked = null,
   entryLinks = {},
   clusters = [],
+  agents = new Map(),
+  settled = true,
 }: {
   items: HistoryEntry[];
   showUser?: boolean;
@@ -60,7 +84,13 @@ export function HistoryTable({
   initialExpanded?: string | null;
   entryLinks?: Record<string, string>;
   clusters?: Cluster[];
+  agents?: ReadonlyMap<string, Pick<Agent, 'name'>>;
+  /** Everything that changes the rows' height has loaded (the agents'
+   * names): a linked row is brought into view only then, so it does not
+   * move away again. */
+  settled?: boolean;
 }) {
+  const me = useUser()?.id;
   const [expanded, setExpanded] = useState<string | null>(linked);
   const clusterById = useMemo(
     () => new Map(clusters.map((cluster) => [cluster.id, cluster])),
@@ -98,7 +128,7 @@ export function HistoryTable({
   )
     setExpanded(arrival);
   useEffect(() => {
-    if (!arrival) return;
+    if (!arrival || !settled) return;
     const row = document.querySelector<HTMLElement>(
       `tr[data-entry="${CSS.escape(arrival)}"]`,
     );
@@ -108,7 +138,11 @@ export function HistoryTable({
     row
       .querySelector<HTMLElement>('button[aria-expanded]')
       ?.focus({ preventScroll: true });
-  }, [arrival, items, expanded]);
+  }, [arrival, settled, items, expanded]);
+  // Who ran each row, as its own column at every width: an administrator
+  // sees everyone's queries; a member sees their own and their agents'.
+  // The column stays whether or not a loaded row was an agent's.
+  const columns = 8;
   if (!items.length)
     return (
       <Empty
@@ -128,7 +162,7 @@ export function HistoryTable({
           <tr>
             <th>Query</th>
             <th>Cluster</th>
-            {showUser && <th>User</th>}
+            <th>{showUser ? 'User' : 'Who'}</th>
             <th>Status</th>
             <th>Rows</th>
             <th>Duration</th>
@@ -147,7 +181,7 @@ export function HistoryTable({
                   items[index - 1]?.created_at.slice(0, 10) !==
                     entry.created_at.slice(0, 10)) && (
                   <tr className="day-heading">
-                    <th colSpan={showUser ? 8 : 7} scope="colgroup">
+                    <th colSpan={columns} scope="colgroup">
                       {dayLabel(entry.created_at)}
                     </th>
                   </tr>
@@ -181,6 +215,18 @@ export function HistoryTable({
                           {statementSummary(entry.sql)}
                         </span>
                         <SqlPreview sql={entry.sql} />
+                        {/* On a phone the Who column is off to the side:
+                            an agent's row says so before its task. */}
+                        {entry.agent_id && (
+                          <span className="history-phone-who">
+                            <Who entry={entry} agents={agents} me={me} />
+                          </span>
+                        )}
+                        {entry.task && (
+                          <span className="history-task" title={entry.task}>
+                            {entry.task}
+                          </span>
+                        )}
                       </span>
                       <ChevronDown size={14} />
                     </button>
@@ -197,6 +243,17 @@ export function HistoryTable({
                             )}
                           </div>
                         )}
+                        {/* Who ran it and why, in full: the row shows the
+                            task cut to its width. */}
+                        <div className="history-ran-by">
+                          <Who entry={entry} agents={agents} me={me} />
+                          {entry.task && (
+                            <p className="history-task-full">
+                              <span className="muted">Task: </span>
+                              {entry.task}
+                            </p>
+                          )}
+                        </div>
                         <pre>{entry.sql}</pre>
                         {!notCompleted(entry) && entry.error && (
                           <p className="history-error">{entry.error}</p>
@@ -235,7 +292,9 @@ export function HistoryTable({
                       </small>
                     )}
                   </td>
-                  {showUser && <td className="muted">{entry.user_email}</td>}
+                  <td>
+                    <Who entry={entry} agents={agents} me={me} />
+                  </td>
                   <td>
                     <Status entry={entry} />
                   </td>
@@ -349,37 +408,18 @@ export function HistoryPage() {
       ),
     [query.data, searchParams],
   );
+  // Agent names for the rows an agent ran; one the caller cannot list
+  // still shows as an agent.
+  const hasAgent = loaded.some((entry) => entry.agent_id);
+  const agents = useResource<Page<Agent>>('/agents?limit=200', hasAgent);
+  const agentById = useMemo(
+    () => new Map(agents.data?.items.map((agent) => [agent.id, agent]) ?? []),
+    [agents.data],
+  );
   const exportRows = () =>
     download(
       'query-history.csv',
-      [
-        [
-          'id',
-          'cluster',
-          'user',
-          'sql',
-          'status',
-          'rows',
-          'duration_ms',
-          'created_at',
-        ]
-          .map(csvCell)
-          .join(','),
-        ...items.map((entry) =>
-          [
-            entry.id,
-            entry.cluster_name,
-            entry.user_email,
-            entry.sql,
-            entry.status,
-            entry.row_count,
-            entry.elapsed_ms,
-            entry.created_at,
-          ]
-            .map(csvCell)
-            .join(','),
-        ),
-      ].join('\r\n'),
+      historyCsv(items, (id) => agentById.get(id)?.name),
       'text/csv;charset=utf-8',
     );
   // Where the linked query is when it is not on screen, in words, and the
@@ -596,6 +636,8 @@ export function HistoryPage() {
             initialExpanded={entry}
             entryLinks={entryLinks}
             showUser={user?.org_role === 'admin'}
+            agents={agentById}
+            settled={!hasAgent || !agents.isPending}
           />
         </>
       )}

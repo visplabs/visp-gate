@@ -1581,3 +1581,112 @@ test('D06: a linked query on a later page opens once Load more brings it', async
   expect(box.bottom).toBeLessThanOrEqual(1000);
   await expect(linkedToggle(page)).toBeInViewport({ ratio: 1 });
 });
+
+test('D07: History shows the agent and its task, and exports them', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/history');
+  const byAgent = page
+    .locator('.history-table tbody tr')
+    .filter({ has: page.locator('.actor-badge[data-actor="agent"]') });
+  await expect(byAgent.first()).toContainText('support-assistant');
+  await expect(byAgent.first()).toContainText('for member@visp.dev');
+  await expect(page.locator('.history-task').first()).toBeVisible();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export loaded rows as CSV' }).click();
+  const file = await (await download).path();
+  const { readFile } = await import('node:fs/promises');
+  const csv = await readFile(file, 'utf8');
+  expect(csv.split('\r\n')[0]).toBe(
+    '"id","cluster","user","agent_id","agent_name","task","sql","verdict","status","error","rows","duration_ms","created_at"',
+  );
+  expect(csv).toContain(`"${id(900)}","support-assistant"`);
+  expect(csv).toContain('"Completed"');
+});
+
+test('D07: a long task is cut to its cell and read whole in the expanded row', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page);
+  const task = `Reconcile the refunds of ${'every open ticket in the queue, '.repeat(9)}then report`;
+  await page.evaluate(
+    async ({ cluster, task }) => {
+      const modulePath = '/src/api/client.ts';
+      const { request } = await import(modulePath);
+      await request(`/clusters/${cluster}/query`, {
+        method: 'POST',
+        body: JSON.stringify({ sql: 'SELECT 7 AS n', task }),
+      });
+    },
+    { cluster: PRODUCTION, task },
+  );
+  // A list not read before, so it holds the new run.
+  await go(page, '/history?status=ok');
+  const row = page
+    .locator('.history-table tbody tr')
+    .filter({ hasText: 'Reconcile the refunds' });
+  const line = await row
+    .locator('.history-task')
+    .evaluate((task) => task.getBoundingClientRect().width);
+  // Cut to the width of the SQL line: it does not widen its cell, and the
+  // table still fits the page.
+  expect(line).toBeLessThanOrEqual(290);
+  const wrap = await page.locator('.table-wrap').evaluate((element) => ({
+    scroll: element.scrollWidth,
+    client: element.clientWidth,
+  }));
+  expect(wrap.scroll).toBeLessThanOrEqual(wrap.client);
+  await expect(row.locator('.history-task')).toHaveAttribute('title', task);
+  await row.locator('button[aria-expanded]').click();
+  await expect(row.locator('.history-task-full')).toHaveText(`Task: ${task}`);
+  await expect(row.locator('.history-ran-by')).toContainText('You');
+});
+
+test('D07: at 1024 the agent badge stays inside the Who column', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await signIn(page);
+  await go(page, '/history');
+  const badge = page
+    .locator(
+      '.history-table tbody td:nth-child(3) .actor-badge[data-actor="agent"]',
+    )
+    .first();
+  await expect(badge).toBeVisible();
+  const fit = await badge.evaluate((element) => ({
+    badge: element.getBoundingClientRect().right,
+    cell: element.closest('td')!.getBoundingClientRect().right,
+  }));
+  expect(fit.badge).toBeLessThanOrEqual(fit.cell);
+});
+
+test('D07: on a phone an agent’s row says which agent before its SQL', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await go(page, '/history');
+  await page.locator('.history-table').waitFor();
+  const row = page
+    .locator('.history-table tbody tr')
+    .filter({ has: page.locator('.history-task') })
+    .first();
+  const badge = row.locator(
+    '.history-phone-who .actor-badge[data-actor="agent"]',
+  );
+  await expect(badge).toBeVisible();
+  const box = (await badge.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+  await expect(row.locator('.history-phone-who')).toContainText(
+    'for member@visp.dev',
+  );
+  // Expanded, the row says who ran it and why.
+  await row.locator('button[aria-expanded]').click();
+  await expect(row.locator('.history-ran-by')).toContainText(
+    'support-assistant',
+  );
+});

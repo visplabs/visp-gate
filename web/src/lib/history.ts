@@ -1,6 +1,8 @@
-// Query history rows in words: what the gate decided and how each run ended.
+// Query history rows in words: what the gate decided, how each run ended,
+// and the rows as a CSV file.
 import type { HistoryEntry } from '../api/types';
 import { verdictOfHistory, type GateVerdict } from './verdict';
+import { csvCell } from './utils';
 
 /** How a run ended, in the words the Status column and its filter use. */
 export function runStatusWords(status: HistoryEntry['status']): string {
@@ -70,4 +72,53 @@ export function historyState(
     words: runStatusWords(ending),
     tone: endingTone(ending),
   };
+}
+
+const VERDICT_WORDS: Record<HistoryEntry['verdict'], string> = {
+  allow: 'Allowed',
+  requires_approval: 'Needs approval',
+  deny: 'Blocked',
+};
+
+/** The loaded rows as CSV, with what the gate decided, how the run ended,
+ * the error, and the agent and task when an agent ran it. */
+export function historyCsv(
+  items: HistoryEntry[],
+  agentName: (id: string) => string | undefined,
+): string {
+  // The agent in two columns with one meaning each: its id when an agent
+  // ran the row, and its name when it is known (empty, never an id).
+  const header = [
+    'id',
+    'cluster',
+    'user',
+    'agent_id',
+    'agent_name',
+    'task',
+    'sql',
+    'verdict',
+    'status',
+    'error',
+    'rows',
+    'duration_ms',
+    'created_at',
+  ];
+  const rows = items.map((entry) => [
+    entry.id,
+    entry.cluster_name,
+    entry.user_email,
+    entry.agent_id ?? '',
+    entry.agent_id ? (agentName(entry.agent_id) ?? '') : '',
+    entry.task ?? '',
+    entry.sql,
+    VERDICT_WORDS[entry.verdict],
+    runStatusWords(entry.status),
+    entry.error ?? '',
+    entry.row_count,
+    entry.elapsed_ms,
+    entry.created_at,
+  ]);
+  return [header, ...rows]
+    .map((row) => row.map(csvCell).join(','))
+    .join('\r\n');
 }

@@ -96,6 +96,13 @@ change the API and storage schema; migrations run automatically at startup.
   on screen a note says what may be why, and offers to clear what hides it
   while keeping the link: hidden by the dates or the filters, older than the
   loaded rows, or not in the list.
+- History shows which agent ran a query, as in Approvals ("Agent
+  support-assistant for its owner"), also on a phone before the SQL, and the
+  agent's task under the SQL, cut to the width of its cell. The expanded row
+  says who ran it and gives the whole task. The Who column no longer comes
+  and goes with the rows loaded. The CSV export adds the verdict, a readable
+  status, the error, the task, and the agent as `agent_id` and `agent_name`
+  (empty when the name is not known).
 
 ## [0.2.3] - 2026-12-01
 

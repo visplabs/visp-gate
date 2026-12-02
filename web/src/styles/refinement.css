@@ -1796,6 +1796,61 @@ body {
   flex: none;
   margin-top: 1px;
 }
+.history-task {
+  display: block;
+  /* As wide as the SQL line above it: a long task is cut, whole on hover
+     and in the expanded row. */
+  max-width: 280px;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--label-tertiary);
+  font-family: var(--font-ui);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* The agent above its owner, so the column stays as narrow as a name; the
+   badge keeps its width and never runs into the next column. */
+.history-who {
+  display: inline-grid;
+  grid-template-columns: max-content;
+  justify-items: start;
+  gap: 2px;
+}
+.history-ran-by {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+.history-ran-by .history-who {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.history-task-full {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.history-phone-who {
+  display: none;
+}
+@media (max-width: 600px) {
+  .history-phone-who {
+    display: flex;
+    margin: 4px 0 2px;
+  }
+  .history-phone-who .history-who {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+  }
+}
+.history-owner {
+  color: var(--label-secondary);
+}
 .history-error {
   margin: 4px 0 0;
   color: var(--ink);
@@ -1939,4 +1994,12 @@ body {
 .console-results:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: -2px;
+}
+/* A cluster name is read whole: it does not break at its hyphens. */
+.history-table td > a[href^='/clusters/'] {
+  white-space: nowrap;
+}
+/* Expanded, the row says who ran it in its own panel. */
+[aria-expanded='true'] .history-phone-who {
+  display: none;
 }

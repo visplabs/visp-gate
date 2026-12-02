@@ -168,6 +168,7 @@ export function createMockTransport({
     analysis: ReturnType<typeof analyzeDemo>,
     result?: QueryResult,
     error: string | null = null,
+    task: string | null = null,
   ) {
     state.history.unshift({
       id: crypto.randomUUID(),
@@ -183,7 +184,7 @@ export function createMockTransport({
       error,
       created_at: now(),
       agent_id: null,
-      task: null,
+      task,
     });
     // As the gateway writes it: the SQL is in the history, not in the audit
     // log. The event is the intent, written before the query runs.
@@ -812,7 +813,11 @@ export function createMockTransport({
           fail('upstream', 'Target database unavailable', 502);
         }
         const value = result(cluster, sql, query_id);
-        history(actor, cluster, sql, 'ok', analysis, value);
+        // What the caller said the query is for, as the gateway keeps it
+        // (`task` in the query body, up to 500 characters).
+        const task =
+          typeof body.task === 'string' ? body.task.slice(0, 500) : null;
+        history(actor, cluster, sql, 'ok', analysis, value, null, task);
         return value;
       }
     }

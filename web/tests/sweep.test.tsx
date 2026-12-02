@@ -416,3 +416,41 @@ describe('D05: the view a request belongs to', () => {
       expect(viewOf(status), status).toBe('done');
   });
 });
+
+import { historyCsv } from '../src/lib/history';
+
+describe('D07 and D16: the History export', () => {
+  const rows = (items: HistoryEntry[], names: Record<string, string> = {}) =>
+    historyCsv(items, (id) => names[id]).split('\r\n');
+  it('exports verdict, readable status, error, agent and task', () => {
+    const csv = rows(
+      [
+        entry({
+          status: 'error',
+          error: 'column "x" does not exist',
+          agent_id: 'g1',
+          task: 'Find late orders',
+        }),
+      ],
+      { g1: 'support-assistant' },
+    );
+    expect(csv[0]).toBe(
+      '"id","cluster","user","agent_id","agent_name","task","sql","verdict","status","error","rows","duration_ms","created_at"',
+    );
+    expect(csv[1]).toContain(
+      '"g1","support-assistant","Find late orders","SELECT 1","Allowed","Failed","column ""x"" does not exist"',
+    );
+  });
+  it('never puts an id in the name column, nor "You" for the user', () => {
+    // The agent is not known (yet): its id, and an empty name.
+    const [, row] = rows([entry({ agent_id: 'g9', task: 'Count orders' })]);
+    expect(row).toContain('"member@visp.dev","g9","","Count orders"');
+    expect(row).not.toContain('"You"');
+  });
+  it('neutralises formulas in the task and the agent name', () => {
+    const [, row] = rows([entry({ agent_id: 'g1', task: '=HYPERLINK("x")' })], {
+      g1: '+evil',
+    });
+    expect(row).toContain(`"'+evil","'=HYPERLINK(""x"")"`);
+  });
+});
