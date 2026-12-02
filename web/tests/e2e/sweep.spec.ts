@@ -4859,3 +4859,269 @@ test('D24: on a phone the search button is a whole touch target', async ({
   expect(box.width).toBeGreaterThanOrEqual(44);
   expect(box.height).toBeGreaterThanOrEqual(44);
 });
+
+for (const [width, height] of [
+  [1440, 900],
+  [1024, 768],
+  [768, 1024],
+  [390, 844],
+] as const)
+  for (const [cluster, kind] of [
+    [PRODUCTION, 'production'],
+    [STAGING, 'staging'],
+  ] as const)
+    test(`V04: the cluster header stays put between all tabs (${width}, ${kind})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height });
+      await signIn(page);
+      const tops = new Map<string, string>();
+      for (const tab of [
+        'Console',
+        'Schema',
+        'Health',
+        'Access',
+        'Policy',
+        'Agent login',
+        'Settings',
+      ]) {
+        await go(
+          page,
+          `/clusters/${cluster}?tab=${tab.toLowerCase().replace(' ', '-')}`,
+        );
+        await page.getByRole('tab', { name: tab, selected: true }).waitFor();
+        await settled(page);
+        tops.set(
+          tab,
+          // Where the heading and the tab strip stand: not higher or
+          // lower, nor to one side.
+          await page.evaluate(() => {
+            const heading = document.querySelector('h1')!;
+            const strip = heading
+              .closest('main')!
+              .querySelector('[role="tablist"]')!;
+            return [heading, strip]
+              .map((element) => element.getBoundingClientRect())
+              .map((box) => `${box.left},${box.top}`)
+              .join(' ');
+          }),
+        );
+      }
+      expect(new Set(tops.values()), JSON.stringify([...tops])).toHaveProperty(
+        'size',
+        1,
+      );
+    });
+
+test('V04: a cluster filter does not move the History heading', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/history');
+  const heading = page.getByRole('heading', {
+    level: 1,
+    name: 'Query history',
+  });
+  await expect(heading).toBeVisible();
+  const before = (await heading.boundingBox())!.y;
+  await go(page, `/history?cluster_id=${PRODUCTION}`);
+  await settled(page);
+  expect((await heading.boundingBox())!.y).toBe(before);
+});
+
+for (const [width, sidebar] of [
+  [1440, 'full'],
+  [1440, 'rail'],
+  [1024, 'full'],
+] as const)
+  test(`V06: the expand chevrons in History stand in one column (${width}, ${sidebar})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await signIn(page);
+    if (sidebar === 'rail')
+      await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+    await go(page, '/history');
+    await page.locator('.history-table').waitFor();
+    const xs = await page
+      .locator('.history-table .sql-preview > button > svg')
+      .evaluateAll((icons) =>
+        icons.map((icon) => Math.round(icon.getBoundingClientRect().x)),
+      );
+    expect(xs.length).toBeGreaterThan(5);
+    expect(new Set(xs).size).toBe(1);
+  });
+
+test('V07: a cluster name in the agents list never breaks inside a word, and is whole a tap away', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await go(page, '/agents');
+  const name = page.locator('.agent-reach-cell .identifier').first();
+  await expect(name).toBeVisible();
+  const box = (await name.boundingBox())!;
+  expect(box.height).toBeLessThan(24);
+  expect(await fits(page)).toBe(true);
+  // The whole name is its cluster's page, a link away.
+  await expect(name).toHaveAttribute('href', /^\/clusters\/[0-9a-f-]{36}$/);
+});
+
+for (const [width, height] of [
+  [1440, 900],
+  [1024, 768],
+  [768, 1024],
+  [390, 844],
+] as const)
+  test(`V08: search placeholders are not cut (${width})`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    for (const [path, label] of [
+      ['/clusters', 'Search clusters'],
+      ['/access', 'Search grants'],
+      ['/users', 'Search users'],
+      ['/approvals?tab=all', 'Search loaded approvals'],
+    ] as const) {
+      await go(page, path);
+      const field = page.getByLabel(label);
+      await expect(field).toBeVisible();
+      // The placeholder as typed text: it fits the field.
+      const fits = await field.evaluate((input: HTMLInputElement) => {
+        input.value = input.placeholder;
+        const fit = input.scrollWidth <= input.clientWidth;
+        input.value = '';
+        return fit;
+      });
+      expect(fits, `${path} at ${width}`).toBe(true);
+      // Were it longer, it would end in an ellipsis, not be clipped.
+      expect(
+        await field.evaluate((input) => getComputedStyle(input).textOverflow),
+      ).toBe('ellipsis');
+    }
+  });
+
+for (const [width, height] of [
+  [1440, 900],
+  [1024, 768],
+  [768, 1024],
+] as const)
+  test(`V08: the console's cluster picker shows the whole cluster name (${width})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    // The longest choice the picker offers.
+    const clusters = await api<{
+      items: { id: string; name: string; environment: string }[];
+    }>(page, '/clusters');
+    const longest = clusters.items.reduce((a, b) =>
+      `${b.name} · ${b.environment}`.length >
+      `${a.name} · ${a.environment}`.length
+        ? b
+        : a,
+    );
+    await go(page, `/console?cluster_id=${longest.id}`);
+    const picker = page.getByRole('combobox', { name: 'Choose cluster' });
+    await expect(picker).toContainText(longest.name);
+    const room = await picker.evaluate((trigger) => {
+      const value = trigger.firstElementChild!;
+      const icon = trigger.querySelector('svg')!;
+      return {
+        cut: value.scrollWidth > value.clientWidth,
+        over:
+          value.getBoundingClientRect().right -
+          icon.getBoundingClientRect().left,
+      };
+    });
+    expect(room.cut, `${width}`).toBe(false);
+    expect(room.over, `${width}`).toBeLessThanOrEqual(0);
+  });
+
+test('V09: an empty user list says why, as an option of the list', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/access');
+  await page.getByRole('button', { name: 'Add grant' }).first().click();
+  await page.getByRole('combobox', { name: 'User', exact: true }).click();
+  const list = page.getByRole('listbox');
+  await expect(list).toContainText(
+    'Type 2 or more letters in Find user first.',
+  );
+  const axe = await new AxeBuilder({ page })
+    .include('[role="listbox"]')
+    .analyze();
+  expect(axe.violations.map((violation) => violation.id)).toEqual([]);
+  // Said once: not again outside the list.
+  await page.keyboard.press('Escape');
+  await page.getByLabel('Find user').fill('zzzz');
+  await page.getByRole('combobox', { name: 'User', exact: true }).click();
+  await expect(page.getByRole('listbox')).toContainText('No users match.');
+  await expect(page.getByText('No matching active users.')).toHaveCount(0);
+});
+
+test('V09: other lists that can be empty say why, and say when they load', async ({
+  page,
+}) => {
+  await installAuditTransport(page, { path: '/projects', kind: 'empty' });
+  await signIn(page);
+  await go(page, '/clusters');
+  await page.getByRole('button', { name: 'Add cluster' }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('combobox', { name: 'Project', exact: true })
+    .click();
+  await expect(page.getByRole('listbox')).toContainText('No projects yet');
+});
+
+for (const theme of ['Dark', 'Light'] as const)
+  test(`V11: the avatar has the focus ring of every control (${theme})`, async ({
+    page,
+  }) => {
+    await signIn(page, 'member@visp.dev');
+    await setTheme(page, theme);
+    const ring = (locator: import('@playwright/test').Locator) =>
+      locator.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return [
+          style.outlineStyle,
+          style.outlineWidth,
+          style.outlineOffset,
+          style.boxShadow.replace(/rgba?\([^)]*\)|color\([^)]*\)/, 'C'),
+        ].join(' | ');
+      });
+    const search = page.locator('.search-trigger');
+    await search.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(search).toBeFocused();
+    const neighbour = await ring(search);
+    const avatar = page.getByRole('button', { name: 'User menu' });
+    await page.keyboard.press('Tab');
+    await expect(avatar).toBeFocused();
+    expect(await ring(avatar)).toBe(neighbour);
+  });
+
+test('V13: on a phone a long SQL line wraps', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await go(page, `/console?cluster_id=${PRODUCTION}`);
+  await consoleReady(page);
+  // Not empty: an empty editor wraps anyway, for its placeholder.
+  await expect(editor(page)).toHaveText(MYSQL_STARTER);
+  // Nothing scrolls sideways, and every line starts on screen.
+  const scroller = page.locator('.cm-scroller');
+  expect(
+    await scroller.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth + 1,
+    ),
+  ).toBe(true);
+  const box = (await scroller.boundingBox())!;
+  const lines = await page
+    .locator('.cm-line')
+    .evaluateAll((items) =>
+      items.map((item) => item.getBoundingClientRect().right),
+    );
+  for (const right of lines)
+    expect(right).toBeLessThanOrEqual(box.x + box.width + 1);
+});

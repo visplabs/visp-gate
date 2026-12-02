@@ -98,10 +98,12 @@ test('every environment has a distinct frame and target action', async ({
       'data-environment',
       environment,
     );
+    // The rail is the band drawn under the top bar; the page takes no room
+    // for it.
     expect(
       await page
         .locator('main')
-        .evaluate((el) => getComputedStyle(el).borderTopWidth),
+        .evaluate((el) => getComputedStyle(el, '::before').height),
     ).toBe(rail);
     await expect(
       page.getByRole('button', { name: new RegExp(`^${label}`) }),

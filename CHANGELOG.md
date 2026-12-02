@@ -228,6 +228,15 @@ change the API and storage schema; migrations run automatically at startup.
   page but not when a page's filter updates its address, is a combobox
   with a list of options that says how many it found (or that it found
   none), and its button is a whole touch target on a phone.
+- Layout: the cluster header no longer moves between the Console tab and
+  the other tabs, at any width, and a page filtered by a cluster keeps its
+  heading in place; the expand chevrons in History stand in one column;
+  cluster names in Agents no longer break inside a word on a phone, and
+  lead to the cluster; search placeholders and the console's cluster picker
+  are not cut, and a field's text too long for it ends in an ellipsis; an
+  empty list in a picker says why (no projects, no clusters, still
+  loading), once; the avatar button has the focus ring of the other
+  controls; long SQL lines wrap on a phone.
 
 ## [0.2.3] - 2026-12-01
 

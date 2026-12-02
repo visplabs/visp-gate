@@ -275,13 +275,17 @@ export function AddGrant({
         </Field>
         {users.error && <ErrorPanel error={users.error} />}
         {users.isFetching && <p className="muted">Searching users…</p>}
-        {users.data?.items.length === 0 && (
-          <p className="muted">No matching active users.</p>
-        )}
         <Field label="User">
           <Picker
             value={userId}
             label="User"
+            emptyText={
+              [...debounced].length < 2
+                ? 'Type 2 or more letters in Find user first.'
+                : users.isFetching
+                  ? 'Searching users…'
+                  : 'No users match.'
+            }
             onChange={(id) => {
               setUserId(id);
               setSelectedUser(
@@ -328,6 +332,13 @@ export function AddGrant({
                 label="Access scope"
                 onChange={setScopeId}
                 options={scopeOptions}
+                emptyText={
+                  (scope === 'project' ? projects : clusters).isPending
+                    ? 'Loading…'
+                    : scope === 'project'
+                      ? 'No projects yet. Create one in Settings first.'
+                      : 'No clusters yet. Add one from Clusters first.'
+                }
               />
             </Field>
           </>

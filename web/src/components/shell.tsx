@@ -541,7 +541,7 @@ export function Shell() {
           </header>
           <SessionRecovery />
           <main
-            className={`page ${workspace ? 'workspace-page' : ''} ${current ? 'environment-frame' : ''}`}
+            className={`page ${workspace ? 'workspace-page' : ''} ${current ? 'environment-frame' : ''} ${current && location.pathname.startsWith('/clusters/') ? 'cluster-page' : ''}`}
             data-environment={current?.environment}
             id="main-content"
             tabIndex={-1}

@@ -373,6 +373,11 @@ export function AddCluster({
                   value={draft.project_id}
                   label="Project"
                   onChange={(value) => update({ project_id: value })}
+                  emptyText={
+                    projects.isPending
+                      ? 'Loading projects…'
+                      : 'No projects yet. Create one in Settings first.'
+                  }
                   options={
                     projects.data?.items.map((p) => ({
                       value: p.id,

@@ -253,7 +253,7 @@ export function HistoryTable({
                           </span>
                         )}
                       </span>
-                      <ChevronDown size={14} />
+                      <ChevronDown size={14} aria-hidden="true" />
                     </button>
                     {expanded === entry.id && (
                       <div

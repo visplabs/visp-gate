@@ -189,7 +189,7 @@ export function Clusters() {
                 <input
                   ref={searchField}
                   aria-label="Search clusters"
-                  placeholder="Search clusters or hosts…"
+                  placeholder="Search name or host…"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                 />

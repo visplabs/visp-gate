@@ -151,6 +151,7 @@ export function SqlEditor({
   starter,
   docId,
   onFocus,
+  wrap = false,
 }: {
   value: string;
   onChange?: (value: string) => void;
@@ -169,6 +170,8 @@ export function SqlEditor({
   docId?: string;
   /** Called when the person moves focus into the editor. */
   onFocus?: () => void;
+  /** Wrap long lines (on a phone, where a line's start would scroll away). */
+  wrap?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null),
     view = useRef<EditorView | null>(null),
@@ -176,10 +179,11 @@ export function SqlEditor({
     runQuery = useRef(onRun),
     focused = useRef(onFocus),
     initial = useRef(value),
-    first = useRef({ engine, schema, readOnly, placeholder }),
+    first = useRef({ engine, schema, readOnly, placeholder, wrap }),
     language = useRef(new Compartment()),
     access = useRef(new Compartment()),
     hint = useRef(new Compartment()),
+    wrapping = useRef(new Compartment()),
     undo = useRef(new Compartment());
   useEffect(() => {
     change.current = onChange;
@@ -231,6 +235,7 @@ export function SqlEditor({
           }),
           editorTheme,
           hint.current.of(placeholderExtension(options.placeholder)),
+          wrapping.current.of(options.wrap ? EditorView.lineWrapping : []),
         ],
       }),
     });
@@ -250,6 +255,13 @@ export function SqlEditor({
       effects: language.current.reconfigure(languageExtension(engine, schema)),
     });
   }, [engine, schema]);
+  useEffect(() => {
+    view.current?.dispatch({
+      effects: wrapping.current.reconfigure(
+        wrap ? EditorView.lineWrapping : [],
+      ),
+    });
+  }, [wrap]);
   useEffect(() => {
     const editor = view.current;
     if (!editor) return;

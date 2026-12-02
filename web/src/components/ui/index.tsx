@@ -611,6 +611,7 @@ export function Picker({
   label,
   placeholder = 'Choose…',
   disabled = false,
+  emptyText = 'Nothing to choose from',
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -618,6 +619,8 @@ export function Picker({
   label: string;
   placeholder?: string;
   disabled?: boolean;
+  /** Said in the open list when it has no options. */
+  emptyText?: string;
 }) {
   return (
     <Select.Root value={value} onValueChange={onChange} disabled={disabled}>
@@ -630,6 +633,17 @@ export function Picker({
       <Select.Portal>
         <Select.Content className="select-content" position="popper">
           <Select.Viewport>
+            {/* An empty list says why, as an option that cannot be
+                chosen: a list holds options only. */}
+            {options.length === 0 && (
+              <Select.Item
+                className="select-item select-empty"
+                value="__empty__"
+                disabled
+              >
+                <Select.ItemText>{emptyText}</Select.ItemText>
+              </Select.Item>
+            )}
             {options.map((option) => (
               <Select.Item
                 className="select-item"

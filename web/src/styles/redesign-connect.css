@@ -675,8 +675,21 @@
 }
 .agent-reach-cell {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--space-2);
+  gap: 4px var(--space-2);
+  max-width: 100%;
+}
+/* A cluster name is copied and compared whole: it never breaks inside a
+   word; a name too long for the cell is cut at its end, whole on hover. */
+.agent-reach-cell .identifier {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 .agent-expiring {
   color: var(--verdict-held-fg);

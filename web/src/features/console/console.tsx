@@ -135,6 +135,11 @@ export function ConsolePage() {
             })) ?? []
           }
           label="Choose cluster"
+          emptyText={
+            query.isPending
+              ? 'Loading clusters…'
+              : 'No clusters you can query yet. Add one from Clusters, or ask for a grant.'
+          }
         />
       </div>
       {query.isPending ? (
@@ -593,6 +598,7 @@ export function ConsoleWorkspace({
   // drawer is open at a time, and a narrowing window closes both, so the
   // editor and Run stay reachable.
   const drawer = useMedia(DRAWER_QUERY);
+  const phone = useMedia('(max-width: 600px)');
   useEffect(() => {
     if (!drawer) return;
     setSchemaOpen(false);
@@ -786,6 +792,7 @@ export function ConsoleWorkspace({
               starter={choice.sql}
               docId={current.id}
               onFocus={engageTab}
+              wrap={phone}
             />
           </div>
           <div ref={barRef} className="preflight-row">

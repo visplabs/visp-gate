@@ -2599,7 +2599,7 @@ tbody tr:hover {
   flex-direction: column;
   overflow: hidden;
   padding: 16px;
-  gap: 12px;
+  gap: var(--workspace-gap);
 }
 .cluster-heading-compact {
   display: flex;
@@ -2639,7 +2639,7 @@ tbody tr:hover {
   flex-shrink: 0;
 }
 .console-page-heading > .select {
-  max-width: 210px;
+  max-width: 320px;
 }
 .cluster-tabs {
   min-height: 0;
@@ -2915,7 +2915,6 @@ tbody tr:hover {
 @media (max-width: 600px) {
   .workspace-page {
     padding: 10px;
-    gap: 8px;
   }
   .cluster-heading-compact {
     gap: 6px;

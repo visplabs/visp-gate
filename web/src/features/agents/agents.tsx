@@ -200,7 +200,14 @@ function Reach({
     );
   return first ? (
     <span className="agent-reach-cell">
-      <span className="identifier">{first.name}</span>
+      {/* Cut at its end on a narrow screen: the whole name is its page. */}
+      <Link
+        className="identifier"
+        to={`/clusters/${first.id}`}
+        title={first.name}
+      >
+        {first.name}
+      </Link>
       <EnvBadge environment={first.environment} />
     </span>
   ) : (
