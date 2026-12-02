@@ -167,6 +167,9 @@ export function AgentLoginPage({ cluster }: { cluster: Cluster }) {
         open={removing}
         onOpenChange={setRemoving}
         title="Remove the agent login?"
+        confirmLabel="Remove agent login"
+        busyLabel="Removing…"
+        busy={remove.isPending}
         description="Agents then use the cluster's own login again. Only the gateway's checks protect the data from them."
         danger
         onConfirm={() => remove.mutate({ path: base, method: 'DELETE' })}

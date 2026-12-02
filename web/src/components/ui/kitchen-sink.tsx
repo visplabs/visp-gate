@@ -207,6 +207,7 @@ export function KitchenSink() {
           <p>Dialog content</p>
         </Modal>
         <Confirm
+          confirmLabel="Confirm"
           open={confirm}
           onOpenChange={setConfirm}
           title="Confirm change?"

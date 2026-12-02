@@ -371,6 +371,8 @@ function PolicyForm({
         open={confirm}
         onOpenChange={setConfirm}
         title={diff.length ? 'Save policy changes?' : 'Save reviewed policy?'}
+        confirmLabel="Save policy"
+        busyLabel="Saving…"
         description={
           diff.length
             ? `${diff.length === 1 ? 'This change takes' : `These ${diff.length} changes take`} effect for new queries on ${cluster.name}.`

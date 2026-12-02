@@ -112,7 +112,11 @@ export function ClusterSettings({ cluster }: { cluster: Cluster }) {
         title="Delete cluster?"
         description={`Type ${cluster.name} to confirm removing this connection.`}
         danger
-        busy={remove.isPending || confirmation !== cluster.name}
+        busy={remove.isPending}
+        busyLabel="Deleting…"
+        disabled={confirmation !== cluster.name}
+        disabledReason={`Type ${cluster.name} above to delete it.`}
+        confirmLabel="Delete cluster"
         onConfirm={() => {
           if (confirmation === cluster.name)
             remove.mutate(

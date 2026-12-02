@@ -108,7 +108,20 @@ security policy does not allow inline scripts.
   thumb, arrow-key navigation) replaces view/filter tab rows; `Switch` replaces
   checkboxes for settings; checkboxes remain only for row selection. Inputs
   are filled, borderless until hover/focus. Badges are text on a soft fill.
-  Lucide icons at 16px, stroke 1.5.
+  Lucide icons at 16px, stroke 1.5. A destructive button (Delete, Revoke,
+  Reject, Withdraw) takes the risk colour: red text on its soft fill with a
+  quiet red border in a page, and filled red where a dialog asks to confirm
+  it; its label keeps its colour on hover. A trigger inside a table row
+  only opens such a confirmation and may stay quiet; a destructive menu
+  item is red text. An action that is undone in one step (Pause, Resume) is
+  not destructive. A confirmation names its action ("Delete cluster",
+  "Revoke grant", never "Confirm") and says the same while it works
+  ("Deleting…"); a destructive one starts with the focus on Cancel, so
+  Enter alone does not destroy, and says why its button waits when it
+  does. While it waits or works, a destructive button is not faded like
+  other disabled buttons: it turns slate (text 2 on the subtle fill) with a
+  dashed edge in the risk colour, so its label stays readable.
+  A pressed button moves down 1px.
 - **Materials.** Sidebar, top bar, menus, popovers, tooltips, toasts and the
   command palette use a translucent material (`saturate(180%) blur(20px)` over
   80% surface) with an opaque fallback for no support and for
@@ -235,14 +248,17 @@ scan the rendered screens with axe in both themes.
 | ----- | ------------------------- | --------- | ---------- | ------- | ---- |
 | Dark  | tertiary on surface       | `#8794A2` | `#141920`  | 5.71:1  | Pass |
 | Dark  | syntax comment            | `#8794A2` | `#141920`  | 5.71:1  | Pass |
+| Dark  | danger button, hover      | `#FAAAB0` | `#522C31`  | 6.49:1  | Pass |
 | Dark  | development on its soft   | `#5FD0B3` | `#12302B`  | 7.52:1  | Pass |
 | Dark  | production on its soft    | `#FF9AA0` | `#3A1D22`  | 7.53:1  | Pass |
 | Dark  | secondary on raised       | `#AAB4C0` | `#1B222B`  | 7.63:1  | Pass |
+| Dark  | danger button, waiting    | `#AAB4C0` | `#1B222B`  | 7.63:1  | Pass |
 | Dark  | text on production button | `#0E1217` | `#FF8087`  | 7.78:1  | Pass |
 | Dark  | staging on its soft       | `#EDB95E` | `#33290F`  | 7.99:1  | Pass |
 | Dark  | action on surface         | `#8FB0FF` | `#141920`  | 8.26:1  | Pass |
 | Dark  | syntax keyword            | `#8FB0FF` | `#141920`  | 8.26:1  | Pass |
 | Dark  | secondary on surface      | `#AAB4C0` | `#141920`  | 8.40:1  | Pass |
+| Dark  | production button, hover  | `#0E1217` | `#FB8F96`  | 8.47:1  | Pass |
 | Dark  | production on surface     | `#FF9AA0` | `#141920`  | 8.73:1  | Pass |
 | Dark  | action on ground          | `#8FB0FF` | `#0E1217`  | 8.79:1  | Pass |
 | Dark  | text on action button     | `#0E1217` | `#8FB0FF`  | 8.79:1  | Pass |
@@ -256,6 +272,7 @@ scan the rendered screens with axe in both themes.
 | Light | production on its soft    | `#C22F3C` | `#FBE9EB`  | 4.77:1  | Pass |
 | Light | development on its soft   | `#17755F` | `#E2F3EE`  | 4.88:1  | Pass |
 | Light | syntax string             | `#8C6A2F` | `#FFFFFF`  | 4.98:1  | Pass |
+| Light | danger button, hover      | `#A02C39` | `#F4D3D6`  | 5.19:1  | Pass |
 | Light | staging on its soft       | `#8A5A0B` | `#FBF0D9`  | 5.23:1  | Pass |
 | Light | tertiary on surface       | `#5F6B79` | `#FFFFFF`  | 5.43:1  | Pass |
 | Light | syntax comment            | `#5F6B79` | `#FFFFFF`  | 5.43:1  | Pass |
@@ -266,6 +283,8 @@ scan the rendered screens with axe in both themes.
 | Light | text on action button     | `#FFFFFF` | `#3559C7`  | 6.17:1  | Pass |
 | Light | syntax keyword            | `#3559C7` | `#FFFFFF`  | 6.17:1  | Pass |
 | Light | syntax number             | `#6B4FB0` | `#FFFFFF`  | 6.23:1  | Pass |
+| Light | danger button, waiting    | `#4A5665` | `#E9EDF2`  | 6.35:1  | Pass |
+| Light | production button, hover  | `#FFFFFF` | `#AA2D3A`  | 6.68:1  | Pass |
 | Light | secondary on ground       | `#4A5665` | `#F4F6F9`  | 6.90:1  | Pass |
 | Light | secondary on surface      | `#4A5665` | `#FFFFFF`  | 7.47:1  | Pass |
 | Light | text on selected row      | `#17202B` | `#E8EDFB`  | 14.04:1 | Pass |
@@ -325,10 +344,15 @@ of 47" says when the server cut the sample. The binding sentence follows the
 request: "It will run only on these exact rows" while it can run, "It was
 bound to these exact rows" after.
 
-Dialogs give focus back to the control that opened them. When the action
-removed or disabled that control, focus goes to a stable place in the same
-area (`data-focus-return` on the area, `data-focus-target` with
-`tabIndex={-1}` on the element), never to the page itself.
+Dialogs give focus back to the control that opened them; one opened from a
+menu gives it to the button that opened the menu, because the menu item is
+gone. When the action removed or disabled that control, focus goes to a
+stable place in the same area (`data-focus-return` on the area,
+`data-focus-target` with `tabIndex={-1}` on the element): the count above
+the grants, the heading of a section, the menu of the query tab that is
+left. When the page has no such area, or the action left the page (a
+deleted cluster), it goes to the page's heading. It never falls to the
+document itself.
 
 ## The pre-flight bar
 

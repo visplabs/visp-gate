@@ -197,11 +197,6 @@ kbd {
 .button.primary:hover:not(:disabled) {
   background: var(--primary-hover);
 }
-.button.danger {
-  color: var(--danger);
-  border-color: var(--danger);
-  background: var(--danger-bg);
-}
 .button.ghost {
   background: transparent;
   border-color: transparent;
@@ -3445,11 +3440,6 @@ summary:focus-visible,
   color: var(--graphite);
 }
 .wizard-steps li.complete {
-  border-color: var(--rule);
-}
-.button.danger {
-  color: var(--ink);
-  background: var(--subtle);
   border-color: var(--rule);
 }
 .risk-labels {

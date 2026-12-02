@@ -132,6 +132,8 @@ function NetworkForm({ original }: { original: Network }) {
         open={confirm}
         onOpenChange={setConfirm}
         title="Update organization network policy?"
+        confirmLabel="Update network policy"
+        busyLabel="Saving…"
         description="These rules affect everyone. Confirm that your trusted networks and reverse proxy settings are correct."
         busy={save.isPending}
         onConfirm={() =>

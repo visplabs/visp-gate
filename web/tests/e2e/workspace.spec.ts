@@ -441,7 +441,7 @@ test('reviewing the current policy completes setup from an audit event', async (
   await signIn(page);
   await go(page, `/clusters/${cluster}?tab=policy`);
   await page.getByRole('button', { name: 'Save reviewed policy' }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Save policy', exact: true }).click();
   await expect(
     page.getByText('Safety policy saved', { exact: true }),
   ).toBeVisible();
@@ -470,7 +470,9 @@ test('bulk grant revocation confirms scope and removes selected grants', async (
   await expect(page.getByRole('dialog')).toContainText(
     'Each revocation is checked separately',
   );
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Revoke grants', exact: true })
+    .click();
   await expect(
     page.getByRole('heading', { name: 'No explicit grants' }),
   ).toBeVisible();

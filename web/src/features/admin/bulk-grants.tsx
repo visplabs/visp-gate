@@ -49,6 +49,8 @@ export function BulkGrants({
       open={open}
       onOpenChange={onOpenChange}
       title={`Revoke ${counted(grants.length, 'selected grant')}?`}
+      confirmLabel="Revoke grants"
+      busyLabel="Revoking…"
       description="These users lose the selected grants immediately. Other grants may still provide access. Each revocation is checked separately by the server."
       danger
       busy={remove.isPending}

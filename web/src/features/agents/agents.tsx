@@ -591,6 +591,9 @@ function AgentView({
         open={deleting}
         onOpenChange={setDeleting}
         title={`Delete ${agent.name}?`}
+        confirmLabel="Delete agent"
+        busyLabel="Deleting…"
+        busy={remove.isPending}
         description="Its tokens stop working at once. Its sessions and steps are deleted with it. Its query history and the audit log stay."
         danger
         onConfirm={() =>

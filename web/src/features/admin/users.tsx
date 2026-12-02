@@ -114,6 +114,7 @@ export function UsersPage() {
                           ? [
                               {
                                 label: 'Disable',
+                                danger: true,
                                 onSelect: () => setDisable(user),
                               },
                             ]
@@ -153,6 +154,8 @@ export function UsersPage() {
           if (!open) setDisable(null);
         }}
         title="Disable this user?"
+        confirmLabel="Disable user"
+        busyLabel="Disabling…"
         description={`${disable?.name} will lose access and all active sessions will be revoked.`}
         busy={remove.isPending}
         danger

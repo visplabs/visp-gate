@@ -177,7 +177,13 @@ export function RowMenu({
   items,
 }: {
   label: string;
-  items: { label: string; onSelect: () => void; disabled?: boolean }[];
+  items: {
+    label: string;
+    onSelect: () => void;
+    disabled?: boolean;
+    /** Destroys something (after a confirmation): shown in risk colour. */
+    danger?: boolean;
+  }[];
 }) {
   const layer = usePopoverLayer();
   return (
@@ -193,6 +199,7 @@ export function RowMenu({
             <Dropdown.Item
               key={item.label}
               disabled={item.disabled}
+              data-danger={item.danger || undefined}
               onSelect={item.onSelect}
             >
               {item.label}
@@ -243,11 +250,7 @@ export function Modal({
   // Remember what had focus when the dialog opened: focus goes back there.
   // Recorded during render, before the dialog moves focus into itself.
   if (open && !opener.current.element) {
-    const element =
-      document.activeElement instanceof HTMLElement &&
-      document.activeElement !== document.body
-        ? document.activeElement
-        : null;
+    const element = openerOf(document.activeElement);
     opener.current = { element, fallback: focusFallback(element) };
   }
   return (
@@ -275,7 +278,17 @@ export function Modal({
             event.preventDefault();
             const { element, fallback } = opener.current;
             opener.current = { element: null, fallback: null };
-            returnFocus(element, fallback);
+            // The control that opened the dialog may be gone (the confirmed
+            // action removed it): then the stable place of its own area,
+            // when the page has one and still shows it, or the page's
+            // heading.
+            const place = element?.isConnected
+              ? element
+              : fallback?.isConnected
+                ? fallback
+                : null;
+            if (place) returnFocus(place, fallback);
+            else focusPage();
           }}
         >
           <div className="dialog-heading">
@@ -319,6 +332,46 @@ const usable = (element: HTMLElement | null): element is HTMLElement =>
  * withdrawn has no Withdraw button); for a few seconds, focus that would be
  * lost moves to a stable place nearby instead of to the page itself.
  */
+/** The control a dialog gives the focus back to. A menu item is gone once
+ * its menu closes: the button that opened the menu stands in for it. */
+function openerOf(active: Element | null) {
+  if (!(active instanceof HTMLElement) || active === document.body) return null;
+  const trigger = active
+    .closest('[role="menu"]')
+    ?.getAttribute('aria-labelledby');
+  return (trigger && document.getElementById(trigger)) || active;
+}
+/**
+ * Where focus goes when nothing nearer is left (the page the dialog was
+ * opened on is gone, or has no area of its own): the page's heading, or
+ * the page; never `<body>`. A page that is still loading swaps its
+ * heading: for a moment the new one takes the focus over, until the person
+ * presses a key or a button.
+ */
+function focusPage() {
+  let held: HTMLElement | null = null;
+  const place = () => {
+    const active = document.activeElement;
+    const lost = !active || active === document.body;
+    if (!lost && !(active === held && !usable(held))) return;
+    const main = document.getElementById('main-content');
+    held = main?.querySelector<HTMLElement>('h1') ?? main;
+    if (!held) return;
+    if (!held.hasAttribute('tabindex')) held.tabIndex = -1;
+    focusQuietly(held);
+  };
+  place();
+  const watch = new MutationObserver(place);
+  watch.observe(document.body, { subtree: true, childList: true });
+  const stop = () => {
+    watch.disconnect();
+    window.removeEventListener('keydown', stop, true);
+    window.removeEventListener('pointerdown', stop, true);
+  };
+  window.addEventListener('keydown', stop, true);
+  window.addEventListener('pointerdown', stop, true);
+  setTimeout(stop, 4000);
+}
 /** The stable place near `element` that focus falls back to. */
 function focusFallback(element: HTMLElement | null) {
   const area = element?.closest<HTMLElement>('[data-focus-return]');
@@ -389,7 +442,9 @@ export function Confirm({
   onConfirm,
   busy = false,
   busyLabel = 'Working…',
-  confirmLabel = 'Confirm',
+  confirmLabel,
+  disabled = false,
+  disabledReason,
   children,
   danger = false,
 }: {
@@ -401,11 +456,21 @@ export function Confirm({
   busy?: boolean;
   /** Shown on the confirm button while `busy`. */
   busyLabel?: string;
-  /** What the confirm button does, such as "Delete cluster". */
-  confirmLabel?: string;
+  /** What the confirm button does, such as "Delete cluster": never a bare
+   * "Confirm". */
+  confirmLabel: string;
+  /** Not ready to confirm yet (something must be typed first). The button
+   * keeps its words; only `busy` changes them. */
+  disabled?: boolean;
+  /** Why the button waits while `disabled`, said beside it and to screen
+   * readers as it changes. */
+  disabledReason?: string;
   children?: ReactNode;
+  /** A destructive action: the confirm button takes the risk colour, and
+   * the focus starts on Cancel, so Enter alone does not destroy. */
   danger?: boolean;
 }) {
+  const reasonId = useId();
   // One confirmation per click: a double click cannot confirm twice before
   // the caller has re-rendered with `busy`. The guard opens again when the
   // dialog opens again, when `busy` ends, or shortly after a confirmation
@@ -420,7 +485,7 @@ export function Confirm({
     if (open) fired.current = false;
   }, [open]);
   const confirm = () => {
-    if (fired.current || busy) return;
+    if (fired.current || busy || disabled) return;
     fired.current = true;
     setTimeout(() => {
       if (!busyNow.current) fired.current = false;
@@ -433,13 +498,24 @@ export function Confirm({
       onOpenChange={onOpenChange}
       title={title}
       description={description}
+      initialFocus={danger ? '[data-confirm-cancel]' : undefined}
     >
       {children}
+      {disabledReason && (
+        <p id={reasonId} className="muted confirm-reason" role="status">
+          {disabled && !busy ? disabledReason : ''}
+        </p>
+      )}
       <div className="dialog-actions">
-        <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+        <Button data-confirm-cancel onClick={() => onOpenChange(false)}>
+          Cancel
+        </Button>
         <Button
-          disabled={busy}
+          disabled={busy || disabled}
           variant={danger ? 'danger' : 'primary'}
+          aria-describedby={
+            disabledReason && disabled && !busy ? reasonId : undefined
+          }
           onClick={confirm}
         >
           {busy ? busyLabel : confirmLabel}

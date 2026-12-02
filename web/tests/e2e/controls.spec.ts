@@ -21,7 +21,7 @@ test('policy converts fractional seconds to milliseconds and resets a customized
   await page
     .getByRole('button', { name: 'Review changes', exact: true })
     .click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Save policy', exact: true }).click();
   await expect(
     page.getByText('Safety policy saved', { exact: true }),
   ).toBeVisible();

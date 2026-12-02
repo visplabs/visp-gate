@@ -134,10 +134,13 @@ export function DiscoverySources() {
     scan = useAction<ScanRun>('Discovery scan completed'),
     test = useAction<DiscoveryTest>('');
   return (
-    <>
+    // A deleted source's row is gone: the focus goes to the heading.
+    <div className="focus-area" data-focus-return>
       <div className="page-heading">
         <div>
-          <h1>Cloud discovery</h1>
+          <h1 tabIndex={-1} data-focus-target>
+            Cloud discovery
+          </h1>
           <p>Find AWS databases and review them before importing.</p>
         </div>
         <Button variant="primary" onClick={() => setEditing('new')}>
@@ -306,6 +309,8 @@ export function DiscoverySources() {
         }}
         danger
         title="Delete discovery source?"
+        confirmLabel="Delete source"
+        busyLabel="Deleting…"
         description={`Delete ${deleting?.name ?? 'this source'} and its discovery inventory? Imported clusters will remain available.`}
         busy={remove.isPending}
         onConfirm={() =>
@@ -315,6 +320,6 @@ export function DiscoverySources() {
           )
         }
       />
-    </>
+    </div>
   );
 }

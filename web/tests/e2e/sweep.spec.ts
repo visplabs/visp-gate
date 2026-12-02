@@ -2452,7 +2452,9 @@ test('D10: a click right after saving is not held', async ({ page }) => {
     .getByRole('button', { name: 'Review changes' })
     .click();
   const review = page.getByRole('dialog', { name: 'Save policy changes?' });
-  await review.getByRole('button', { name: /^(Confirm|Save policy)$/ }).click();
+  await review
+    .getByRole('button', { name: 'Save policy', exact: true })
+    .click();
   await expect(review).toBeHidden();
   await page
     .getByRole('navigation')
@@ -3015,3 +3017,538 @@ for (const [width, theme] of [
         expect(offset, path).toBeLessThanOrEqual(0.5);
     }
   });
+
+const STAGING = id(105);
+async function setTheme(page: Page, theme: 'Dark' | 'Light') {
+  await page.getByRole('button', { name: 'User menu' }).click();
+  await page.getByRole('menuitem', { name: theme, exact: false }).click();
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-theme',
+    theme.toLowerCase(),
+  );
+  await settled(page);
+}
+
+test('D12 and V03: deleting a cluster asks in its own words, in the risk colour', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/clusters/${STAGING}?tab=settings`);
+  const open = page.getByRole('button', {
+    name: 'Delete cluster',
+    exact: true,
+  });
+  for (const theme of ['Dark', 'Light'] as const) {
+    await setTheme(page, theme);
+    const colours = await open.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const probe = document.createElement('span');
+      document.body.append(probe);
+      probe.style.color = 'var(--danger)';
+      probe.style.backgroundColor = 'var(--danger-bg)';
+      const token = getComputedStyle(probe);
+      const result = {
+        color: style.color,
+        background: style.backgroundColor,
+        danger: token.color,
+        soft: token.backgroundColor,
+      };
+      probe.remove();
+      return result;
+    });
+    expect(colours.color).toBe(colours.danger);
+    expect(colours.background).toBe(colours.soft);
+  }
+  await open.click();
+  const dialog = page.getByRole('dialog', { name: 'Delete cluster?' });
+  const confirm = dialog.getByRole('button', {
+    name: 'Delete cluster',
+    exact: true,
+  });
+  await expect(confirm).toBeDisabled();
+  await expect(dialog.getByText('Working…')).toHaveCount(0);
+  await settled(page);
+  const contrast = await new AxeBuilder({ page })
+    .include('[role="dialog"]')
+    .withRules(['color-contrast'])
+    .analyze();
+  expect(contrast.violations).toEqual([]);
+  const name = await page.locator('h1').first().textContent();
+  await dialog.getByLabel('Cluster name to confirm').fill(name ?? '');
+  await expect(confirm).toBeEnabled();
+});
+
+/** The contrast between a control's text and its fill, as it is drawn. */
+const contrastOf = (locator: import('@playwright/test').Locator) =>
+  locator.evaluate((element) => {
+    // Any CSS colour to sRGB channels, through a canvas.
+    const rgb = (colour: string) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = colour;
+      context.fillRect(0, 0, 1, 1);
+      return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+    };
+    const luminance = (colour: string) => {
+      const [r, g, b] = rgb(colour).map((value) => {
+        const c = value / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const style = getComputedStyle(element);
+    const [a, b] = [
+      luminance(style.color),
+      luminance(style.backgroundColor),
+    ].sort((x, y) => y - x);
+    return (a! + 0.05) / (b! + 0.05);
+  });
+
+test('V03: destructive buttons keep their label readable when enabled, hovered and in a dialog', async ({
+  page,
+}) => {
+  await signIn(page);
+  for (const theme of ['Light', 'Dark'] as const) {
+    await setTheme(page, theme);
+    await go(page, `/clusters/${STAGING}?tab=settings`);
+    const open = page.getByRole('button', {
+      name: 'Delete cluster',
+      exact: true,
+    });
+    await open.hover();
+    await settled(page);
+    expect(
+      await contrastOf(open),
+      `page hover, ${theme}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    await open.click();
+    const dialog = page.getByRole('dialog', { name: 'Delete cluster?' });
+    const name = await page.locator('h1').first().textContent();
+    await dialog.getByLabel('Cluster name to confirm').fill(name ?? '');
+    const confirm = dialog.getByRole('button', {
+      name: 'Delete cluster',
+      exact: true,
+    });
+    await expect(confirm).toBeEnabled();
+    await settled(page);
+    expect(
+      await contrastOf(confirm),
+      `dialog, ${theme}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    await confirm.hover();
+    await settled(page);
+    expect(
+      await contrastOf(confirm),
+      `dialog hover, ${theme}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    await page.keyboard.press('Escape');
+  }
+});
+
+/** As `contrastOf`, with what fades a control counted in: its own opacity,
+ * and a fill that lets the surface behind it show through. */
+const drawnContrastOf = (locator: import('@playwright/test').Locator) =>
+  locator.evaluate((element) => {
+    const rgba = (colour: string) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = colour;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+      return [r!, g!, b!, a! / 255];
+    };
+    const over = (top: number[], under: number[]) =>
+      [0, 1, 2].map((i) => top[i]! * top[3]! + under[i]! * (1 - top[3]!));
+    const luminance = (colour: number[]) => {
+      const [r, g, b] = colour.map((value) => {
+        const c = value / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    // What is drawn behind the control: every fill above it, bottom up.
+    const above: Element[] = [];
+    for (let node = element.parentElement; node; node = node.parentElement)
+      above.unshift(node);
+    let behind = [255, 255, 255];
+    for (const node of above)
+      behind = over(rgba(getComputedStyle(node).backgroundColor), behind);
+    const style = getComputedStyle(element);
+    const fill = over(rgba(style.backgroundColor), behind);
+    const text = over(rgba(style.color), fill);
+    const faded = (colour: number[]) =>
+      over([...colour, Number(style.opacity)], behind);
+    const [a, b] = [luminance(faded(text)), luminance(faded(fill))].sort(
+      (x, y) => y - x,
+    );
+    return (a! + 0.05) / (b! + 0.05);
+  });
+const fillOf = (locator: import('@playwright/test').Locator) =>
+  locator.evaluate((element) => getComputedStyle(element).backgroundColor);
+
+test('V03: a destructive button that waits keeps a readable label', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page);
+  // One cluster for each theme: the second half of the test deletes it.
+  for (const [theme, cluster] of [
+    ['Light', STAGING],
+    ['Dark', POSTGRES],
+  ] as const) {
+    await setTheme(page, theme);
+    await go(page, `/clusters/${cluster}?tab=settings`);
+    await page
+      .getByRole('button', { name: 'Delete cluster', exact: true })
+      .click();
+    const dialog = page.getByRole('dialog', { name: 'Delete cluster?' });
+    const confirm = dialog.getByRole('button', {
+      name: 'Delete cluster',
+      exact: true,
+    });
+    // It waits for the name.
+    await expect(confirm).toBeDisabled();
+    await settled(page);
+    expect(
+      await drawnContrastOf(confirm),
+      `waiting for the name, ${theme}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    const waiting = await fillOf(confirm);
+    const name = (await page.locator('h1').first().textContent()) ?? '';
+    await dialog.getByLabel('Cluster name to confirm').fill(name);
+    await expect(confirm).toBeEnabled();
+    await settled(page);
+    // It still looks unready while it waits: not the fill of a ready one.
+    expect(await fillOf(confirm)).not.toBe(waiting);
+    // While it works, its label ("Deleting…") is as readable.
+    await fault(page, { path: `/clusters/${cluster}`, kind: 'hold' });
+    await confirm.click();
+    const busy = dialog.getByRole('button', { name: 'Deleting…' });
+    await expect(busy).toBeDisabled();
+    await settled(page);
+    expect(
+      await drawnContrastOf(busy),
+      `while deleting, ${theme}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    await release(page);
+    await expect(dialog).toHaveCount(0);
+  }
+});
+
+test('V03: a focused destructive button keeps its label readable and shows the focus', async ({
+  page,
+}) => {
+  await signIn(page);
+  /** Focused from the keyboard, so that the focus is drawn. */
+  const tabTo = async (button: import('@playwright/test').Locator) => {
+    await button.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(button).toBeFocused();
+    expect(
+      await button.evaluate((element) => element.matches(':focus-visible')),
+    ).toBe(true);
+    await settled(page);
+  };
+  const ringOf = (button: import('@playwright/test').Locator) =>
+    button.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return style.outlineStyle !== 'none' || style.boxShadow !== 'none';
+    });
+  for (const theme of ['Light', 'Dark'] as const) {
+    await setTheme(page, theme);
+    await go(page, `/clusters/${STAGING}?tab=settings`);
+    const open = page.getByRole('button', {
+      name: 'Delete cluster',
+      exact: true,
+    });
+    await tabTo(open);
+    expect(
+      await drawnContrastOf(open),
+      `page focus, ${theme}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(await ringOf(open), `page focus ring, ${theme}`).toBe(true);
+    await open.click();
+    const dialog = page.getByRole('dialog', { name: 'Delete cluster?' });
+    const name = (await page.locator('h1').first().textContent()) ?? '';
+    await dialog.getByLabel('Cluster name to confirm').fill(name);
+    const confirm = dialog.getByRole('button', {
+      name: 'Delete cluster',
+      exact: true,
+    });
+    await tabTo(confirm);
+    expect(
+      await drawnContrastOf(confirm),
+      `dialog focus, ${theme}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(await ringOf(confirm), `dialog focus ring, ${theme}`).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+  }
+});
+
+test('D12: a confirmation opened from a row’s menu gives the focus back to that row', async ({
+  page,
+}) => {
+  await signIn(page);
+  for (const [path, item, title] of [
+    ['/access', 'Revoke', 'Revoke this grant?'],
+    ['/users', 'Disable', 'Disable this user?'],
+  ] as const) {
+    await go(page, path);
+    const trigger = page.getByRole('button', { name: /^Actions for / }).last();
+    const dialog = page.getByRole('dialog', { name: title });
+    const open = async () => {
+      await trigger.click();
+      await page.getByRole('menuitem', { name: item, exact: true }).click();
+      await expect(
+        dialog.getByRole('button', { name: 'Cancel', exact: true }),
+      ).toBeFocused();
+    };
+    // Escape, Enter where the dialog opens (on Cancel), and Cancel.
+    await open();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger, `${title} Escape`).toBeFocused();
+    await open();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger, `${title} Enter`).toBeFocused();
+    await open();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger, `${title} Cancel`).toBeFocused();
+  }
+  // A user who is disabled keeps their row: the focus stays with it.
+  const row = page.getByRole('row').filter({ hasText: 'member@visp.dev' });
+  const menu = row.getByRole('button', { name: /^Actions for / });
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'Disable', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: 'Disable this user?' })
+    .getByRole('button', { name: 'Disable user', exact: true })
+    .click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(menu).toBeFocused();
+});
+
+test('D12: when a confirmed action removes its own control, the focus goes to a stable place', async ({
+  page,
+}) => {
+  await signIn(page);
+  // A revoked grant: the count above the table, which says what is left.
+  await go(page, '/access');
+  const count = page.locator('.section-toolbar .muted');
+  const rows = page.locator('tbody tr');
+  await expect(rows).toHaveCount(3);
+  const before = await rows.count();
+  await page
+    .getByRole('button', { name: /^Actions for / })
+    .first()
+    .click();
+  await page.getByRole('menuitem', { name: 'Revoke', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: 'Revoke this grant?' })
+    .getByRole('button', { name: 'Revoke grant', exact: true })
+    .click();
+  await expect(rows).toHaveCount(before - 1);
+  await expect(count, 'after Revoke grant').toBeFocused();
+  // Several at once: the same place.
+  await page
+    .getByRole('checkbox', { name: /^Select grant for / })
+    .first()
+    .check();
+  await page.getByRole('button', { name: /^Revoke selected/ }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Revoke grants', exact: true })
+    .click();
+  await expect(rows).toHaveCount(before - 2);
+  await expect(count, 'after Revoke grants').toBeFocused();
+  // A removed webhook address: the heading of its section.
+  const notices = await api<Record<string, unknown>>(page, '/settings/notices');
+  await api(
+    page,
+    '/settings/notices',
+    put({
+      enabled: false,
+      format: notices.format,
+      url: 'https://hooks.example.com/services/x',
+      events: notices.events,
+      include_reason: notices.include_reason,
+      include_row_count: notices.include_row_count,
+    }),
+  );
+  await go(page, '/settings?tab=notices');
+  await page
+    .getByRole('button', { name: 'Remove address', exact: true })
+    .click();
+  await page
+    .getByRole('dialog', { name: 'Remove the webhook address?' })
+    .getByRole('button', { name: 'Remove webhook', exact: true })
+    .click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(
+    page.getByRole('heading', { name: 'Delivery', exact: true }),
+    'after Remove webhook',
+  ).toBeFocused();
+  // A deleted discovery source: the heading above the sources.
+  await page.getByRole('tab', { name: 'Cloud discovery', exact: true }).click();
+  const source = page.getByRole('row').filter({ hasText: 'APAC sandbox' });
+  await source.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: 'Delete discovery source?' })
+    .getByRole('button', { name: 'Delete source', exact: true })
+    .click();
+  await expect(source).toHaveCount(0);
+  await expect(
+    page.getByRole('heading', { name: 'Cloud discovery', exact: true }),
+    'after Delete source',
+  ).toBeFocused();
+  // Query drafts discarded with the last tab but one: the Close button is
+  // disabled then, so the menu of the tab that is left.
+  await go(page, `/console?cluster_id=${PRODUCTION}`);
+  await consoleReady(page);
+  await page.getByRole('button', { name: 'New query tab' }).click();
+  await editor(page).click();
+  await page.keyboard.type('SELECT 42');
+  const bar = page.locator('.query-tabbar');
+  await bar.getByRole('button', { name: /^Close / }).click();
+  await page
+    .getByRole('dialog', { name: 'Discard changed query drafts?' })
+    .getByRole('button', { name: 'Discard drafts', exact: true })
+    .click();
+  await expect(bar.getByRole('tab')).toHaveCount(1);
+  await expect(
+    bar.getByRole('button', { name: /^Manage / }),
+    'after Discard drafts',
+  ).toBeFocused();
+  // A deleted cluster: its page is gone, so the list's heading.
+  await go(page, `/clusters/${STAGING}?tab=settings`);
+  await page
+    .getByRole('button', { name: 'Delete cluster', exact: true })
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Delete cluster?' });
+  const name = (await page.locator('h1').first().textContent()) ?? '';
+  await dialog.getByLabel('Cluster name to confirm').fill(name);
+  await dialog
+    .getByRole('button', { name: 'Delete cluster', exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/clusters(\?|$)/);
+  await expect(
+    page.getByRole('heading', { level: 1, name: /^Clusters/ }),
+    'after Delete cluster',
+  ).toBeFocused();
+});
+
+test('D12: Remove address is a destructive button', async ({ page }) => {
+  await signIn(page);
+  const notices = await api<Record<string, unknown>>(page, '/settings/notices');
+  await api(
+    page,
+    '/settings/notices',
+    put({
+      enabled: false,
+      format: notices.format,
+      url: 'https://hooks.example.com/services/x',
+      events: notices.events,
+      include_reason: notices.include_reason,
+      include_row_count: notices.include_row_count,
+    }),
+  );
+  await go(page, '/settings?tab=notices');
+  const remove = page.getByRole('button', {
+    name: 'Remove address',
+    exact: true,
+  });
+  // It opens a confirmation in the risk colour, so it says so itself.
+  const colours = await remove.evaluate((element) => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--danger)';
+    document.body.append(probe);
+    const danger = getComputedStyle(probe).color;
+    probe.remove();
+    return { text: getComputedStyle(element).color, danger };
+  });
+  expect(colours.text).toBe(colours.danger);
+  expect(await contrastOf(remove)).toBeGreaterThanOrEqual(4.5);
+});
+
+test('D12: every destructive confirmation names its action and starts on Cancel', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/clusters/${STAGING}?tab=settings`);
+  await page
+    .getByRole('button', { name: 'Delete cluster', exact: true })
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Delete cluster?' });
+  // Enter alone does not destroy: the focus starts on Cancel.
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  // Why the button waits is said, and goes once the name is typed.
+  const confirm = dialog.getByRole('button', {
+    name: 'Delete cluster',
+    exact: true,
+  });
+  const name = (await page.locator('h1').first().textContent()) ?? '';
+  await expect(confirm).toHaveAccessibleDescription(
+    `Type ${name} above to delete it.`,
+  );
+  await dialog.getByLabel('Cluster name to confirm').fill(name);
+  await expect(confirm).toHaveAccessibleDescription('');
+  await page.keyboard.press('Escape');
+  // A request's Withdraw, a grant's Revoke and a user's Disable.
+  await go(page, '/access');
+  await page
+    .getByRole('button', { name: /^Actions for / })
+    .first()
+    .click();
+  const revoke = page.getByRole('menuitem', { name: 'Revoke', exact: true });
+  expect(
+    await revoke.evaluate((element) => getComputedStyle(element).color),
+  ).toBe(
+    await page.evaluate(() => {
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--danger)';
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    }),
+  );
+  await revoke.click();
+  await expect(
+    page
+      .getByRole('dialog', { name: 'Revoke this grant?' })
+      .getByRole('button', { name: 'Revoke grant', exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await go(page, '/users');
+  await page
+    .getByRole('button', { name: /^Actions for / })
+    .last()
+    .click();
+  await page.getByRole('menuitem', { name: 'Disable', exact: true }).click();
+  await expect(
+    page
+      .getByRole('dialog', { name: 'Disable this user?' })
+      .getByRole('button', {
+        name: 'Disable user',
+        exact: true,
+      }),
+  ).toBeVisible();
+  // No confirmation in the console says only "Confirm".
+  await page.keyboard.press('Escape');
+  await expect(
+    page.getByRole('button', { name: 'Confirm', exact: true }),
+  ).toHaveCount(0);
+});
+
+test('D12: pausing an agent is not shown as destructive', async ({ page }) => {
+  await signIn(page, 'member@visp.dev');
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  const pause = page.getByRole('button', { name: 'Pause agent' });
+  await expect(pause).not.toHaveClass(/\bdanger\b/);
+});

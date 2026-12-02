@@ -242,8 +242,12 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
   };
   return (
     <>
-      <section className="settings-section">
-        <h2>Delivery</h2>
+      {/* "Remove address" goes with the address: the focus then goes to
+          this heading. */}
+      <section className="settings-section" data-focus-return>
+        <h2 tabIndex={-1} data-focus-target>
+          Delivery
+        </h2>
         <SwitchRow
           label="Send notices"
           description="When off, nothing is written or sent, and notices that still wait are dropped."
@@ -285,7 +289,11 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
         </Field>
         {original.url_set && (
           <p>
-            <Button size="small" onClick={() => setRemoving(true)}>
+            <Button
+              variant="danger"
+              size="small"
+              onClick={() => setRemoving(true)}
+            >
               Remove address
             </Button>
           </p>
@@ -354,6 +362,8 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
           if (!open && !save.isPending) save.reset();
         }}
         title="Update notices?"
+        confirmLabel="Update notices"
+        busyLabel="Saving…"
         description="Notices leave the gateway. Confirm where they go and what they say."
         busy={save.isPending}
         onConfirm={() =>
@@ -408,6 +418,8 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
         open={removing}
         onOpenChange={setRemoving}
         title="Remove the webhook address?"
+        confirmLabel="Remove webhook"
+        busyLabel="Removing…"
         description="Notices are turned off. Notices that still wait are dropped, not sent. The other settings and the signing secret stay."
         danger
         busy={remove.isPending}
@@ -595,6 +607,9 @@ function SecretDialog({
       // While the secret shows, only Done closes the dialog: a stray Escape
       // or a click beside it would lose a secret that cannot be shown again.
       dismissible={!fresh}
+      // Rotating breaks the receiver until it is updated: the focus starts
+      // on Cancel, so Enter alone does not rotate.
+      initialFocus={rotating ? '[data-confirm-cancel]' : undefined}
       onOpenChange={(open) => {
         if (!open) close();
       }}
@@ -632,7 +647,7 @@ function SecretDialog({
         </>
       ) : (
         <div className="dialog-actions">
-          <Button disabled={make.isPending} onClick={close}>
+          <Button data-confirm-cancel disabled={make.isPending} onClick={close}>
             Cancel
           </Button>
           <Button

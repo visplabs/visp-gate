@@ -878,6 +878,7 @@ function Decision({
               )}
               {canWithdraw && (
                 <Button
+                  variant="danger"
                   disabled={busy}
                   onClick={() => setConfirming('withdraw')}
                 >
@@ -949,6 +950,7 @@ function Decision({
         open={confirming === 'execute'}
         onOpenChange={(open) => setConfirming(open ? 'execute' : null)}
         title="Run this approved write?"
+        confirmLabel="Run write"
         description={`This runs the approved SQL on ${data.cluster_name}. The server checks the current policy and access again.`}
         busy={action.isPending}
         busyLabel="Running…"
@@ -958,6 +960,7 @@ function Decision({
         open={confirming === 'run'}
         onOpenChange={(open) => setConfirming(open ? 'run' : null)}
         title="Approve and run this write?"
+        confirmLabel="Approve and run"
         description={`This approves the request and runs it on ${data.cluster_name} at once. ${boundText(data.preview?.bound_to, data.status)}`}
         busy={action.isPending}
         busyLabel="Running…"
@@ -967,6 +970,8 @@ function Decision({
         open={confirming === 'withdraw'}
         onOpenChange={(open) => setConfirming(open ? 'withdraw' : null)}
         title="Withdraw this request?"
+        confirmLabel="Withdraw request"
+        danger
         description={`Nobody can approve or run it after this${
           data.agent
             ? `, and the agent ${data.agent.name} sees it as withdrawn`

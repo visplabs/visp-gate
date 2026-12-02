@@ -567,7 +567,7 @@ test('an agent is given a token once on its page, paused, and deleted', async ({
   await detail.getByRole('button', { name: 'Delete', exact: true }).click();
   await page
     .getByRole('dialog')
-    .getByRole('button', { name: 'Confirm', exact: true })
+    .getByRole('button', { name: 'Delete agent', exact: true })
     .click();
   await expect(list(page)).toBeVisible();
   await expect(list(page)).not.toContainText('support-triage');
@@ -725,7 +725,7 @@ test('the database setup check shows in sync, too open, and how to repair', asyn
   await page.getByRole('tab', { name: 'Policy', exact: true }).click();
   await page.getByLabel('Maximum result rows', { exact: true }).fill('250');
   await page.getByRole('button', { name: 'Review changes' }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Save policy', exact: true }).click();
   await expect(page.getByText('Safety policy saved')).toBeVisible();
   await page.getByRole('tab', { name: 'Agent login', exact: true }).click();
   await expect(panel.getByText('Check needed')).toBeVisible();
@@ -807,7 +807,7 @@ test('the database setup check shows in sync, too open, and how to repair', asyn
   await panel.getByRole('button', { name: 'Remove' }).click();
   await page
     .getByRole('dialog')
-    .getByRole('button', { name: 'Confirm', exact: true })
+    .getByRole('button', { name: 'Remove agent login', exact: true })
     .click();
   await expect(page.getByText('No agent login is set')).toBeVisible();
 });

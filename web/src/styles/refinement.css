@@ -89,10 +89,62 @@ b,
   height: 28px;
   padding: 4px 8px;
 }
-.button.secondary,
-.button.danger {
+.button.secondary {
   background: var(--control-fill);
   border-color: transparent;
+}
+/* A destructive action takes the risk colour, the only place a button
+   does besides Run on production: red text on its soft fill in a page,
+   and filled where it is the action a dialog asks to confirm. Both meet
+   AA in both themes (see docs/DESIGN.md). */
+.button.danger {
+  color: var(--danger);
+  background: var(--danger-bg);
+  /* A cue besides hue: a quiet border in the risk colour. */
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+/* Hover deepens fill and text together: 5.2:1 light, 6.5:1 dark. */
+.button.danger:hover:not(:disabled) {
+  color: color-mix(in srgb, var(--danger) 80%, var(--ink));
+  background: color-mix(in srgb, var(--danger) 12%, var(--danger-bg));
+}
+.dialog-actions .button.danger {
+  color: var(--on-risk);
+  background: var(--env-prod-action);
+}
+.dialog-actions .button.danger:hover:not(:disabled) {
+  /* The page rule above changes the text colour on hover: the label keeps
+     its own colour on the dialog's fill (6.7:1 light, 8.5:1 dark). */
+  color: var(--on-risk);
+  background: color-mix(in srgb, var(--env-prod-action) 86%, var(--ink));
+}
+/* A destructive button that waits (a name to type, a request under way)
+   keeps a label that can be read: the fade every other disabled button
+   gets left it at 2.2:1. It loses the risk fill instead, for slate with a
+   dashed edge in the risk colour: 6.4:1 light, 7.6:1 dark. */
+.button.danger:disabled,
+.dialog-actions .button.danger:disabled {
+  opacity: 1;
+  color: var(--label-secondary);
+  background: var(--subtle);
+  border: var(--stroke) dashed
+    color-mix(in srgb, var(--danger) 55%, transparent);
+}
+/* An area that only says where the focus goes back to draws no box. */
+.focus-area {
+  display: contents;
+}
+/* A pressed button moves, whatever its colour. */
+.button:active:not(:disabled):not([aria-disabled='true']) {
+  transform: translateY(1px);
+}
+/* A menu item that destroys something (after a confirmation). */
+.dropdown [role='menuitem'][data-danger] {
+  color: var(--danger);
+}
+/* Why a confirmation waits, beside its button. */
+.confirm-reason:empty {
+  display: none;
 }
 .button.icon,
 .button.icon-button {

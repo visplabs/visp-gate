@@ -32,9 +32,11 @@ export function GrantsTable({
   );
   const remove = useAction('Access revoked');
   return (
-    <>
+    // A revoked grant's row and its menu are gone: the focus goes to the
+    // count above the table, which says what is left.
+    <div className="focus-area" data-focus-return>
       <div className="section-toolbar">
-        <span className="muted">
+        <span className="muted" tabIndex={-1} data-focus-target>
           {counted(items.length, 'grant')} · Project grants apply to all
           clusters in that project
         </span>
@@ -123,7 +125,11 @@ export function GrantsTable({
                     <RowMenu
                       label={`Actions for ${grant.user.name} on ${grant.scope_name}`}
                       items={[
-                        { label: 'Revoke', onSelect: () => setRevoke(grant) },
+                        {
+                          label: 'Revoke',
+                          danger: true,
+                          onSelect: () => setRevoke(grant),
+                        },
                       ]}
                     />
                   </td>
@@ -148,6 +154,8 @@ export function GrantsTable({
           if (!open) setRevoke(null);
         }}
         title="Revoke this grant?"
+        confirmLabel="Revoke grant"
+        busyLabel="Revoking…"
         description={`${revoke?.user.name} will lose this ${revoke?.level} grant on ${revoke?.scope_name}. Other grants may still provide access.`}
         danger
         busy={remove.isPending}
@@ -158,7 +166,7 @@ export function GrantsTable({
           )
         }
       />
-    </>
+    </div>
   );
 }
 export function AddGrant({

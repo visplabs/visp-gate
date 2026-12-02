@@ -154,6 +154,24 @@ change the API and storage schema; migrations run automatically at startup.
   sat at the left with empty space to their right. The chosen resource
   status in discovery is marked by its fill alone, like every other tab
   strip, without an extra underline.
+- Destructive buttons (Delete, Revoke, Reject, Withdraw) use the risk
+  colour, with AA contrast in both themes, also on hover and in a dialog,
+  and a quiet border besides the hue; a later rule had made them look like
+  secondary buttons, and a dialog's confirm button lost its label on
+  hover. Every confirmation names its action ("Delete agent", "Revoke
+  grant", "Save policy") and says the same while it works; a destructive
+  one starts with the focus on Cancel. The delete-cluster confirm reads
+  "Delete cluster" while it waits for the name, and says why it waits; a
+  destructive button that waits or works stays readable (slate with a
+  dashed red edge) instead of fading to 2.2:1. "Remove address" in the
+  notice settings is a destructive button, and rotating the signing secret
+  starts on Cancel. A confirmation opened from a row's menu gives the focus
+  back to that row's button, and when the action removed its own control
+  (a revoked grant, a removed address, a deleted source or cluster, the
+  last query tab but one) the focus goes to a stable place nearby or to
+  the page's heading, not to the page as a whole.
+  Revoke and Disable in a row's menu are red; Pause agent is not. A pressed
+  button moves.
 
 ## [0.2.3] - 2026-12-01
 

@@ -91,6 +91,7 @@ export function usePreview(approval: Approval) {
       open={confirming}
       onOpenChange={setConfirming}
       title="Preview this write?"
+      confirmLabel="Preview write"
       description={PREVIEW_WARNING}
       busy={run.isPending}
       busyLabel="Previewing…"

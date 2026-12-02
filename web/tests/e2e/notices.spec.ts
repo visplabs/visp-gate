@@ -153,7 +153,9 @@ test('an administrator sets up notices: checks, a secret shown once, a reviewed 
   await expect(confirm).toContainText('Signed webhook');
   await expect(confirm).toContainText('A request is made');
   await expect(confirm).not.toContainText('private-token');
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Update notices', exact: true })
+    .click();
   await expect(page.getByText('Notices saved', { exact: true })).toBeVisible();
   await expect(confirm).toHaveCount(0);
   await expect(address(page)).toHaveValue('');
@@ -167,7 +169,9 @@ test('an administrator sets up notices: checks, a secret shown once, a reviewed 
     'https://hooks.example.com/services/T0/B0/second-token',
   );
   await review(page).click();
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Update notices', exact: true })
+    .click();
   await expect(confirm).toHaveCount(0);
   await expect(address(page)).toHaveValue('');
   expect(await page.content()).not.toContain('second-token');
@@ -209,6 +213,10 @@ test('an administrator sets up notices: checks, a secret shown once, a reviewed 
   await expect(
     page.getByRole('dialog', { name: 'Rotate the signing secret?' }),
   ).toBeVisible();
+  // Rotating is destructive: Enter alone, on Cancel, does not rotate.
+  await expect(
+    page.getByRole('dialog').getByRole('button', { name: 'Cancel' }),
+  ).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
@@ -220,7 +228,9 @@ test('an administrator sets up notices: checks, a secret shown once, a reviewed 
   await expect(confirm).toContainText('Included');
   await expect(confirm).toContainText('A request is made, A write failed');
   await expect(confirm).toContainText('Unchanged, on hooks.example.com');
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Update notices', exact: true })
+    .click();
   await expect(confirm).toHaveCount(0);
   // The form is rebuilt from what the gateway stored.
   await expect(review(page)).toBeDisabled();
@@ -233,7 +243,9 @@ test('an administrator sets up notices: checks, a secret shown once, a reviewed 
   await page.getByRole('button', { name: 'Slack', exact: true }).click();
   await address(page).fill('https://down.example.com/services/x');
   await review(page).click();
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Update notices', exact: true })
+    .click();
   await expect(page.getByText('Set, on down.example.com.')).toBeVisible();
   await page.getByRole('button', { name: 'Send test', exact: true }).click();
   await expect(page.getByRole('status').last()).toHaveText(
@@ -259,7 +271,9 @@ test('a refused save keeps the dialog open and says why', async ({ page }) => {
   await address(page).fill('https://10.0.0.5/hook');
   await review(page).click();
   const confirm = page.getByRole('dialog', { name: 'Update notices?' });
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Update notices', exact: true })
+    .click();
   await expect(
     page.getByText('A notice cannot be sent to this address'),
   ).toBeVisible();
@@ -353,7 +367,9 @@ test('the address can be removed, which turns notices off', async ({
   await toggle(page, 'Include the reason').click();
   await review(page).click();
   const confirm = page.getByRole('dialog', { name: 'Update notices?' });
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Update notices', exact: true })
+    .click();
   await expect(page.getByText('Set, on hooks.example.com.')).toBeVisible();
   await expect(review(page)).toBeDisabled();
   await expect(toggle(page, 'Send notices')).toHaveAttribute(
@@ -399,7 +415,9 @@ test('the address can be removed, which turns notices off', async ({
   await expect(page.getByText('Set, on hooks.example.com.')).toBeVisible();
 
   await remove.click();
-  await dialog.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await dialog
+    .getByRole('button', { name: 'Remove webhook', exact: true })
+    .click();
   await expect(
     page.getByText('Address removed', { exact: true }),
   ).toBeVisible();
@@ -501,7 +519,7 @@ test('the delivery status is read again on an interval, after a test and after a
   await review(page).click();
   await page
     .getByRole('dialog', { name: 'Update notices?' })
-    .getByRole('button', { name: 'Confirm', exact: true })
+    .getByRole('button', { name: 'Update notices', exact: true })
     .click();
   await expect(value('Given up')).toHaveText('4');
   await expect(value('Last delivered')).not.toHaveText('Never');
@@ -573,7 +591,9 @@ test('an open dialog and unsaved input stay when the settings are read again', a
   await address(page).fill('https://hooks.example.com/services/x');
   await toggle(page, 'Send notices').click();
   await review(page).click();
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Update notices', exact: true })
+    .click();
   await expect(page.getByText('Set, on hooks.example.com.')).toBeVisible();
 
   // A save that moves the address to another host, and "Remove address"
@@ -581,7 +601,9 @@ test('an open dialog and unsaved input stay when the settings are read again', a
   await address(page).fill('https://other.example.com/services/y');
   await review(page).click();
   const before = await reads();
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Update notices', exact: true })
+    .click();
   await remove.click();
   await expect(removing).toBeVisible();
   await expect.poll(reads).toBeGreaterThan(before);
@@ -648,7 +670,9 @@ test('an open dialog and unsaved input stay when the settings are read again', a
   await expect(confirm).toContainText(
     'A request is made, A request is approved, A request expired',
   );
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Update notices', exact: true })
+    .click();
   await expect(confirm).toHaveCount(0);
   const put = await page.evaluate(
     () => (window as unknown as { __noticePut: string }).__noticePut,
@@ -670,7 +694,7 @@ test('a refused test says why under the button, with the wait', async ({
   await review(page).click();
   await page
     .getByRole('dialog', { name: 'Update notices?' })
-    .getByRole('button', { name: 'Confirm', exact: true })
+    .getByRole('button', { name: 'Update notices', exact: true })
     .click();
   await expect(page.getByText('Set, on hooks.example.com.')).toBeVisible();
   const send = page.getByRole('button', { name: 'Send test', exact: true });
@@ -796,7 +820,7 @@ test('on a phone the settings tabs do not overlap and a toast does not cover a d
   await review(page).click();
   await page
     .getByRole('dialog', { name: 'Update notices?' })
-    .getByRole('button', { name: 'Confirm', exact: true })
+    .getByRole('button', { name: 'Update notices', exact: true })
     .click();
   await expect(page.getByText('Notices saved', { exact: true })).toBeVisible();
   await expect(review(page)).toBeDisabled();
@@ -836,7 +860,7 @@ test('on a phone the settings tabs do not overlap and a toast does not cover a d
   // The dialog's own buttons are on screen.
   const confirmButton = (await page
     .getByRole('dialog')
-    .getByRole('button', { name: 'Confirm', exact: true })
+    .getByRole('button', { name: 'Update notices', exact: true })
     .boundingBox())!;
   expect(confirmButton.y + confirmButton.height).toBeLessThanOrEqual(844);
 });

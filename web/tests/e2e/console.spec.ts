@@ -119,7 +119,7 @@ test('approval review executes once and exposes results and timeline', async ({
     page.getByRole('button', { name: 'Run approved write' }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Run approved write' }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Run write', exact: true }).click();
   await expect(page.getByText('1 row affected.')).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Run approved write' }),
@@ -156,7 +156,7 @@ test('schema, policy, health, command palette and themes work', async ({
   await page.getByLabel('Maximum result rows', { exact: true }).fill('250');
   await page.getByRole('button', { name: 'Review changes' }).click();
   await expect(page.getByText('maximum rows')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Save policy', exact: true }).click();
   await expect(page.getByText('Safety policy saved')).toBeVisible();
   await page.keyboard.press('Control+k');
   await page
@@ -387,7 +387,7 @@ test('grant, user, and network administration mutations work', async ({
     .filter({ hasText: 'Platform' });
   await row.getByRole('button', { name: /Actions for/ }).click();
   await page.getByRole('menuitem', { name: 'Revoke', exact: true }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Revoke grant', exact: true }).click();
   await expect(row).toHaveCount(0);
   await page.getByRole('link', { name: 'Users', exact: true }).click();
   await page.getByRole('button', { name: 'Create user' }).click();
@@ -416,7 +416,7 @@ test('grant, user, and network administration mutations work', async ({
     .getByRole('button', { name: 'Actions for Taylor Quinn' })
     .click();
   await page.getByRole('menuitem', { name: 'Disable', exact: true }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Disable user', exact: true }).click();
   await expect(userRow).toContainText('Disabled');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   const input = page.getByRole('textbox', {
@@ -431,7 +431,9 @@ test('grant, user, and network administration mutations work', async ({
   await input.fill('192.168.1.0/24');
   await input.press('Enter');
   await page.getByRole('button', { name: 'Review network changes' }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Update network policy', exact: true })
+    .click();
   await expect(
     page.getByText('Network policy saved', { exact: true }),
   ).toBeVisible();
@@ -495,7 +497,7 @@ test('approved requests survive account switches and the requester can execute',
     .filter({ hasText: reason })
     .click();
   await page.getByRole('button', { name: 'Run approved write' }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Run write', exact: true }).click();
   await expect(page.getByText('1 row affected.')).toBeVisible();
 });
 

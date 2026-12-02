@@ -916,6 +916,7 @@ export function ConsoleWorkspace({
           if (!open) setCloseConfirm(null);
         }}
         title="Discard changed query drafts?"
+        confirmLabel="Discard drafts"
         description="These tabs have SQL changes since their last run or favorite. Closing removes their browser drafts."
         danger
         onConfirm={() => {
