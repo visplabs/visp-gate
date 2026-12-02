@@ -20,6 +20,7 @@ import {
 import { ApiError } from '../../api/errors';
 import { formatTime, message } from '../../lib/utils';
 import { useUser } from '../auth/session';
+import { focusSoon } from '../../lib/filters';
 export function UsersPage() {
   const query = useResource<{ items: User[] }>('/users'),
     current = useUser();
@@ -29,6 +30,7 @@ export function UsersPage() {
     ),
     [disable, setDisable] = useState<User | null>(null),
     [search, setSearch] = useState('');
+  const searchField = useRef<HTMLInputElement>(null);
   const filtered = useMemo(() => {
     const needle = search.toLowerCase();
     return (
@@ -51,6 +53,7 @@ export function UsersPage() {
       </div>
       <div className="filterbar">
         <input
+          ref={searchField}
           aria-label="Search users"
           placeholder="Search by name or email…"
           value={search}
@@ -61,16 +64,27 @@ export function UsersPage() {
         <Skeleton />
       ) : query.error ? (
         <ErrorPanel error={query.error} />
-      ) : filtered.length === 0 ? (
+      ) : filtered.length === 0 && search ? (
         <Empty
-          title="No matching users"
-          description="Clear your search, or create an identity to grant database access."
+          title="No users match this search"
+          description="Clear the search to see every user."
           action={
             <Button
-              onClick={() => (search ? setSearch('') : setEditing('new'))}
+              onClick={() => {
+                setSearch('');
+                focusSoon(() => searchField.current);
+              }}
             >
-              {search ? 'Clear search' : 'Create user'}
+              Clear search
             </Button>
+          }
+        />
+      ) : filtered.length === 0 ? (
+        <Empty
+          title="No users yet"
+          description="Create an identity to grant database access."
+          action={
+            <Button onClick={() => setEditing('new')}>Create user</Button>
           }
         />
       ) : (

@@ -284,7 +284,9 @@ test('date range filters loaded history and CSV export is explicit', async ({
   await page.getByRole('button', { name: 'Date range', exact: true }).click();
   await page.getByRole('button', { name: 'Custom', exact: true }).click();
   await page.getByLabel('From date', { exact: true }).fill('2099-01-01');
-  await expect(page.getByText('No queries yet', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('No queries match these filters', { exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Export loaded rows as CSV' }),
   ).toBeDisabled();

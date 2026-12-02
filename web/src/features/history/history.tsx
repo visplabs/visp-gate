@@ -19,7 +19,11 @@ import {
 } from '../../components/ui';
 import { actorOfHistory } from '../overview/model';
 import { historyCsv, historyState, runStatusWords } from '../../lib/history';
-import { DateRange, inDateRange } from '../../components/ui/date-range';
+import {
+  DateRange,
+  inDateRange,
+  readDateRange,
+} from '../../components/ui/date-range';
 import { RelativeTime } from '../../components/ui/time';
 import { counted, download } from '../../lib/utils';
 import {
@@ -29,6 +33,7 @@ import {
   statementSummary,
 } from '../../lib/activity';
 import { SqlPreview } from '../../components/ui/sql-preview';
+import { useClearFilters } from '../../lib/filters';
 /** Who ran a row: an agent for its owner, or a person ("You" for oneself). */
 function Who({
   entry,
@@ -81,6 +86,8 @@ export function HistoryTable({
   clusters = [],
   agents = new Map(),
   settled = true,
+  filtered = false,
+  onClearFilters,
 }: {
   items: HistoryEntry[];
   showUser?: boolean;
@@ -90,6 +97,9 @@ export function HistoryTable({
   entryLinks?: Record<string, string>;
   clusters?: Cluster[];
   agents?: ReadonlyMap<string, Pick<Agent, 'name'>>;
+  /** Filters are set: an empty table says so and offers to clear them. */
+  filtered?: boolean;
+  onClearFilters?: () => void;
   /** Everything that changes the rows' height has loaded (the agents'
    * names): a linked row is brought into view only then, so it does not
    * move away again. */
@@ -149,7 +159,17 @@ export function HistoryTable({
   // The column stays whether or not a loaded row was an agent's.
   const columns = 8;
   if (!items.length)
-    return (
+    return filtered ? (
+      <Empty
+        title="No queries match these filters"
+        description="Change or clear the filters to see more of the loaded queries."
+        action={
+          onClearFilters && (
+            <Button onClick={onClearFilters}>Clear filters</Button>
+          )
+        }
+      />
+    ) : (
       <Empty
         title="No queries yet"
         description="Run a guarded query from the console to see it here."
@@ -335,8 +355,8 @@ export function HistoryPage() {
   const cluster = searchParams.get('cluster_id') ?? 'all',
     status = searchParams.get('status') ?? 'all',
     actor = searchParams.get('user_id') ?? 'all',
-    from = searchParams.get('from') ?? '',
-    to = searchParams.get('to') ?? '',
+    // The dates the address asks for, when they are a range at all.
+    { from, to, error: rangeError } = readDateRange(searchParams),
     entry = searchParams.get('entry'),
     cursor = searchParams.get('cursor');
   // The page the list starts on (`?cursor=`, for a linked query past the
@@ -427,6 +447,14 @@ export function HistoryPage() {
       historyCsv(items, (id) => agentById.get(id)?.name),
       'text/csv;charset=utf-8',
     );
+  const filtered =
+    cluster !== 'all' || status !== 'all' || actor !== 'all' || !!from || !!to;
+  const filterBar = useRef<HTMLDivElement>(null);
+  const clearFilters = useClearFilters(
+    ['cluster_id', 'status', 'user_id', 'from', 'to', 'cursor', 'entry'],
+    () => filterBar.current?.querySelector<HTMLElement>('button, input'),
+    () => setStartCursor(null),
+  );
   // Where the linked query is when it is not on screen, in words, and the
   // way out when there is one. Why a query is not among the loaded rows,
   // the page cannot know: it says what may be, and blames the filters
@@ -535,7 +563,7 @@ export function HistoryPage() {
           Export loaded rows as CSV
         </Button>
       </div>
-      <div className="filterbar">
+      <div className="filterbar" ref={filterBar}>
         <Picker
           value={cluster}
           onChange={setCluster}
@@ -596,8 +624,7 @@ export function HistoryPage() {
           }}
           from={from}
           to={to}
-          onFrom={(value) => update('from', value)}
-          onTo={(value) => update('to', value)}
+          error={rangeError}
         />
       </div>
       <p className="loaded-note" role="status" tabIndex={-1} ref={count}>
@@ -606,7 +633,7 @@ export function HistoryPage() {
           ? 'Loading queries…'
           : !query.data
             ? 'Count unavailable.'
-            : `${items.length} matching of ${counted(loaded.length, 'loaded query', 'loaded queries')}. Load more to include older rows.`}
+            : `${items.length} matching of ${counted(loaded.length, 'loaded query', 'loaded queries')}.${query.hasNextPage ? ' Load more to include older rows.' : ''}`}
       </p>
       {linkedNote && (
         <div className="callout warning linked-note">
@@ -643,6 +670,8 @@ export function HistoryPage() {
             showUser={user?.org_role === 'admin'}
             agents={agentById}
             settled={!hasAgent || !agents.isPending}
+            filtered={filtered}
+            onClearFilters={clearFilters}
           />
         </>
       )}

@@ -18,9 +18,12 @@ import { counted, formatTime } from '../../lib/utils';
 export function GrantsTable({
   items,
   onAdd,
+  onClearFilters,
 }: {
   items: Grant[];
   onAdd?: () => void;
+  /** Filters hide what is loaded: an empty list offers to clear them. */
+  onClearFilters?: () => void;
 }) {
   const [revoke, setRevoke] = useState<Grant | null>(null),
     [selected, setSelected] = useState<string[]>([]),
@@ -51,7 +54,13 @@ export function GrantsTable({
           </Button>
         )}
       </div>
-      {items.length === 0 ? (
+      {items.length === 0 && onClearFilters ? (
+        <Empty
+          title="No grants match these filters"
+          description="Clear the search and the filters to see every grant."
+          action={<Button onClick={onClearFilters}>Clear filters</Button>}
+        />
+      ) : items.length === 0 ? (
         <Empty
           title="No explicit grants"
           description="Organization administrators have implicit access. Add a grant to give a colleague access."

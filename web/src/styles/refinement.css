@@ -670,6 +670,15 @@ td.numeric {
 .filterbar .select {
   font-size: 13px;
 }
+/* Why a filter of the address is not applied: a line of its own under
+   the filters. */
+.filterbar > .form-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+.filterbar .button[aria-invalid='true'] {
+  border-color: var(--ink);
+}
 .loaded-note {
   font-size: 12px;
   margin: 12px 0 20px;
@@ -1075,6 +1084,16 @@ td.numeric {
   border-top: var(--stroke) solid var(--rule);
   padding-top: 16px;
   margin-top: 12px;
+}
+.date-custom > .form-error {
+  margin-bottom: 8px;
+}
+/* A date still being typed: said in plain ink, not as an error. */
+.date-custom > .date-unfinished {
+  margin: 0 0 8px;
+  color: var(--ink);
+  font-size: var(--text-data);
+  line-height: 1.45;
 }
 @supports not (backdrop-filter: blur(20px)) {
   .sidebar,

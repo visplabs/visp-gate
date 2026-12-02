@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Plus, LayoutGrid, List, Search } from 'lucide-react';
 import { DiscoveredResources } from '../discovery/resources';
@@ -25,6 +25,7 @@ import {
 import { AddCluster } from './forms';
 import { ClusterCollection } from './collection';
 import { cloudName, engineName } from '../../lib/cloud';
+import { useClearFilters } from '../../lib/filters';
 const healthOrder = ['down', 'degraded', 'unknown', 'healthy'];
 export function Clusters() {
   const [params, setParams] = useSearchParams();
@@ -62,6 +63,18 @@ export function Clusters() {
   const adding = params.get('add') === 'true',
     setAdding = (value: boolean) => update('add', value ? 'true' : '');
   const projectId = params.get('project_id');
+  const searchField = useRef<HTMLInputElement>(null);
+  const clearFilters = useClearFilters(
+    ['q', 'environment', 'engine', 'provider', 'health', 'project_id'],
+    () => searchField.current,
+    // Clearing is a choice of every project, kept for the list.
+    () => rememberProject(user?.id, 'all'),
+  );
+  const filteredList =
+    !!params.get('q') ||
+    ['environment', 'engine', 'provider', 'health', 'project_id'].some((key) =>
+      params.has(key),
+    );
   const items = useMemo(() => {
     const needle = search.toLowerCase();
     return (
@@ -174,6 +187,7 @@ export function Clusters() {
               <div className="search-input">
                 <Search size={16} />
                 <input
+                  ref={searchField}
                   aria-label="Search clusters"
                   placeholder="Search clusters or hosts…"
                   value={search}
@@ -252,29 +266,20 @@ export function Clusters() {
                   void projects.refetch();
                 }}
               />
+            ) : items.length === 0 && filteredList ? (
+              <Empty
+                title="No clusters match these filters"
+                description="Clear the filters to see every cluster you can reach."
+                action={<Button onClick={clearFilters}>Clear filters</Button>}
+              />
             ) : items.length === 0 ? (
               <Empty
-                title="No matching clusters"
-                description="Try fewer filters, or add a database to your workspace."
+                title="No clusters yet"
+                description="Add a database to your workspace to query it through the gate."
                 action={
-                  <Button
-                    onClick={() => {
-                      const next = new URLSearchParams(params);
-                      for (const key of [
-                        'q',
-                        'environment',
-                        'engine',
-                        'provider',
-                        'health',
-                        'project_id',
-                      ])
-                        next.delete(key);
-                      rememberProject(user?.id, 'all');
-                      setParams(next, { replace: true });
-                    }}
-                  >
-                    Clear filters
-                  </Button>
+                  user?.org_role === 'admin' && (
+                    <Button onClick={() => setAdding(true)}>Add cluster</Button>
+                  )
                 }
               />
             ) : (

@@ -50,6 +50,7 @@ import { ApprovalResult } from './result';
 import { ChecksSection, StatementSection } from './statement';
 import { nextStep, timelineOf, type Step } from './decision';
 import { useRemembered, useRequestList } from './request-list';
+import { useClearFilters } from '../../lib/filters';
 
 /** A request that does not exist, or that this person may not open. */
 const isMissing = (error: unknown) =>
@@ -70,8 +71,18 @@ const openedFromList = (state: unknown) =>
 const COMPACT_DECISION = '(max-width: 760px), (max-height: 760px)';
 
 const TABS = ['pending', 'approved', 'done', 'mine', 'all'] as const;
+const EMPTY_TITLE: Record<string, string> = {
+  pending: 'Nothing waiting for review',
+  approved: 'Nothing approved and waiting to run',
+  done: 'No finished requests yet',
+  mine: 'You have not asked for a write yet',
+};
+const EMPTY_DESCRIPTION: Record<string, string> = {
+  approved: 'An approved write waits here until someone runs it.',
+  done: 'Requests that ran, failed, or were rejected, withdrawn or expired are kept here.',
+  mine: 'A write you ask for in the console waits here for a second person.',
+};
 const tabLabel = (tab: string) => tab.charAt(0).toUpperCase() + tab.slice(1);
-
 export function ApprovalsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -140,6 +151,7 @@ export function ApprovalsPage() {
     () => inTab.filter((item) => matchesSearch(item, search)),
     [inTab, search],
   );
+  const filtered = !!search || clusterFilter !== 'all';
   // What is read now: the newest fifty of every view, and this view as far
   // as it is loaded.
   const fresh = useMemo(() => {
@@ -188,6 +200,11 @@ export function ApprovalsPage() {
     >
       Show {elsewhere === 1 ? 'it' : 'them'} in All
     </Button>
+  );
+  const searchField = useRef<HTMLInputElement>(null);
+  const clearFilters = useClearFilters(
+    ['q', 'cluster_id'],
+    () => searchField.current,
   );
   const clusterById = useMemo(
     () => new Map(clusters.data?.items.map((c) => [c.id, c]) ?? []),
@@ -264,6 +281,7 @@ export function ApprovalsPage() {
         </div>
         <div className="ar-filters">
           <input
+            ref={searchField}
             aria-label="Search loaded approvals"
             placeholder="Search requests"
             type="search"
@@ -364,18 +382,32 @@ export function ApprovalsPage() {
                 description={`${elsewhere} ${elsewhere === 1 ? 'request matches' : 'requests match'} in other views.`}
                 action={showInAll}
               />
+            ) : items.length === 0 && filtered ? (
+              <Empty
+                title="No requests match these filters"
+                description={`Clear the ${
+                  search && clusterFilter !== 'all'
+                    ? 'search and the cluster filter'
+                    : search
+                      ? 'search'
+                      : 'cluster filter'
+                } to see every request in this view.`}
+                action={<Button onClick={clearFilters}>Clear filters</Button>}
+              />
             ) : items.length === 0 ? (
               <Empty
-                title={
-                  tab === 'pending'
-                    ? 'Nothing waiting for review'
-                    : 'No matching requests'
+                title={EMPTY_TITLE[tab] ?? 'No requests yet'}
+                description={
+                  EMPTY_DESCRIPTION[tab] ??
+                  'Writes from the console and from agents wait here for review.'
                 }
-                description="Writes from the console and from agents wait here for review."
                 action={
-                  <Link className="button secondary" to="/console">
-                    Open console
-                  </Link>
+                  tab !== 'approved' &&
+                  tab !== 'done' && (
+                    <Link className="button secondary" to="/console">
+                      Open console
+                    </Link>
+                  )
                 }
               />
             ) : (

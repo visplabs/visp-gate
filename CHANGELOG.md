@@ -188,6 +188,21 @@ change the API and storage schema; migrations run automatically at startup.
   preview reads whole, with its year and seconds, in the chosen zone
   (a time without a zone keeps its clock), with the value as sent a focus
   away; a date that does not exist is shown as sent.
+- An empty list says when filters hide everything ("No queries match these
+  filters") and offers to clear them, in History, Approvals, the audit log,
+  Access, Clusters, Users and the discovered databases, apart from a list
+  that is simply empty yet.
+  Clearing is one step Back undoes, and the focus moves to the first
+  filter. History and Access offer "Load more" only when there is more to
+  load. A custom date range whose start is after its end is refused with a
+  message, and Done waits until it is fixed. A date half typed or half
+  deleted (a year of two digits too) leaves the applied range as it was,
+  says so under the fields and makes Done wait; it used to drop that end
+  of the range without a word. A date range written into the address by
+  hand is checked as well: one that is not a date, or that runs backwards,
+  is not applied, and the Date range button says why. A field is marked
+  as wrong only once it is left: a year still being typed is
+  not judged. Each empty Approvals view says what it holds.
 
 ## [0.2.3] - 2026-12-01
 

@@ -655,6 +655,46 @@ describe('D26: policy values that cannot be saved say why', () => {
   });
 });
 
+import { readDateRange } from '../src/components/ui/date-range';
+
+describe('D15: a date range read from the address', () => {
+  const read = (query: string) => readDateRange(new URLSearchParams(query));
+  it('applies whole days, also an open or a future range', () => {
+    expect(read('from=2026-12-01&to=2026-12-04')).toEqual({
+      from: '2026-12-01',
+      to: '2026-12-04',
+      error: null,
+    });
+    expect(read('to=2026-12-04')).toMatchObject({ from: '', error: null });
+    expect(read('from=2099-01-01&to=2099-01-01').error).toBeNull();
+    expect(read('').error).toBeNull();
+  });
+  it('applies nothing, and says why, when a value is not a day', () => {
+    for (const query of [
+      'from=garbage',
+      'from=12/01/2026',
+      'from=2026-12',
+      'to=2026-13-45',
+      'to=2026-02-30',
+      'from=2026-12-01T10:00:00Z',
+      'from=0026-01-02',
+      'from=2026-12-01&to=nope',
+    ]) {
+      const range = read(query);
+      expect(range, query).toMatchObject({ from: '', to: '' });
+      expect(range.error, query).toContain('is not a date');
+    }
+    expect(read('from=garbage').error).toContain('“garbage”');
+  });
+  it('applies nothing, and says why, when the start is after the end', () => {
+    const range = read('from=2026-12-04&to=2026-12-01');
+    expect(range).toMatchObject({ from: '', to: '' });
+    expect(range.error).toContain(
+      'starts after it ends (2026-12-04 – 2026-12-01)',
+    );
+  });
+});
+
 import { auditTarget, type TargetNames } from '../src/lib/audit';
 import { timeValue } from '../src/lib/time-value';
 import { zoneDates } from '../src/lib/activity';

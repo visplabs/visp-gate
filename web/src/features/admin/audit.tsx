@@ -22,7 +22,11 @@ import {
   EnvBadge,
   Badge,
 } from '../../components/ui';
-import { DateRange, inDateRange } from '../../components/ui/date-range';
+import {
+  DateRange,
+  inDateRange,
+  readDateRange,
+} from '../../components/ui/date-range';
 import { RelativeTime } from '../../components/ui/time';
 import {
   counted,
@@ -45,6 +49,7 @@ import {
   verifyRefusal,
 } from '../../lib/audit';
 import { ActionFilter } from './audit-action-filter';
+import { useClearFilters } from '../../lib/filters';
 export function AuditPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const actionFilter = useMemo(
@@ -57,8 +62,8 @@ export function AuditPage() {
   );
   const action = actionFilter.text,
     actor = searchParams.get('actor_id') ?? 'all',
-    from = searchParams.get('from') ?? '',
-    to = searchParams.get('to') ?? '';
+    // The dates the address asks for, when they are a range at all.
+    { from, to, error: rangeError } = readDateRange(searchParams);
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams);
     if (value === 'all' || !value) next.delete(key);
@@ -103,6 +108,11 @@ export function AuditPage() {
     );
     return () => clearTimeout(timer);
   }, [actionInput, action]);
+  const filterBar = useRef<HTMLDivElement>(null);
+  const clearFilters = useClearFilters(
+    ['action', 'action_start', 'actor_id', 'from', 'to', 'cursor', 'event'],
+    () => filterBar.current?.querySelector<HTMLElement>('input, button'),
+  );
   const users = useResource<{ items: User[] }>('/users');
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
   const sentinel = useRef<HTMLDivElement>(null);
@@ -258,7 +268,7 @@ export function AuditPage() {
         </Button>
       </div>
       <Integrity />
-      <div className="filterbar">
+      <div className="filterbar" ref={filterBar}>
         <ActionFilter
           value={actionInput}
           names={actionChoices}
@@ -294,8 +304,7 @@ export function AuditPage() {
           }}
           from={from}
           to={to}
-          onFrom={(value) => update('from', value)}
-          onTo={(value) => update('to', value)}
+          error={rangeError}
         />
       </div>
       <p className="loaded-note" role="status">
@@ -321,13 +330,21 @@ export function AuditPage() {
         <Skeleton />
       ) : query.error ? (
         <ErrorPanel error={query.error} retry={() => void query.refetch()} />
+      ) : items.length === 0 && (action || actor !== 'all' || from || to) ? (
+        <Empty
+          title="No audit events match these filters"
+          // Typed text and dates only look in the loaded events.
+          description={
+            query.hasNextPage && filteredHere
+              ? 'None of the loaded events match. Load more to look in older events, or clear the filters.'
+              : 'Clear the filters to see more activity.'
+          }
+          action={<Button onClick={clearFilters}>Clear filters</Button>}
+        />
       ) : items.length === 0 ? (
         <Empty
-          title="No matching audit events"
-          description="Clear the filters to see more activity."
-          action={
-            <Button onClick={() => setSearchParams({})}>Clear filters</Button>
-          }
+          title="No audit events yet"
+          description="Sign-ins, queries and changes to the workspace are recorded here."
         />
       ) : (
         <div className="table-wrap">

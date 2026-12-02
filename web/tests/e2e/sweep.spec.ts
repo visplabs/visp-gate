@@ -3900,3 +3900,382 @@ test.describe('D30: a day is the day where the person is', () => {
     expect(params.get('to')).toBe('2026-12-03');
   });
 });
+
+test('D13: an empty approvals search says so and can be cleared', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/approvals?tab=all');
+  const search = page.getByLabel('Search loaded approvals');
+  await search.fill('zzzz-no-such-request');
+  await expect(
+    page.getByRole('heading', { name: 'No requests match these filters' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(search).toHaveValue('');
+  await expect(page.locator('.ar-row').first()).toBeVisible();
+});
+
+test('D13: History filters say when nothing matches; Clear is a step back', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/history');
+  await page.getByRole('combobox', { name: 'Status' }).click();
+  await page.getByRole('option', { name: 'Cancelled' }).click();
+  await expect(page).toHaveURL(/status=cancelled/);
+  await expect(
+    page.getByRole('heading', { name: 'No queries match these filters' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page).toHaveURL(/\/history$/);
+  // The focus is on the first filter, not lost with the empty state.
+  await expect(page.getByRole('combobox', { name: 'Cluster' })).toBeFocused();
+  // Back brings the filtered view again.
+  await page.goBack();
+  await expect(page).toHaveURL(/status=cancelled/);
+});
+
+test('D15: a custom range whose start is after its end is refused', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/history');
+  await page.getByRole('button', { name: 'Date range', exact: true }).click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  await page.getByLabel('Through date', { exact: true }).fill('2026-01-10');
+  await page.getByLabel('From date', { exact: true }).fill('2026-02-01');
+  await expect(page.getByRole('alert')).toHaveText(
+    'The start is after the end. Change one of the dates.',
+  );
+  await expect(page.getByLabel('From date', { exact: true })).toHaveAttribute(
+    'aria-invalid',
+    'true',
+  );
+  // The backwards range is not applied, and cannot be closed as if it were.
+  expect(new URL(page.url()).searchParams.get('from')).toBeNull();
+  await expect(page.getByRole('button', { name: 'Done' })).toBeDisabled();
+  await page.getByLabel('From date', { exact: true }).fill('2026-01-01');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page).toHaveURL(/from=2026-01-01/);
+  await expect(page).toHaveURL(/to=2026-01-10/);
+  await expect(page.getByRole('button', { name: 'Done' })).toBeEnabled();
+});
+
+test('D15: a year still being typed is not judged', async ({ page }) => {
+  await signIn(page);
+  await go(page, '/history');
+  await page.getByRole('button', { name: 'Date range', exact: true }).click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  await page.getByLabel('Through date', { exact: true }).fill('2026-01-10');
+  const from = page.getByLabel('From date', { exact: true });
+  await from.click();
+  // Month, day, then the year a digit at a time: 0002, 0020, 0202, 2026.
+  await page.keyboard.type('0105');
+  for (const digit of '2026') {
+    await page.keyboard.type(digit);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  }
+  await expect(from).toHaveValue('2026-01-05');
+});
+
+for (const [path, rows] of [
+  ['/history', '.history-table tbody tr'],
+  ['/audit', 'tbody > tr:not(.day-heading)'],
+] as const)
+  test(`D15: a date range written in the address is checked (${path})`, async ({
+    page,
+  }) => {
+    await signIn(page);
+    const range = page.getByRole('button', { name: 'Date range', exact: true });
+    for (const [query, said] of [
+      ['from=2026-12-04&to=2026-12-01', 'starts after it ends'],
+      ['from=garbage', 'not a date'],
+      ['from=12/01/2026', 'not a date'],
+      ['from=2026-12', 'not a date'],
+      ['to=2026-13-45', 'not a date'],
+      ['from=2026-12-01T10:00:00Z', 'not a date'],
+    ] as const) {
+      await go(page, `${path}?${query}`);
+      // The range is not applied: the rows are there…
+      await expect(page.locator(rows).first()).toBeVisible();
+      // …the button does not show it as applied…
+      await expect(range).toHaveText('Date range');
+      // …and the button says why, without its popover.
+      const why = page.getByRole('alert').filter({ hasText: said });
+      await expect(why).toBeVisible();
+      await expect(range).toHaveAttribute('aria-invalid', 'true');
+      expect(await range.getAttribute('aria-describedby')).toBe(
+        await why.getAttribute('id'),
+      );
+      await expect(
+        page.getByRole('button', { name: 'All loaded dates' }),
+      ).toHaveCount(0);
+    }
+    // Choosing the dates again puts the address right.
+    await range.click();
+    await page.getByRole('button', { name: 'All loaded dates' }).click();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(range).not.toHaveAttribute('aria-invalid', 'true');
+    expect(new URL(page.url()).searchParams.get('from')).toBeNull();
+  });
+
+test('D15: a date half deleted keeps the range that was applied', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/history?from=2020-01-01&to=2020-01-02');
+  const none = page.getByRole('heading', {
+    name: 'No queries match these filters',
+  });
+  await expect(none).toBeVisible();
+  const range = page.getByRole('button', { name: 'Date range', exact: true });
+  await range.click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  const through = page.getByLabel('Through date', { exact: true });
+  const done = page.getByRole('button', { name: 'Done' });
+  const unfinished = page.getByText('The Through date is not a whole date');
+  // Month, day, year: the year is the third part. Delete it.
+  await through.focus();
+  await page.keyboard.press('ArrowRight', { delay: 40 });
+  await page.keyboard.press('ArrowRight', { delay: 40 });
+  await page.keyboard.press('Backspace', { delay: 40 });
+  await expect(through).toHaveValue('');
+  // The range that was applied stays, on the button and in the list.
+  await expect(page).toHaveURL(/to=2020-01-02/);
+  await expect(range).toContainText('2020-01-01 – 2020-01-02');
+  await expect(none).toBeVisible();
+  // The field says it is not finished, and Done waits for it.
+  await expect(unfinished).toBeVisible();
+  await expect(done).toBeDisabled();
+  // Finished again: applied, and nothing to say.
+  await page.keyboard.type('2021', { delay: 60 });
+  await expect(through).toHaveValue('2021-01-02');
+  await expect(page).toHaveURL(/to=2021-01-02/);
+  await expect(unfinished).toHaveCount(0);
+  await expect(done).toBeEnabled();
+  // Emptied whole, the end is open: that is a choice, and it is applied.
+  // (The year has the caret: from there back to the month.)
+  for (const key of ['Backspace', 'ArrowLeft', 'Backspace', 'ArrowLeft'])
+    await page.keyboard.press(key, { delay: 40 });
+  await page.keyboard.press('Backspace', { delay: 40 });
+  await expect(page).not.toHaveURL(/to=/);
+  await expect(page).toHaveURL(/from=2020-01-01/);
+  await expect(unfinished).toHaveCount(0);
+  await expect(done).toBeEnabled();
+});
+
+test('D15: a year of fewer than four digits is said, and Done waits', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/history');
+  await page.getByRole('button', { name: 'Date range', exact: true }).click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  const from = page.getByLabel('From date', { exact: true });
+  await from.focus();
+  await page.keyboard.type('01020026', { delay: 60 });
+  await expect(from).toHaveValue('0026-01-02');
+  await expect(page.getByRole('button', { name: 'Done' })).toBeDisabled();
+  expect(new URL(page.url()).searchParams.get('from')).toBeNull();
+  await expect(
+    page.getByText('The From date is not a whole date'),
+  ).toBeVisible();
+  // While it is typed the field is not marked wrong; left like this, it is.
+  await expect(from).not.toHaveAttribute('aria-invalid', 'true');
+  await page.getByLabel('Through date', { exact: true }).focus();
+  await expect(from).toHaveAttribute('aria-invalid', 'true');
+});
+
+test('D13: Discovered databases tell "none match" from "none yet"', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page);
+  await go(page, '/clusters?tab=discovered');
+  const search = page.getByLabel('Search discovered databases');
+  await search.pressSequentially('zzzz', { delay: 40 });
+  await expect(
+    page.getByRole('heading', {
+      name: 'No discovered databases match these filters',
+    }),
+  ).toBeVisible();
+  // Adding a source is not the way out of a search.
+  await expect(
+    page.getByRole('link', { name: 'Add a discovery source' }),
+  ).toHaveCount(0);
+  await page
+    .locator('.empty')
+    .getByRole('button', { name: 'Clear filters' })
+    .click();
+  await expect(search).toHaveValue('');
+  await expect(search).toBeFocused();
+  await expect(
+    page.locator('.discovered-table tbody tr').first(),
+  ).toBeVisible();
+});
+
+test('D13: with no database discovered yet, the list says how to find some', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page);
+  await fault(page, { path: '/discovery/resources', kind: 'empty' });
+  await go(page, '/clusters?tab=discovered');
+  await expect(
+    page.getByRole('heading', { name: 'No discovered databases yet' }),
+  ).toBeVisible();
+  // No filter is set, so the way on is a source and a scan, not "Clear".
+  const empty = page.locator('.empty');
+  await expect(
+    empty.getByRole('button', { name: 'Clear filters' }),
+  ).toHaveCount(0);
+  await expect(empty.getByRole('link')).toBeVisible();
+});
+
+test('D13: with nothing yet, History, the audit log and Approvals say so', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page);
+  for (const [path, api, title] of [
+    ['/history', '/history', 'No queries yet'],
+    ['/audit', '/audit', 'No audit events yet'],
+    ['/approvals?tab=all', '/approvals', 'No requests yet'],
+  ] as const) {
+    await fault(page, { path: api, kind: 'empty' });
+    await go(page, path);
+    await expect(page.getByRole('heading', { name: title })).toBeVisible();
+    // Nothing is filtered, so there is nothing to clear.
+    await expect(page.getByText(/match these filters/)).toHaveCount(0);
+    await expect(
+      page.getByRole('button', { name: 'Clear filters' }),
+    ).toHaveCount(0);
+    await release(page);
+    await go(page, '/overview');
+  }
+});
+
+test('D14: History offers to load more only when there is more', async ({
+  page,
+}) => {
+  // Time can be moved on, so that History reads the queries again.
+  await page.clock.install();
+  await signIn(page);
+  await go(page, '/history');
+  await page.locator('.history-table').waitFor();
+  const note = page.locator('.loaded-note');
+  await expect(note).not.toContainText('Load more');
+  const more = page.getByRole('button', { name: 'Load more queries' });
+  await expect(more).toHaveCount(0);
+  // With more than a page of queries: the line and the button say so.
+  await runAll(
+    page,
+    Array.from({ length: 20 }, (_, n) => `SELECT ${n + 1} AS page_two`),
+  );
+  await page.clock.fastForward(20_000);
+  await go(page, '/overview');
+  await go(page, '/history');
+  await expect(note).toContainText('50 matching of 50 loaded queries');
+  await expect(note).toContainText('Load more');
+  await expect(more).toBeVisible();
+  await more.click();
+  await expect(note).toContainText('56 matching of 56 loaded queries');
+  await expect(more).toHaveCount(0);
+  await expect(note).not.toContainText('Load more');
+  // A filter the server applies: its rows fit one page, so nothing more.
+  await page.getByRole('combobox', { name: 'Status' }).click();
+  await page.getByRole('option', { name: 'Blocked' }).click();
+  await expect(note).toContainText(/· (\d+) matching of \1 loaded queries\.$/);
+  await expect(more).toHaveCount(0);
+});
+
+test('D13: an audit filter that hides everything says so', async ({ page }) => {
+  await signIn(page);
+  await go(page, '/audit');
+  await page
+    .getByRole('combobox', { name: 'Filter audit action' })
+    .fill('nothing.like.this');
+  await expect(
+    page.getByRole('heading', { name: 'No audit events match these filters' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  const filter = page.getByRole('combobox', { name: 'Filter audit action' });
+  await expect(filter).toBeFocused();
+  await expect(filter).toHaveValue('');
+  await expect(
+    page.locator('tbody > tr:not(.day-heading)').first(),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/action_start=nothing/);
+});
+
+test('D13: dates that hide every loaded audit event point to the older ones', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/audit?from=2020-01-01&to=2020-01-02');
+  await expect(
+    page.getByRole('heading', { name: 'No audit events match these filters' }),
+  ).toBeVisible();
+  // More events can be loaded, and the dates only look in the loaded ones.
+  await expect(
+    page.getByRole('button', { name: 'Load more events' }),
+  ).toBeVisible();
+  await expect(
+    page.getByText('Load more to look in older events'),
+  ).toBeVisible();
+});
+
+test('D13: Approvals, Access, Clusters and Users clear their filters the same way', async ({
+  page,
+}) => {
+  await signIn(page);
+  // Approvals: a search, cleared, is a step back, and focus stays put.
+  await go(page, '/approvals?tab=all');
+  const search = page.getByLabel('Search loaded approvals');
+  await search.fill('zzzz-no-such-request');
+  await expect(
+    page.getByRole('heading', { name: 'No requests match these filters' }),
+  ).toBeVisible();
+  await expect(page.locator('.ar-list-pane')).toContainText(
+    'Clear the search to see every request in this view.',
+  );
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(search).toHaveValue('');
+  await expect(search).toBeFocused();
+  await page.goBack();
+  await expect(search).toHaveValue('zzzz-no-such-request');
+  // Access: a search that hides every grant says so, not "No explicit
+  // grants", and says nothing about loading more when there is no more.
+  await go(page, '/access');
+  const grants = page.getByLabel('Search grants');
+  await grants.fill('zzzz');
+  await expect(
+    page.getByRole('heading', { name: 'No grants match these filters' }),
+  ).toBeVisible();
+  await expect(
+    page.getByText('Load more to include the next page'),
+  ).toHaveCount(0);
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(grants).toHaveValue('');
+  await expect(grants).toBeFocused();
+  // Clusters.
+  await go(page, '/clusters?q=zzzz');
+  await expect(
+    page.getByRole('heading', { name: 'No clusters match these filters' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page.getByLabel('Search clusters')).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL(/q=zzzz/);
+  // Users: one search, so "Clear search".
+  await go(page, '/users');
+  const users = page.getByLabel('Search users');
+  await users.fill('zzzz');
+  await expect(
+    page.getByRole('heading', { name: 'No users match this search' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Clear search' }).click();
+  await expect(users).toBeFocused();
+});

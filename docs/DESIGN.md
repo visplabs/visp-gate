@@ -245,6 +245,16 @@ view.
   in a row menu with confirmation; _Added by_ shows a person or "—".
 - **Settings, Preferences, Login, command palette, dialogs, toasts, empty states,
   skeletons and errors** all use the shared primitives.
+- **An empty list says why.** Nothing there yet and nothing matching are two
+  states: the second names what hides the rows and offers "Clear filters"
+  ("Clear search" when a search is all there is). Clearing is one step that
+  Back undoes, and the focus moves to the first filter. "Load more" is said
+  and shown only when there is more to load.
+- **A date range is applied whole or not at all.** A date half typed, a
+  start after the end, or a range written into the address that is not
+  one, leaves the list as it was. The field (for the address: the _Date
+  range_ button) is marked and says why, and _Done_ waits. A field still
+  being typed is told quietly; it is marked as wrong once it is left.
 
 ## Contrast measurements
 
