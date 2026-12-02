@@ -633,3 +633,24 @@ describe('D25 and D28: words', () => {
     expect(initials('   ')).toBe('?');
   });
 });
+
+import { environmentPolicy, policyFieldError } from '../src/lib/policy';
+
+describe('D26: policy values that cannot be saved say why', () => {
+  const policy = environmentPolicy('production');
+  it('rejects 0 rows and out-of-range limits', () => {
+    expect(policyFieldError({ ...policy, max_rows: 0 }, 'max_rows')).toBe(
+      'Enter a whole number from 1 to 100,000.',
+    );
+    expect(policyFieldError(policy, 'max_rows')).toBeNull();
+    expect(
+      policyFieldError(
+        { ...policy, lock_timeout_ms: 20000, statement_timeout_ms: 15000 },
+        'lock_timeout_ms',
+      ),
+    ).toBe('Make it no longer than the statement timeout.');
+    expect(policyFieldError({ ...policy, max_cost: 0 }, 'max_cost')).toBe(
+      'Enter a cost above 0, or leave it empty.',
+    );
+  });
+});

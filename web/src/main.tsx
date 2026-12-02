@@ -2,7 +2,15 @@ import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
 import { StrictMode, Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
+import {
+  Link,
+  Navigate,
+  Outlet,
+  Route,
+  RouterProvider,
+  createBrowserRouter,
+  createRoutesFromElements,
+} from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import './styles.css';
@@ -103,6 +111,105 @@ const cache = new QueryClient({
     mutations: { retry: false },
   },
 });
+// A data router, so that a page with unsaved changes can hold a navigation
+// (useBlocker) until the person decides.
+const router = createBrowserRouter(
+  createRoutesFromElements(
+    <Route
+      element={
+        // Inside the router: a toast closes when the page changes.
+        <ToastProvider>
+          <RouteBoundary>
+            <Outlet />
+          </RouteBoundary>
+        </ToastProvider>
+      }
+    >
+      <Route path="/login" element={<Login />} />
+      <Route
+        path="/help/:name"
+        element={
+          <Suspense
+            fallback={
+              <main className="help-body">
+                <Skeleton />
+              </main>
+            }
+          >
+            <HelpDocument />
+          </Suspense>
+        }
+      />
+      <Route
+        element={
+          <Session>
+            <Shell />
+          </Session>
+        }
+      >
+        <Route index element={<Navigate to="/overview" replace />} />
+        <Route path="/overview" element={<OverviewPage />} />
+        <Route path="/clusters" element={<Clusters />} />
+        <Route path="/clusters/:id" element={<ClusterDetail />} />
+        <Route path="/console" element={<ConsolePage />} />
+        <Route path="/approvals" element={<ApprovalsPage />} />
+        <Route path="/history" element={<HistoryPage />} />
+        <Route path="/agents" element={<AgentsPage />} />
+        <Route
+          path="/agents/:agentId/sessions/:sessionId"
+          element={<SessionPage />}
+        />
+        <Route
+          path="/users"
+          element={
+            <AdminOnly>
+              <UsersPage />
+            </AdminOnly>
+          }
+        />
+        <Route path="/access" element={<AccessPage />} />
+        <Route
+          path="/audit"
+          element={
+            <AdminOnly>
+              <AuditPage />
+            </AdminOnly>
+          }
+        />
+        <Route path="/settings" element={<SettingsPage />} />
+        <Route
+          path="/ui"
+          element={
+            KitchenSink ? (
+              <AdminOnly>
+                <KitchenSink />
+              </AdminOnly>
+            ) : (
+              <Navigate to="/missing" replace />
+            )
+          }
+        />
+        <Route
+          path="*"
+          element={
+            <>
+              <h1>Page not found</h1>
+              <Empty
+                title="This page isn’t here"
+                description="Check the address or return to your workspace."
+                action={
+                  <Link className="button primary" to="/overview">
+                    Back to overview
+                  </Link>
+                }
+              />
+            </>
+          }
+        />
+      </Route>
+    </Route>,
+  ),
+);
 const root = document.getElementById('root');
 if (root)
   createRoot(root).render(
@@ -111,106 +218,7 @@ if (root)
         <Tooltip.Provider delayDuration={300}>
           <ThemeProvider>
             <PreferencesProvider>
-              {/* Inside the router: a toast closes when the page changes. */}
-              <BrowserRouter>
-                <ToastProvider>
-                  <RouteBoundary>
-                    <Routes>
-                      <Route path="/login" element={<Login />} />
-                      <Route
-                        path="/help/:name"
-                        element={
-                          <Suspense
-                            fallback={
-                              <main className="help-body">
-                                <Skeleton />
-                              </main>
-                            }
-                          >
-                            <HelpDocument />
-                          </Suspense>
-                        }
-                      />
-                      <Route
-                        element={
-                          <Session>
-                            <Shell />
-                          </Session>
-                        }
-                      >
-                        <Route
-                          index
-                          element={<Navigate to="/overview" replace />}
-                        />
-                        <Route path="/overview" element={<OverviewPage />} />
-                        <Route path="/clusters" element={<Clusters />} />
-                        <Route
-                          path="/clusters/:id"
-                          element={<ClusterDetail />}
-                        />
-                        <Route path="/console" element={<ConsolePage />} />
-                        <Route path="/approvals" element={<ApprovalsPage />} />
-                        <Route path="/history" element={<HistoryPage />} />
-                        <Route path="/agents" element={<AgentsPage />} />
-                        <Route
-                          path="/agents/:agentId/sessions/:sessionId"
-                          element={<SessionPage />}
-                        />
-                        <Route
-                          path="/users"
-                          element={
-                            <AdminOnly>
-                              <UsersPage />
-                            </AdminOnly>
-                          }
-                        />
-                        <Route path="/access" element={<AccessPage />} />
-                        <Route
-                          path="/audit"
-                          element={
-                            <AdminOnly>
-                              <AuditPage />
-                            </AdminOnly>
-                          }
-                        />
-                        <Route path="/settings" element={<SettingsPage />} />
-                        <Route
-                          path="/ui"
-                          element={
-                            KitchenSink ? (
-                              <AdminOnly>
-                                <KitchenSink />
-                              </AdminOnly>
-                            ) : (
-                              <Navigate to="/missing" replace />
-                            )
-                          }
-                        />
-                        <Route
-                          path="*"
-                          element={
-                            <>
-                              <h1>Page not found</h1>
-                              <Empty
-                                title="This page isn’t here"
-                                description="Check the address or return to your workspace."
-                                action={
-                                  <Link
-                                    className="button primary"
-                                    to="/overview"
-                                  >
-                                    Back to overview
-                                  </Link>
-                                }
-                              />
-                            </>
-                          }
-                        />
-                      </Route>
-                    </Routes>
-                  </RouteBoundary>
-                </ToastProvider>
-              </BrowserRouter>
+              <RouterProvider router={router} />
             </PreferencesProvider>
           </ThemeProvider>
         </Tooltip.Provider>

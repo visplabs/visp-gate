@@ -128,6 +128,19 @@ change the API and storage schema; migrations run automatically at startup.
   own buttons and fields. Avatar initials are capitals, from the first and
   last word. A taken email is said at the email field, which takes the
   focus and is marked; an error in the form clears when you edit it.
+- The safety policy, the notice settings, the workspace network rules and a
+  cluster's connection settings ask before you leave them with unsaved
+  changes, for a link, Back, another tab of the cluster or logging out, and
+  the browser asks before the tab is closed; the changes were lost
+  silently. Staying puts you back where you were without asking again, and
+  a click right after saving is not held. A tab opens on a click, Enter or
+  Space (arrow keys only move between tabs), and one click is one step
+  back. A policy value that cannot be saved (such as 0 rows, a time with
+  more than three decimals, a pattern longer than the server takes, or an
+  address range that is none) says why at its field, and "Review changes"
+  moves the focus to the first such value instead of waiting disabled; the
+  summary above keeps the saved values meanwhile, and
+  nothing shows through below the policy's save bar.
 
 ## [0.2.3] - 2026-12-01
 

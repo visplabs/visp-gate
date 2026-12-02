@@ -331,6 +331,8 @@ for (const theme of ['Dark', 'Light'] as const)
         .getByRole('button', { name: 'Done', exact: true })
         .click();
       expect(await page.content()).not.toContain(secret);
+      // Undo the unsaved change, so leaving the page does not ask first.
+      await toggle(page, 'Send notices').click();
     }
   });
 

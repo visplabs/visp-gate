@@ -462,7 +462,9 @@ textarea::placeholder {
   border-bottom: var(--stroke) solid var(--rule);
 }
 .main-shell > .page {
-  padding: 80px 32px 32px;
+  /* The page's bottom padding, which the save bar reaches past. */
+  --page-pad-bottom: 32px;
+  padding: 80px 32px var(--page-pad-bottom);
   scroll-padding-top: 64px;
 }
 .main-shell > .workspace-page {
@@ -844,15 +846,23 @@ td.numeric {
 }
 .save-bar {
   position: sticky;
-  bottom: 0;
+  /* Sticky offsets start inside the page's bottom padding; reach past it
+     so nothing scrolls by underneath the bar. */
+  bottom: calc(-1 * var(--page-pad-bottom, 32px));
+  margin-bottom: calc(-1 * var(--page-pad-bottom, 32px));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 16px 0;
+  padding: 16px 0 48px;
   border-top: var(--stroke) solid var(--rule);
   background: var(--paper);
   z-index: 3;
+}
+@media (max-width: 600px) {
+  .save-bar {
+    padding-bottom: 40px;
+  }
 }
 .approval-scroll {
   overflow: auto;
@@ -1031,10 +1041,12 @@ td.numeric {
     padding-inline: 16px;
   }
   .main-shell > .page {
-    padding: 72px 16px 24px;
+    --page-pad-bottom: 24px;
+    padding: 72px 16px var(--page-pad-bottom);
   }
   .main-shell > .workspace-page {
-    padding: 64px 16px 16px;
+    --page-pad-bottom: 16px;
+    padding: 64px 16px var(--page-pad-bottom);
   }
   .button.primary,
   .dialog-actions .button {
@@ -2002,6 +2014,25 @@ body {
 .console-results:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: -2px;
+}
+/* A value that cannot be saved says why, under its field. */
+.policy-control {
+  flex-wrap: wrap;
+}
+.policy-control > .policy-error {
+  flex-basis: 100%;
+  min-width: 0;
+  color: inherit;
+}
+/* A pattern too long for its line wraps in the field: its Remove button
+   stays in reach on a phone. */
+.policy-patterns .chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.policy-error .form-error {
+  padding: 4px 8px;
+  font-size: var(--text-xs);
 }
 .policy-diff-values {
   display: block;

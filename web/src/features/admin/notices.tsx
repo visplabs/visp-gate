@@ -9,11 +9,13 @@ import {
   Confirm,
   ErrorPanel,
   Field,
+  FormError,
   Modal,
   SegmentedControl,
   Skeleton,
   SwitchRow,
 } from '../../components/ui';
+import { UnsavedChangesGuard } from '../../components/unsaved-guard';
 import { RelativeTime } from '../../components/ui/time';
 import type {
   NoticeEvent,
@@ -333,11 +335,8 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
           checked={draft.include_row_count}
           onChange={(include_row_count) => set({ include_row_count })}
         />
-        {changed && problem && (
-          <p className="error-text" role="alert">
-            {problem}
-          </p>
-        )}
+        {changed && problem && <FormError>{problem}</FormError>}
+        <UnsavedChangesGuard when={changed} what="notice changes" />
         <Button
           variant="primary"
           disabled={!changed || !!problem}

@@ -127,6 +127,13 @@ security policy does not allow inline scripts.
   tooltip doesn't appear and the first Escape closes the dialog.
 - **Preferences apply and persist immediately** in this browser; there is no
   Save step.
+- **Unsaved changes are guarded.** A page with a save bar (safety policy,
+  notices, network rules, a cluster's connection) asks before it is left by
+  a link, Back, another tab or logging out. A tab opens on a click, Enter or
+  Space; arrow keys only move between tabs, so they never leave such a page.
+  The bar's main button is not disabled for a value that cannot be saved:
+  the bar says "Fix the marked values first", and the button moves the
+  focus to the first marked value, which says why at its field.
 
 ## Environment frame
 

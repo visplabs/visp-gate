@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { UnsavedChangesGuard } from '../../components/unsaved-guard';
 import { useUser } from '../auth/session';
 import { AboutConsole } from './about';
 import { PersonalSettings } from './preferences';
@@ -126,6 +127,7 @@ function NetworkForm({ original }: { original: Network }) {
           Review network changes
         </Button>
       </section>
+      <UnsavedChangesGuard when={changed} what="network changes" />
       <Confirm
         open={confirm}
         onOpenChange={setConfirm}

@@ -535,7 +535,16 @@ export function TabBar({
   className?: string;
 }) {
   return (
-    <Tabs.Root className={className} value={value} onValueChange={onChange}>
+    // A tab opens on a click, Enter or Space, not when it only gets the
+    // focus: arrow keys move between tabs without leaving the page, a page
+    // that asks before it is left gets focus back on a tab without asking
+    // again, and one click makes one history entry.
+    <Tabs.Root
+      className={className}
+      value={value}
+      onValueChange={onChange}
+      activationMode="manual"
+    >
       <Tabs.List
         className="tabs"
         aria-label="Views"
@@ -755,12 +764,17 @@ export function ChipInput({
   label,
   help,
   validate,
+  invalid,
+  describedBy,
 }: {
   value: string[];
   onChange: (value: string[]) => void;
   label: string;
   help?: string;
   validate?: (value: string) => boolean;
+  /** The list cannot be saved as it is; `describedBy` names the reason. */
+  invalid?: boolean;
+  describedBy?: string;
 }) {
   return (
     <Field label={label} hint={help}>
@@ -782,6 +796,8 @@ export function ChipInput({
         ))}
         <input
           aria-label={`Add ${label}`}
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
           placeholder="Type and press Enter"
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ',') {

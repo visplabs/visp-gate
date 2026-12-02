@@ -2315,3 +2315,382 @@ test('D18: another error in the user form is said in it and clears on edit', asy
   await dialog.getByRole('switch', { name: 'Disabled' }).click();
   await expect(dialog.locator('.form-error')).toHaveCount(0);
 });
+
+test('D10: unsaved policy changes ask before the page is left', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  const rows = page.getByLabel('Maximum result rows', { exact: true });
+  await rows.fill('250');
+  await page
+    .getByRole('navigation')
+    .getByRole('link', { name: 'History', exact: true })
+    .click();
+  const dialog = page.getByRole('dialog', {
+    name: 'Leave without saving your policy changes?',
+  });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page).toHaveURL(/tab=policy/);
+  await expect(rows).toHaveValue('250');
+  // Another tab of the same cluster would lose them too.
+  await page.getByRole('tab', { name: 'Schema', exact: true }).click();
+  await expect(dialog).toBeVisible();
+  await dialog
+    .getByRole('button', { name: 'Leave without saving', exact: true })
+    .click();
+  await expect(page).toHaveURL(/tab=schema/);
+});
+
+test('D10: staying after a tab change keeps the page and does not ask again', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  await page.getByLabel('Maximum result rows', { exact: true }).fill('250');
+  const dialog = page.getByRole('dialog', {
+    name: 'Leave without saving your policy changes?',
+  });
+  const policyTab = page.getByRole('tab', { name: 'Policy', exact: true });
+  // With the mouse.
+  await page.getByRole('tab', { name: 'Schema', exact: true }).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.waitForTimeout(500);
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/tab=policy/);
+  await expect(policyTab).toHaveAttribute('aria-selected', 'true');
+  // With the keyboard: arrows move between tabs, Enter opens one.
+  await policyTab.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(
+    page.getByRole('tab', { name: 'Agent login', exact: true }),
+  ).toBeFocused();
+  await expect(dialog).toBeHidden();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/tab=policy/);
+  await expect(
+    page.getByLabel('Maximum result rows', { exact: true }),
+  ).toHaveValue('250');
+});
+
+test('D10: Back and closing the browser tab ask too', async ({ page }) => {
+  await signIn(page);
+  // Entries the console made itself, as clicks make them.
+  await page
+    .getByRole('navigation')
+    .getByRole('link', { name: 'Clusters', exact: true })
+    .click();
+  await page.locator(`main a[href^="/clusters/${PRODUCTION}"]`).first().click();
+  await page.getByRole('tab', { name: 'Schema', exact: true }).click();
+  await page.getByRole('tab', { name: 'Policy', exact: true }).click();
+  const rows = page.getByLabel('Maximum result rows', { exact: true });
+  await rows.fill('250');
+  const dialog = page.getByRole('dialog', {
+    name: 'Leave without saving your policy changes?',
+  });
+  await page.goBack();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page).toHaveURL(/tab=policy/);
+  await expect(rows).toHaveValue('250');
+  // The browser's own prompt guards closing the tab.
+  const asked = new Promise<string>((resolve) =>
+    page.once('dialog', (prompt) => {
+      resolve(prompt.type());
+      void prompt.dismiss();
+    }),
+  );
+  await page.close({ runBeforeUnload: true });
+  expect(await asked).toBe('beforeunload');
+  await expect(rows).toHaveValue('250');
+  await page.goBack();
+  await dialog
+    .getByRole('button', { name: 'Leave without saving', exact: true })
+    .click();
+  await expect(page).toHaveURL(/tab=schema/);
+});
+
+test('D10: logging out with unsaved changes asks first', async ({ page }) => {
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  const rows = page.getByLabel('Maximum result rows', { exact: true });
+  await rows.fill('250');
+  const logOut = async () => {
+    await page.getByRole('button', { name: 'User menu' }).click();
+    await page.getByRole('menuitem', { name: 'Log out' }).click();
+  };
+  await logOut();
+  const dialog = page.getByRole('dialog', {
+    name: 'Log out without saving your policy changes?',
+  });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page).toHaveURL(/tab=policy/);
+  await expect(rows).toHaveValue('250');
+  await logOut();
+  await dialog
+    .getByRole('button', { name: 'Log out without saving', exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/login/);
+  await expect(
+    page.getByRole('button', { name: 'Sign in', exact: true }),
+  ).toBeVisible();
+});
+
+test('D10: a click right after saving is not held', async ({ page }) => {
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  await page.getByLabel('Maximum result rows', { exact: true }).fill('250');
+  await page
+    .locator('.save-bar')
+    .getByRole('button', { name: 'Review changes' })
+    .click();
+  const review = page.getByRole('dialog', { name: 'Save policy changes?' });
+  await review.getByRole('button', { name: /^(Confirm|Save policy)$/ }).click();
+  await expect(review).toBeHidden();
+  await page
+    .getByRole('navigation')
+    .getByRole('link', { name: 'History', exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/history$/);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('D10: one tab click is one step back; the skip link moves focus only', async ({
+  page,
+}) => {
+  const warnings: string[] = [];
+  page.on('console', (message) => warnings.push(message.text()));
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  const before = await page.evaluate(() => history.length);
+  await page.getByRole('tab', { name: 'Schema', exact: true }).click();
+  await expect(page).toHaveURL(/tab=schema/);
+  expect(await page.evaluate(() => history.length)).toBe(before + 1);
+  await page.getByRole('tab', { name: 'Policy', exact: true }).click();
+  await page.getByLabel('Maximum result rows', { exact: true }).fill('250');
+  await page.locator('.skip-link').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#main-content')).toBeFocused();
+  await expect(page).toHaveURL(/tab=policy$/);
+  expect(warnings.filter((text) => /blocker/i.test(text))).toEqual([]);
+});
+
+test('D10: the workspace network rules and a cluster connection ask too', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/settings?tab=general');
+  await page
+    .getByRole('switch', { name: 'Trust proxy headers', exact: true })
+    .click();
+  await page
+    .getByRole('navigation')
+    .getByRole('link', { name: 'Overview', exact: true })
+    .click();
+  await expect(
+    page.getByRole('dialog', {
+      name: 'Leave without saving your network changes?',
+    }),
+  ).toBeVisible();
+  await page
+    .getByRole('button', { name: 'Leave without saving', exact: true })
+    .click();
+  await go(page, `/clusters/${PRODUCTION}?tab=settings`);
+  await page.getByLabel('Cluster name', { exact: true }).fill('renamed');
+  await page.getByRole('tab', { name: 'Health', exact: true }).click();
+  await expect(
+    page.getByRole('dialog', {
+      name: 'Leave without saving your connection changes?',
+    }),
+  ).toBeVisible();
+});
+
+test('D10: unsaved notice changes ask before the page is left', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/settings?tab=notices');
+  await page.getByRole('switch', { name: 'Send notices', exact: true }).click();
+  await page
+    .getByRole('navigation')
+    .getByRole('link', { name: 'Overview', exact: true })
+    .click();
+  const dialog = page.getByRole('dialog', {
+    name: 'Leave without saving your notice changes?',
+  });
+  await expect(dialog).toBeVisible();
+  await dialog
+    .getByRole('button', { name: 'Leave without saving', exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/overview$/);
+});
+
+test('D26 and V10: a policy value that cannot be saved says why, above a bar nothing shows under', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  const rows = page.getByLabel('Maximum result rows', { exact: true });
+  await rows.fill('0');
+  await expect(rows).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('#policy-max_rows-error')).toHaveText(
+    'Enter a whole number from 1 to 100,000.',
+  );
+  const bar = page.locator('.save-bar');
+  await expect(bar).toContainText('Fix the marked values first');
+  // The button stays a tab stop and says why it will not review yet.
+  const review = bar.getByRole('button', { name: 'Review changes' });
+  await expect(review).toBeEnabled();
+  await expect(review).toHaveAccessibleDescription(
+    /Fix the marked values first/,
+  );
+  // The bar reaches the bottom of the window: nothing scrolls by below it.
+  const box = (await bar.boundingBox())!;
+  expect(box.y + box.height).toBeGreaterThanOrEqual(899);
+  // The summary does not describe a value that cannot be saved.
+  await expect(page.locator('.policy-summary')).toContainText(
+    'Reads return at most 1,000 rows.',
+  );
+  // The message is a block of its own, not a paragraph inside a span.
+  expect(
+    await page
+      .locator('#policy-max_rows-error')
+      .evaluate((element) => element.parentElement?.tagName),
+  ).toBe('DIV');
+  // A time with more than three decimals says what is wrong with it.
+  await page.getByLabel('Statement timeout', { exact: true }).fill('0.1005');
+  await expect(
+    page.locator('#policy-statement_timeout_ms-error'),
+  ).toContainText('at most three decimals');
+});
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const)
+  test(`D26: Review changes leads to the first value to fix (${width})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+    const rows = page.getByLabel('Maximum result rows', { exact: true });
+    const affected = page.getByLabel('Maximum affected rows', { exact: true });
+    // Two values that cannot be saved; the second is further down the page.
+    await affected.fill('0');
+    await rows.fill('0');
+    await affected.scrollIntoViewIfNeeded();
+    const bar = page.locator('.save-bar');
+    const review = bar.getByRole('button', { name: 'Review changes' });
+    await expect(bar).toContainText('Fix the marked values first');
+    // The button says where, instead of only refusing.
+    await expect(review).toBeEnabled();
+    await review.click();
+    await expect(rows).toBeFocused();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // The field is in view, clear of the top bar and of the save bar.
+    const field = (await rows.boundingBox())!;
+    const top = (await page.locator('.topbar').boundingBox())!;
+    const save = (await bar.boundingBox())!;
+    expect(field.y).toBeGreaterThanOrEqual(top.y + top.height);
+    expect(field.y + field.height).toBeLessThanOrEqual(save.y);
+    // Tab from Discard changes reaches the button; it does not leave the page.
+    await bar.getByRole('button', { name: 'Discard changes' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(review).toBeFocused();
+    // With the first one fixed, it leads to the next.
+    await rows.fill('500');
+    await review.click();
+    await expect(affected).toBeFocused();
+    // A list of patterns is a value too: its field is marked and described.
+    await affected.fill('10');
+    const masked = page.getByLabel('Add Masked columns', { exact: true });
+    await masked.fill('x'.repeat(300));
+    await masked.press('Enter');
+    await review.focus();
+    await review.click();
+    await expect(masked).toBeFocused();
+    await expect(masked).toHaveAttribute('aria-invalid', 'true');
+    await expect(masked).toHaveAccessibleDescription(
+      /Keep each pattern to 256 bytes or fewer\./,
+    );
+    // The long pattern wraps in its field: its Remove button is on screen.
+    const remove = page.getByRole('button', {
+      name: `Remove ${'x'.repeat(300)}`,
+    });
+    const end = (await remove.boundingBox())!;
+    expect(end.x + end.width).toBeLessThanOrEqual(width);
+    // Nothing left to fix: the review opens.
+    await remove.click();
+    await review.click();
+    await expect(
+      page.getByRole('dialog', { name: 'Save policy changes?' }),
+    ).toBeVisible();
+  });
+
+for (const [width, height, theme] of [
+  [1024, 768, 'Light'],
+  [390, 844, 'Dark'],
+] as const)
+  test(`V10: nothing shows under the policy save bar at ${width}, ${theme}, scrolled`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    // The theme, chosen from the user menu.
+    await page.getByRole('button', { name: 'User menu' }).click();
+    await page.getByRole('menuitem', { name: theme, exact: false }).click();
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-theme',
+      theme.toLowerCase(),
+    );
+    await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+    await page.getByLabel('Maximum result rows', { exact: true }).fill('250');
+    const bar = page.locator('.save-bar');
+    for (const where of ['middle', 'end'] as const) {
+      await page.locator('#main-content').evaluate((main, where) => {
+        main.scrollTop =
+          where === 'end' ? main.scrollHeight : main.scrollHeight / 2;
+      }, where);
+      await expect(bar).toBeVisible();
+      const box = (await bar.boundingBox())!;
+      expect(box.y + box.height).toBeGreaterThanOrEqual(height - 1);
+    }
+  });
+
+test('D26: a list of patterns the server would refuse says why', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  const masked = page.getByLabel('Add Masked columns', { exact: true });
+  await masked.fill('x'.repeat(300));
+  await masked.press('Enter');
+  await expect(page.locator('.policy-patterns').first()).toContainText(
+    'Keep each pattern to 256 bytes or fewer.',
+  );
+  // Nothing is reviewed while a value is wrong.
+  await page
+    .locator('.save-bar')
+    .getByRole('button', { name: 'Review changes' })
+    .click();
+  await expect(masked).toBeFocused();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button', { name: `Remove ${'x'.repeat(300)}` }).click();
+  // An address range that is none says so too, at its field.
+  const ranges = page.getByLabel('Add Allowed CIDRs', { exact: true });
+  await ranges.fill('10.0.0.300');
+  await ranges.press('Enter');
+  await expect(ranges).toHaveAttribute('aria-invalid', 'true');
+  await expect(ranges).toHaveAccessibleDescription(
+    /Use address ranges in CIDR form, such as 10\.0\.0\.0\/8/,
+  );
+});

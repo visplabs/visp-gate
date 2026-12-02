@@ -1,6 +1,7 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { holdUnsaved, leaveUnsaved } from './unsaved-guard';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import {
   Activity,
@@ -223,7 +224,19 @@ export function Shell() {
       <div
         className={`app ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-nav-open' : ''}`}
       >
-        <a className="skip-link" href="#main-content">
+        <a
+          className="skip-link"
+          href="#main-content"
+          // Focus moves without changing the address: a hash change is a
+          // navigation the router would have to let through or hold.
+          onClick={(event) => {
+            const main = document.getElementById('main-content');
+            if (!main) return;
+            event.preventDefault();
+            main.focus();
+            main.scrollIntoView({ block: 'start' });
+          }}
+        >
           Skip to content
         </a>
         {mobileOpen && (
@@ -425,15 +438,19 @@ export function Shell() {
                       Change password
                     </Dropdown.Item>
                     <Dropdown.Item
+                      // Unsaved changes on the page are asked about first.
                       onSelect={() =>
-                        logout.mutate(
-                          { path: '/auth/logout' },
-                          {
-                            onSuccess: () => {
-                              cache.clear();
-                              navigate('/login', { replace: true });
+                        leaveUnsaved(() =>
+                          logout.mutate(
+                            { path: '/auth/logout' },
+                            {
+                              onSuccess: () => {
+                                cache.clear();
+                                navigate('/login', { replace: true });
+                              },
+                              onError: holdUnsaved,
                             },
-                          },
+                          ),
                         )
                       }
                     >

@@ -6,6 +6,10 @@ import { useAction } from '../../lib/query';
 import { endpointChanged } from '../../lib/connection';
 import { useUser } from '../auth/session';
 import {
+  releaseUnsaved,
+  UnsavedChangesGuard,
+} from '../../components/unsaved-guard';
+import {
   ConnectionFields,
   ConnectionTest,
   connectionDraft,
@@ -22,6 +26,8 @@ export function ClusterSettings({ cluster }: { cluster: Cluster }) {
     user = useUser(),
     navigate = useNavigate();
   const requirePassword = endpointChanged(cluster, draft);
+  const dirty =
+    JSON.stringify(draft) !== JSON.stringify(connectionDraft(cluster));
   return (
     <div className="settings-page">
       <h2>Connection settings</h2>
@@ -82,6 +88,7 @@ export function ClusterSettings({ cluster }: { cluster: Cluster }) {
           </Button>
         </div>
       </form>
+      <UnsavedChangesGuard when={dirty} what="connection changes" />
       {user?.org_role === 'admin' && (
         <section className="danger-zone">
           <h3>Delete cluster</h3>
@@ -108,7 +115,13 @@ export function ClusterSettings({ cluster }: { cluster: Cluster }) {
           if (confirmation === cluster.name)
             remove.mutate(
               { path: `/clusters/${cluster.id}`, method: 'DELETE' },
-              { onSuccess: () => navigate('/clusters') },
+              {
+                onSuccess: () => {
+                  // Unsaved changes to a deleted cluster are moot.
+                  releaseUnsaved();
+                  navigate('/clusters');
+                },
+              },
             );
         }}
       >

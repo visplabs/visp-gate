@@ -54,3 +54,55 @@ export const POLICY_LABELS: Record<keyof Policy, string> = {
   blocked_tables: 'Blocked tables',
   allowed_cidrs: 'Allowed CIDRs',
 };
+const wholeIn = (value: number, low: number, high: number) =>
+  Number.isInteger(value) && value >= low && value <= high;
+/** What is wrong with one numeric setting of a draft policy, in words;
+ * null when it can be saved. */
+export function policyFieldError(
+  draft: Policy,
+  key: keyof Policy,
+): string | null {
+  switch (key) {
+    case 'max_rows':
+    case 'max_affected_rows':
+      return wholeIn(draft[key], 1, 100000)
+        ? null
+        : 'Enter a whole number from 1 to 100,000.';
+    case 'statement_timeout_ms':
+      return wholeIn(draft[key], 100, 600000) ? null : SECONDS;
+    case 'lock_timeout_ms':
+      return !wholeIn(draft[key], 100, 600000)
+        ? SECONDS
+        : draft.lock_timeout_ms > draft.statement_timeout_ms
+          ? 'Make it no longer than the statement timeout.'
+          : null;
+    case 'max_concurrent_queries':
+      return wholeIn(draft[key], 1, 64)
+        ? null
+        : 'Enter a whole number from 1 to 64.';
+    case 'max_cost':
+      return draft.max_cost === null ||
+        (Number.isFinite(draft.max_cost) && draft.max_cost > 0)
+        ? null
+        : 'Enter a cost above 0, or leave it empty.';
+    case 'masked_columns':
+    case 'blocked_tables':
+      return draft[key].length > MAX_PATTERNS
+        ? `Keep it to ${MAX_PATTERNS} patterns or fewer.`
+        : draft[key].some((pattern) => !patternFits(pattern))
+          ? `Keep each pattern to ${MAX_PATTERN_BYTES} bytes or fewer.`
+          : null;
+    default:
+      return null;
+  }
+}
+/** The server's limits on a list of patterns (vda-core Policy::validate). */
+const MAX_PATTERNS = 128,
+  MAX_PATTERN_BYTES = 256;
+/** A pattern the server takes: not empty, at most 256 bytes of UTF-8. */
+export const patternFits = (pattern: string) =>
+  pattern.length > 0 &&
+  new TextEncoder().encode(pattern).length <= MAX_PATTERN_BYTES;
+// A time is kept in whole milliseconds: more than three decimals is refused.
+const SECONDS =
+  'Enter 0.1 to 600 seconds, to the millisecond (at most three decimals).';
