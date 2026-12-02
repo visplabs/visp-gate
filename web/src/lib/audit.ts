@@ -8,7 +8,7 @@ import type {
   AuditProblemKind,
   AuditVerification,
 } from '../api/types';
-import { message } from './utils';
+import { counted, message } from './utils';
 
 const count = (value: number) => value.toLocaleString('en-US');
 const rows = (value: number) =>
@@ -99,7 +99,7 @@ export function integrityView(integrity: AuditIntegrity): IntegrityView {
   const foreign = unverifiableRows(verification.unverifiable);
   if (verification.status === 'partial')
     notes.push(
-      `${rows(foreign)} of ${count(verification.links)} were sealed with another master key and cannot be checked with the current one. Check them with that key and the verify-audit command.`,
+      `${rows(foreign)} of ${count(verification.links)} ${foreign === 1 ? 'was' : 'were'} sealed with another master key and cannot be checked with the current one. Check them with that key and the verify-audit command.`,
     );
   const problem = verification.problem
     ? {
@@ -145,7 +145,7 @@ export function verificationText(result: AuditVerification): {
   }
   if (result.status === 'partial')
     return {
-      text: `Checked the newest ${rows(result.links)} (${range}): nothing wrong, but ${rows(result.links - result.verified)} were sealed with another master key and could not be checked.`,
+      text: `Checked the newest ${rows(result.links)} (${range}): nothing wrong, but ${rows(result.links - result.verified)} ${result.links - result.verified === 1 ? 'was' : 'were'} sealed with another master key and could not be checked.`,
       bad: false,
     };
   return {
@@ -158,7 +158,7 @@ export function verifyRefusal(error: unknown): string {
   if (error instanceof ApiError && error.status === 429) {
     const wait = (error.details as { retry_after_seconds?: unknown } | null)
       ?.retry_after_seconds;
-    return `Too many checks. Try again in ${typeof wait === 'number' ? wait : 60} seconds.`;
+    return `Too many checks. Try again in ${counted(typeof wait === 'number' ? wait : 60, 'second')}.`;
   }
   return message(error);
 }

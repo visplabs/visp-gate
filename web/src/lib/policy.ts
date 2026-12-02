@@ -1,4 +1,5 @@
 import type { Policy } from '../api/types';
+import { counted } from './utils';
 /** Defaults mirror vda-server Policy::for_environment, including empty protection lists. */
 export function environmentPolicy(environment: string): Policy {
   const production = environment === 'production';
@@ -35,5 +36,21 @@ export function policySummary(policy: Policy): string {
     : policy.require_approval_for_writes
       ? "Writes need a second person's approval."
       : 'Writes can run without approval.';
-  return `Reads return at most ${policy.max_rows.toLocaleString('en-US')} rows. ${writes} DDL is ${policy.allow_ddl ? 'allowed' : 'blocked'}.`;
+  return `Reads return at most ${counted(policy.max_rows, 'row')}. ${writes} DDL is ${policy.allow_ddl ? 'allowed' : 'blocked'}.`;
 }
+/** The words for each setting, as the policy page labels it. */
+export const POLICY_LABELS: Record<keyof Policy, string> = {
+  max_rows: 'Maximum result rows',
+  statement_timeout_ms: 'Statement timeout',
+  lock_timeout_ms: 'Lock timeout',
+  max_cost: 'Maximum EXPLAIN cost',
+  max_concurrent_queries: 'Concurrent queries per node',
+  allow_writes: 'Allow writes',
+  require_approval_for_writes: 'Require approval for writes',
+  max_affected_rows: 'Maximum affected rows',
+  allow_ddl: 'Allow DDL',
+  route_reads_to_replica: 'Route reads to a healthy replica',
+  masked_columns: 'Masked columns',
+  blocked_tables: 'Blocked tables',
+  allowed_cidrs: 'Allowed CIDRs',
+};

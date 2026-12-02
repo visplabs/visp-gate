@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAction, useResource } from '../../lib/query';
 import { useCopy } from '../../lib/clipboard';
-import { formatTime, message } from '../../lib/utils';
+import { counted, formatTime, message } from '../../lib/utils';
 import { ApiError } from '../../api/errors';
 import {
   Button,
@@ -492,7 +492,7 @@ export function testRefusal(error: unknown): string {
   if (error instanceof ApiError && error.status === 429) {
     const wait = (error.details as { retry_after_seconds?: unknown } | null)
       ?.retry_after_seconds;
-    return `Too many test notices. Try again in ${typeof wait === 'number' ? wait : 60} seconds.`;
+    return `Too many test notices. Try again in ${counted(typeof wait === 'number' ? wait : 60, 'second')}.`;
   }
   return message(error);
 }

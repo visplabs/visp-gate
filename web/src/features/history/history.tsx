@@ -21,7 +21,7 @@ import { actorOfHistory } from '../overview/model';
 import { historyCsv, historyState, runStatusWords } from '../../lib/history';
 import { DateRange, inDateRange } from '../../components/ui/date-range';
 import { RelativeTime } from '../../components/ui/time';
-import { download } from '../../lib/utils';
+import { counted, download } from '../../lib/utils';
 import { dayLabel, statementSummary } from '../../lib/activity';
 import { SqlPreview } from '../../components/ui/sql-preview';
 /** Who ran a row: an agent for its owner, or a person ("You" for oneself). */
@@ -601,7 +601,7 @@ export function HistoryPage() {
           ? 'Loading queries…'
           : !query.data
             ? 'Count unavailable.'
-            : `${items.length} matching of ${loaded.length} loaded queries. Load more to include older rows.`}
+            : `${items.length} matching of ${counted(loaded.length, 'loaded query', 'loaded queries')}. Load more to include older rows.`}
       </p>
       {linkedNote && (
         <div className="callout warning linked-note">

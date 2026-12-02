@@ -2021,3 +2021,297 @@ test('V14: "JSON details" stays on one line at 1024', async ({ page }) => {
   await expect(summary).toBeVisible();
   expect((await summary.boundingBox())!.height).toBeLessThan(24);
 });
+
+test('D25: the policy review names each setting with its unit', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  await page.getByLabel('Maximum result rows', { exact: true }).fill('49');
+  const bar = page.locator('.save-bar');
+  await expect(bar).toContainText('1 unsaved change');
+  await expect(bar).not.toContainText('1 unsaved changes');
+  await bar.getByRole('button', { name: 'Review changes' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Save policy changes?' });
+  await expect(dialog).toContainText('This change takes effect');
+  await expect(dialog.locator('.policy-diff')).toContainText(
+    'Maximum result rows',
+  );
+  await expect(dialog.locator('.policy-diff')).toContainText('49 rows');
+  await expect(dialog.locator('.policy-diff')).not.toContainText('max rows');
+});
+
+test('D25: one second and one row are singular in the policy review', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  await page.getByLabel('Lock timeout', { exact: true }).fill('1');
+  await page.getByLabel('Statement timeout', { exact: true }).fill('1');
+  await page.getByLabel('Maximum result rows', { exact: true }).fill('1');
+  await page
+    .locator('.save-bar')
+    .getByRole('button', { name: 'Review changes' })
+    .click();
+  const diff = page.getByRole('dialog').locator('.policy-diff');
+  await expect(diff).toContainText('1 second');
+  await expect(diff).not.toContainText('1 seconds');
+  await expect(diff).toContainText('1 row');
+  await expect(diff).not.toContainText('1 rows');
+});
+
+test('D25: one database and one grant are said in the singular', async ({
+  page,
+}) => {
+  // Time can be moved on, so that pages read again what changed below.
+  await page.clock.install();
+  await signIn(page);
+  const { items } = await api<{
+    items: { id: string; health: { status: string } }[];
+  }>(page, '/clusters');
+  const keep = items.find((cluster) => cluster.health.status === 'healthy')!;
+  for (const cluster of items)
+    if (cluster.id !== keep.id)
+      await api(page, `/clusters/${cluster.id}`, { method: 'DELETE' });
+  const grants = await api<{ items: { id: string }[] }>(page, '/grants');
+  for (const grant of grants.items.slice(1))
+    await api(page, `/grants/${grant.id}`, { method: 'DELETE' });
+  await page.clock.fastForward(20_000);
+  await go(page, '/users');
+  await go(page, '/overview');
+  await expect(page.locator('.ov-calm')).toHaveText(
+    'Your database answers the gate.',
+  );
+  await go(page, '/access');
+  await expect(page.locator('.section-toolbar')).toContainText(
+    /^1 grant · Project grants/,
+  );
+});
+
+test('D25: one query an hour is said in the singular', async ({ page }) => {
+  await signIn(page, 'member@visp.dev');
+  await api(page, `/agents/${DEMO_AGENT}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ hourly_query_budget: 1 }),
+  });
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  const budget = page
+    .locator('.agent-guardrail')
+    .filter({ hasText: 'Hourly budget' });
+  await expect(budget.locator('.agent-guardrail-state')).toHaveText(
+    '1 query / hour',
+  );
+});
+
+test('D25: one loaded query is said in the singular', async ({ page }) => {
+  await signIn(page);
+  // One query whose outcome nobody knows is in the demo history.
+  await go(page, '/history?status=unknown');
+  const note = page.locator('.loaded-note');
+  await expect(note).toContainText('1 matching of 1 loaded');
+  await expect(note).not.toContainText('1 loaded queries');
+  await expect(note).toContainText('1 matching of 1 loaded query.');
+  await go(page, '/history');
+  await expect(note).toContainText('36 matching of 36 loaded queries.');
+});
+
+test('D25: one loaded audit event is said in the singular', async ({
+  page,
+}) => {
+  await signIn(page);
+  // Checking the chain writes the log's one audit.verify event.
+  await go(page, '/audit');
+  await page.getByRole('button', { name: 'Verify now', exact: true }).click();
+  await expect(page.locator('.audit-verify [role=status]')).toContainText(
+    'intact',
+  );
+  await go(page, '/audit?action=audit.verify');
+  const note = page.locator('.loaded-note');
+  await expect(note).toContainText('1 matching of 1 loaded');
+  await expect(note).not.toContainText('1 loaded events');
+  await expect(note).toContainText('1 matching of 1 loaded event. Export');
+});
+
+test('D28: the avatar shows capitals for a name written in small letters', async ({
+  page,
+}) => {
+  await signIn(page);
+  await api(page, '/users', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: 'maya@visp.dev',
+      name: 'maya de silva',
+      org_role: 'member',
+      password: 'a-demo-password',
+    }),
+  });
+  const avatar = page.getByRole('button', { name: 'User menu' });
+  await expect(avatar).toHaveText('AM');
+  await avatar.click();
+  await page.getByRole('menuitem', { name: 'Log out' }).click();
+  await page.getByLabel('Email', { exact: true }).fill('maya@visp.dev');
+  await page.getByLabel('Password', { exact: true }).fill('a-demo-password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  // The first letters of the first and the last word.
+  await expect(avatar).toHaveText('MS');
+});
+
+test('D25: "or withdraw it" is said only to the person who can', async ({
+  page,
+}) => {
+  // Alex asked, Sam approved: both may run it, only Alex may withdraw it.
+  const MYSQL_APPROVED = id(801);
+  await signIn(page, 'reviewer@visp.dev');
+  await go(page, `/approvals?tab=approved&id=${MYSQL_APPROVED}`);
+  const detail = page.getByRole('region', { name: 'Query approval' });
+  await expect(detail.locator('.ar-next')).toHaveText(
+    'Run it before it expires.',
+  );
+  await expect(
+    detail.getByRole('button', { name: 'Run approved write' }),
+  ).toBeVisible();
+  await expect(
+    detail.getByRole('button', { name: 'Withdraw request' }),
+  ).toHaveCount(0);
+  await page.getByRole('button', { name: 'User menu' }).click();
+  await page.getByRole('menuitem', { name: 'Log out' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('heading', { name: 'Workspace overview' }).waitFor();
+  await go(page, `/approvals?tab=approved&id=${MYSQL_APPROVED}`);
+  await expect(detail.locator('.ar-next')).toHaveText(
+    'Run it before it expires, or withdraw it.',
+  );
+  await expect(
+    detail.getByRole('button', { name: 'Withdraw request' }),
+  ).toBeVisible();
+});
+
+test('D25: the connect wizard and Add cluster describe their own fields', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/agents');
+  await page.getByRole('button', { name: 'Connect an agent' }).first().click();
+  await expect(page.getByRole('main')).toContainText(
+    'After that it stops working; you can make a new one.',
+  );
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('main')).toContainText(
+    '“Create token” makes the agent and its token.',
+  );
+  await go(page, '/clusters');
+  await page.getByRole('button', { name: 'Add cluster' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('combobox', { name: 'Project', exact: true }).click();
+  await page.getByRole('option', { name: 'Commerce', exact: true }).click();
+  await dialog.getByLabel('Cluster name', { exact: true }).fill('one-more');
+  await dialog.getByRole('button', { name: 'Continue' }).click();
+  await expect(
+    dialog.getByLabel('Password', { exact: true }),
+  ).toHaveAccessibleDescription(
+    /Write-only\. Stored encrypted by the gateway\./,
+  );
+});
+
+test('D25: a new token’s lifetime reads as in the connect wizard', async ({
+  page,
+}) => {
+  await signIn(page, 'member@visp.dev');
+  await go(page, `/agents?agent=${DEMO_AGENT}`);
+  await page.getByRole('button', { name: 'Create token' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(
+    dialog.getByRole('combobox', { name: 'Token lasts' }),
+  ).toBeVisible();
+  await expect(dialog).toContainText(
+    'After that it stops working; you can make a new one.',
+  );
+});
+
+test('D18: a taken email is said at the email field', async ({ page }) => {
+  await signIn(page);
+  await go(page, '/users');
+  await page.getByRole('button', { name: 'Create user' }).click();
+  const dialog = page.getByRole('dialog');
+  const name = dialog.getByLabel('Name', { exact: true });
+  await name.fill('Second Admin');
+  const email = dialog.getByLabel('Email', { exact: true });
+  await email.fill('Admin@visp.dev');
+  await dialog
+    .getByLabel('Initial password', { exact: true })
+    .fill('strong-demo-password');
+  await dialog.getByRole('button', { name: 'Create user' }).click();
+  await expect(email).toHaveAttribute('aria-invalid', 'true');
+  // The field the error is about has the focus, and nothing typed is lost.
+  await expect(email).toBeFocused();
+  await expect(email).toHaveAccessibleDescription(
+    /A user with this email already exists/,
+  );
+  await expect(page.locator('.toast')).toHaveCount(0);
+  await expect(name).toHaveValue('Second Admin');
+  await expect(email).toHaveValue('Admin@visp.dev');
+  // It looks wrong too, not only to a screen reader.
+  const border = (locator: typeof email) =>
+    locator.evaluate((element) => getComputedStyle(element).borderColor);
+  expect(await border(email)).not.toBe(await border(name));
+  // Pressing Enter in the name field moves focus there as well.
+  await name.focus();
+  await page.keyboard.press('Enter');
+  await expect(email).toBeFocused();
+  // An edit anywhere clears the error.
+  await name.fill('Second Admin 2');
+  await expect(email).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(dialog.locator('.form-error')).toHaveCount(0);
+});
+
+test('D18: another error in the user form is said in it and clears on edit', async ({
+  page,
+}) => {
+  await installAuditTransport(page);
+  await signIn(page);
+  await go(page, '/users');
+  await page.getByRole('button', { name: 'Create user' }).click();
+  const dialog = page.getByRole('dialog');
+  const name = dialog.getByLabel('Name', { exact: true });
+  await name.fill('Third Person');
+  await dialog.getByLabel('Email', { exact: true }).fill('third@visp.dev');
+  await dialog
+    .getByLabel('Initial password', { exact: true })
+    .fill('strong-demo-password');
+  await fault(page, { path: '/users', kind: 'error' });
+  await dialog.getByRole('button', { name: 'Create user' }).click();
+  await expect(dialog.locator('.form-error')).toContainText(
+    'Database connection refused',
+  );
+  await release(page);
+  await name.fill('Third Person!');
+  await expect(dialog.locator('.form-error')).toHaveCount(0);
+  // The role is not a field of the form; choosing one clears the error too.
+  await fault(page, { path: '/users', kind: 'error' });
+  await dialog.getByRole('button', { name: 'Create user' }).click();
+  await expect(dialog.locator('.form-error')).toBeVisible();
+  await release(page);
+  await dialog.getByRole('combobox', { name: 'Organization role' }).click();
+  await page.getByRole('option', { name: 'Administrator' }).click();
+  await expect(dialog.locator('.form-error')).toHaveCount(0);
+  // In Edit user, the Disabled switch is not a field of the form either;
+  // turning it clears the error.
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page
+    .getByRole('button', { name: /^Actions for / })
+    .last()
+    .click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await expect(
+    dialog.getByRole('heading', { name: 'Edit user', exact: true }),
+  ).toBeVisible();
+  await fault(page, { path: '/users', kind: 'error' });
+  await dialog.getByRole('button', { name: 'Save user', exact: true }).click();
+  await expect(dialog.locator('.form-error')).toContainText(
+    'Database connection refused',
+  );
+  await release(page);
+  await dialog.getByRole('switch', { name: 'Disabled' }).click();
+  await expect(dialog.locator('.form-error')).toHaveCount(0);
+});

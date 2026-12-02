@@ -20,6 +20,8 @@ export type Viewer = {
   admin: boolean | undefined;
   /** The viewer may run an approved request: its requester or reviewer. */
   canExecute: boolean;
+  /** The viewer may withdraw it: only its requester. */
+  canWithdraw?: boolean;
 };
 
 export type NextStep = {
@@ -59,7 +61,9 @@ export function nextStep(
         };
       if (viewer.mine)
         return {
-          title: 'You asked for this: you cannot approve it',
+          title: approval.agent
+            ? `Your agent ${approval.agent.name} asked for this: you cannot approve it`
+            : 'You asked for this: you cannot approve it',
           detail: previewFirst
             ? 'Another cluster admin must review it. You can preview it meanwhile, or withdraw it.'
             : 'Another cluster admin must review it. You can withdraw it.',
@@ -106,7 +110,9 @@ export function nextStep(
       return {
         title: APPROVED_NOT_RUN,
         detail: viewer.canExecute
-          ? 'Run it before it expires, or withdraw it.'
+          ? viewer.canWithdraw
+            ? 'Run it before it expires, or withdraw it.'
+            : 'Run it before it expires.'
           : `${reviewer ?? 'The reviewer'} or the requester can run it before it expires.`,
         verdict,
       };

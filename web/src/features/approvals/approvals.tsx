@@ -696,6 +696,7 @@ function Decision({
     mine,
     admin: adminKnown,
     canExecute,
+    canWithdraw,
   });
   const ended = endedAt(data);
   // A write that failed is explained once, in the timeline.

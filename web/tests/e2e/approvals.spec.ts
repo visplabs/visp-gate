@@ -654,7 +654,7 @@ test('the requester is told why they cannot approve, and a narrow screen has a w
   await go(page, `/approvals?tab=mine&id=${AGENT_REQUEST}`);
   const view = detail(page);
   await expect(title(page)).toHaveText(
-    'You asked for this: you cannot approve it',
+    'Your agent support-assistant asked for this: you cannot approve it',
   );
   // The list is a separate view here.
   await expect(page.locator('.ar-list-pane')).toBeHidden();

@@ -1,5 +1,5 @@
 import { useSearchParams } from 'react-router-dom';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '../../api/types';
 import { useAction, useResource } from '../../lib/query';
 import {
@@ -10,13 +10,15 @@ import {
   Empty,
   ErrorPanel,
   Field,
+  FormError,
   Modal,
   Picker,
   Skeleton,
   RowMenu,
   SwitchRow,
 } from '../../components/ui';
-import { formatTime } from '../../lib/utils';
+import { ApiError } from '../../api/errors';
+import { formatTime, message } from '../../lib/utils';
 import { useUser } from '../auth/session';
 export function UsersPage() {
   const query = useResource<{ items: User[] }>('/users'),
@@ -167,9 +169,25 @@ export function UsersPage() {
 function UserForm({ user, close }: { user?: User; close: () => void }) {
   const [role, setRole] = useState(user?.org_role ?? 'member'),
     [disabled, setDisabled] = useState(user?.disabled ?? false);
-  const save = useAction(user ? 'User updated' : 'User created');
+  // Errors are said in the form, at the field they are about.
+  const save = useAction(user ? 'User updated' : 'User created', {
+    quietErrors: true,
+  });
+  const emailTaken =
+    !user && save.error instanceof ApiError && save.error.status === 409;
+  // The field the error is about takes the focus, so it is read and fixed.
+  const email = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (emailTaken) email.current?.focus();
+  }, [emailTaken]);
+  // An error is about what was sent: any edit clears it, also of the role
+  // and of the switch, which are not fields of the form.
+  const edited = () => {
+    if (save.error) save.reset();
+  };
   return (
     <form
+      onChange={edited}
       onSubmit={(event) => {
         event.preventDefault();
         if (save.isPending) return;
@@ -194,15 +212,34 @@ function UserForm({ user, close }: { user?: User; close: () => void }) {
         <input name="name" required defaultValue={user?.name} />
       </Field>
       {!user && (
-        <Field label="Email">
-          <input name="email" type="email" required autoComplete="username" />
-        </Field>
+        <>
+          <Field label="Email">
+            <input
+              ref={email}
+              name="email"
+              type="email"
+              required
+              autoComplete="username"
+              aria-invalid={emailTaken || undefined}
+              aria-describedby={emailTaken ? 'user-email-taken' : undefined}
+            />
+          </Field>
+          {emailTaken && (
+            <FormError id="user-email-taken">
+              A user with this email already exists. Use another email, or find
+              that user in the list.
+            </FormError>
+          )}
+        </>
       )}
       {user && <AccountName email={user.email} />}
       <Field label="Organization role">
         <Picker
           value={role}
-          onChange={(value) => setRole(value as User['org_role'])}
+          onChange={(value) => {
+            setRole(value as User['org_role']);
+            edited();
+          }}
           label="Organization role"
           options={[
             { value: 'member', label: 'Member' },
@@ -228,7 +265,17 @@ function UserForm({ user, close }: { user?: User; close: () => void }) {
         />
       </Field>
       {user && (
-        <SwitchRow label="Disabled" checked={disabled} onChange={setDisabled} />
+        <SwitchRow
+          label="Disabled"
+          checked={disabled}
+          onChange={(value) => {
+            setDisabled(value);
+            edited();
+          }}
+        />
+      )}
+      {save.error && !emailTaken && (
+        <FormError>{message(save.error)}</FormError>
       )}
       <div className="dialog-actions">
         <Button onClick={close}>Cancel</Button>

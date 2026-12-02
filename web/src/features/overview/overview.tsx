@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { counted } from '../../lib/utils';
 import { ArrowUpRight, ChevronRight, Radar } from 'lucide-react';
 import type { Cluster } from '../../api/types';
 import { useResource } from '../../lib/query';
@@ -14,9 +15,6 @@ import { SetupChecklist } from './setup';
 import { MyWork, NeedsYou } from './my-work';
 import { allowedCount, gateTiles, type Overview } from './model';
 import { AgentActivity } from './agents';
-
-const plural = (n: number, one: string, many = `${one}s`) =>
-  `${n.toLocaleString('en')} ${n === 1 ? one : many}`;
 
 function Heading() {
   return (
@@ -46,7 +44,7 @@ function GateTiles({ data }: { data: Overview }) {
         <h2 id="ov-gate-title">At the gate</h2>
         <span className="ov-count">
           {total
-            ? `${plural(total, 'statement')} in the last 24 hours`
+            ? `${counted(total, 'statement')} in the last 24 hours`
             : 'No statement reached the gate in 24 hours'}
         </span>
       </div>
@@ -79,7 +77,7 @@ function GateTiles({ data }: { data: Overview }) {
         <div
           className="ov-split"
           role="img"
-          aria-label={`Of ${total} statements in 24 hours: ${allowed} let through and did not fail, ${data.errors_24h} failed on the database, ${data.blocked_24h} stopped`}
+          aria-label={`Of ${counted(total, 'statement')} in 24 hours: ${allowed} let through and did not fail, ${data.errors_24h} failed on the database, ${data.blocked_24h} stopped`}
         >
           {allowed > 0 && (
             <i
@@ -168,7 +166,9 @@ function DatabaseHealth({ data }: { data: Overview }) {
         </ul>
       ) : (
         <p className="ov-calm">
-          All {plural(data.clusters_total, 'database')} answer the gate.
+          {data.clusters_total === 1
+            ? 'Your database answers the gate.'
+            : `All ${counted(data.clusters_total, 'database')} answer the gate.`}
         </p>
       )}
     </section>

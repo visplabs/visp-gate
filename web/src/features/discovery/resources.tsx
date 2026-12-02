@@ -21,7 +21,7 @@ import {
   Skeleton,
 } from '../../components/ui';
 import { useToast } from '../../components/ui/toast';
-import { message } from '../../lib/utils';
+import { counted, message } from '../../lib/utils';
 import { driftLabels, groupRegions } from './helpers';
 import { useDiscoveryPages } from './queries';
 import { ImportResource } from './import';
@@ -256,7 +256,7 @@ function ResourceResults({
           typeof queryKey[1] === 'string' &&
           queryKey[1].startsWith('/discovery'),
       });
-      if (succeeded) toast(`${succeeded} resources ignored`);
+      if (succeeded) toast(`${counted(succeeded, 'resource')} ignored`);
       if (firstError?.status === 'rejected')
         toast(message(firstError.reason), 'error');
     },

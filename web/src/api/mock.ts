@@ -490,7 +490,9 @@ export function createMockTransport({
       admin();
       if (method === 'GET') return { items: state.users };
       if (method === 'POST') {
-        if (state.users.some((user) => user.email === body.email))
+        // The server compares emails without case, as it stores them.
+        const email = String(body.email).toLowerCase();
+        if (state.users.some((user) => user.email.toLowerCase() === email))
           fail('conflict', 'Email already exists.', 409);
         const user: User = {
           id: crypto.randomUUID(),

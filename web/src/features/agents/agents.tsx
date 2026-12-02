@@ -22,7 +22,7 @@ import {
 } from '../../components/ui';
 import { CloudLabel } from '../../components/ui/cluster-heading';
 import { RelativeTime } from '../../components/ui/time';
-import { formatTime } from '../../lib/utils';
+import { counted, formatTime } from '../../lib/utils';
 import { useUser } from '../auth/session';
 import { InlineTime, SessionList } from './sessions';
 import { sessionPath } from './session-trail';
@@ -187,7 +187,13 @@ function Reach({
 }) {
   const first = clusters.get(agent.cluster_ids[0] ?? '');
   if (agent.cluster_ids.length !== 1)
-    return <>{`${agent.cluster_ids.length} databases`}</>;
+    return (
+      <>
+        {agent.cluster_ids.length
+          ? counted(agent.cluster_ids.length, 'database')
+          : 'No databases'}
+      </>
+    );
   return first ? (
     <span className="agent-reach-cell">
       <span className="identifier">{first.name}</span>
@@ -540,7 +546,7 @@ function AgentView({
             </Guardrail>
             <Guardrail
               title="Hourly budget"
-              state={`${agent.hourly_query_budget.toLocaleString('en')} queries / hour`}
+              state={`${counted(agent.hourly_query_budget, 'query', 'queries')} / hour`}
             >
               Each query counts, also a refused one. When the budget is used,
               the agent waits.
@@ -825,9 +831,12 @@ function TokenDialog({ path, onClose }: { path: string; onClose: () => void }) {
             );
           }}
         >
-          <Field label="Valid for" hint="1 to 90 days.">
+          <Field
+            label="Token lasts"
+            hint="After that it stops working; you can make a new one."
+          >
             <Picker
-              label="Valid for"
+              label="Token lasts"
               value={days}
               onChange={setDays}
               options={[

@@ -12,6 +12,7 @@ import {
 } from '../../components/ui';
 import { defaultPolicy } from '../../api/fixtures';
 import { localTlsSuggestion, tlsFailureHint } from '../../lib/tls';
+import { counted } from '../../lib/utils';
 export type ClusterDraft = Omit<
   Cluster,
   'id' | 'health' | 'my_access' | 'created_at' | 'updated_at'
@@ -85,10 +86,13 @@ export function ConnectionFields({
   draft,
   update,
   requirePassword = false,
+  adding = false,
 }: {
   draft: ClusterDraft;
   update: (values: Partial<ClusterDraft>) => void;
   requirePassword?: boolean;
+  /** A new cluster: its password is simply required, not re-entered. */
+  adding?: boolean;
 }) {
   const suggestion = localTlsSuggestion(draft.host, draft.tls_mode);
   return (
@@ -156,8 +160,8 @@ export function ConnectionFields({
         <Field
           label={requirePassword ? 'Password' : 'Rotate password (optional)'}
           hint={
-            requirePassword
-              ? 'Changing the connection endpoint requires re-entering the password'
+            requirePassword && !adding
+              ? 'Changing the connection endpoint requires re-entering the password.'
               : 'Write-only. Stored encrypted by the gateway.'
           }
         >
@@ -458,7 +462,12 @@ export function AddCluster({
         )}
         {step === 1 && (
           <>
-            <ConnectionFields draft={draft} update={update} requirePassword />
+            <ConnectionFields
+              draft={draft}
+              update={update}
+              requirePassword
+              adding
+            />
             <ConnectionTest draft={draft} />
           </>
         )}
@@ -478,9 +487,9 @@ export function AddCluster({
             <h3>Default safety policy</h3>
             <dl className="review-policy">
               <dt>Maximum rows</dt>
-              <dd>{policy.max_rows.toLocaleString()}</dd>
+              <dd>{counted(policy.max_rows, 'row')}</dd>
               <dt>Statement timeout</dt>
-              <dd>{policy.statement_timeout_ms / 1000} seconds</dd>
+              <dd>{counted(policy.statement_timeout_ms / 1000, 'second')}</dd>
               <dt>Writes</dt>
               <dd>
                 {policy.allow_writes ? 'Allowed with approval' : 'Disabled'}

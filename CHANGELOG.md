@@ -119,6 +119,15 @@ change the API and storage schema; migrations run automatically at startup.
   nor a space typed last, and Tab from the open list goes to the next
   control.
   "JSON details" stays on one line.
+- Wording: "1 grant", "1 second", "1 row", "1 unsaved change" and "This
+  change takes effect" in the singular, wherever a count is said; "Your
+  database answers the gate"; the policy review names each setting with its
+  unit instead of "max rows 50 49"; an agent's request says "Your agent …
+  asked for this", and "or withdraw it" is said only to the person who can;
+  the connect wizard, the new-token dialog and Add cluster describe their
+  own buttons and fields. Avatar initials are capitals, from the first and
+  last word. A taken email is said at the email field, which takes the
+  focus and is marked; an error in the form clears when you edit it.
 
 ## [0.2.3] - 2026-12-01
 

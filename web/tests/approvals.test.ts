@@ -789,6 +789,10 @@ describe('the approval review as a decision', () => {
     expect(title({}, { ...live, mine: true })).toBe(
       'You asked for this: you cannot approve it',
     );
+    // The owner of the agent did not ask; the agent did, for them.
+    expect(title({ agent }, { ...live, mine: true })).toBe(
+      'Your agent support-assistant asked for this: you cannot approve it',
+    );
     expect(title({}, { ...live, admin: false })).toBe(
       'Waiting for a cluster admin',
     );
@@ -815,6 +819,18 @@ describe('the approval review as a decision', () => {
       'Unknown whether it ran',
     );
     expect(title({ status: 'withdrawn' })).toBe('Withdrawn by the requester');
+  });
+
+  it('offers to withdraw only to the person who may withdraw', () => {
+    const detail = (viewer: Viewer) =>
+      nextStep(request({ status: 'approved' }), viewer).detail;
+    // The reviewer may run it, but only the requester may withdraw it.
+    expect(detail({ ...live, canExecute: true })).toBe(
+      'Run it before it expires.',
+    );
+    expect(
+      detail({ ...live, mine: true, canExecute: true, canWithdraw: true }),
+    ).toBe('Run it before it expires, or withdraw it.');
   });
 
   it('shows a verdict only for a decision, from the shared mapper', () => {

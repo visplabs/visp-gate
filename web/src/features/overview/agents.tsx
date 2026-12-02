@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { counted } from '../../lib/utils';
 import { Bot, ChevronRight, Plus } from 'lucide-react';
 import { useMemo } from 'react';
 import type { Agent, AgentSession, Cluster, Page } from '../../api/types';
@@ -20,9 +21,6 @@ export const AGENT_CAP = 4;
 /** The agents list as the overview reads it: one page, shared with the
  * names in Recent activity. */
 export const AGENTS_PATH = '/agents?limit=200';
-
-const plural = (n: number, one: string, many = `${one}s`) =>
-  `${n.toLocaleString('en')} ${n === 1 ? one : many}`;
 
 /** The newest session of one agent, as `GET /agents/:id/sessions` gives it. */
 function LastSession({ agent }: { agent: Agent }) {
@@ -62,7 +60,7 @@ function LastSession({ agent }: { agent: Agent }) {
         )}
       </span>
       <span className="ov-agent-session-what">
-        {plural(session.steps, 'step')}
+        {counted(session.steps, 'step')}
         {session.refusals > 0 && `, ${session.refusals} refused`}
         {session.first_task && (
           <>
@@ -109,7 +107,7 @@ function AgentRow({
             <EnvBadge environment={only.environment} />
           </span>
         ) : (
-          <span>{plural(agent.cluster_ids.length, 'database')}</span>
+          <span>{counted(agent.cluster_ids.length, 'database')}</span>
         )}
         <span className="ov-owner">{levelText[agent.max_level]}</span>
       </div>
@@ -184,8 +182,9 @@ export function AgentActivity() {
           </ul>
           {more && (
             <Link className="ov-more" to="/agents">
-              All {listed.length}
-              {agents.data?.next_cursor ? '+' : ''} agents
+              {agents.data?.next_cursor
+                ? `All ${listed.length}+ agents`
+                : `All ${counted(listed.length, 'agent')}`}
               <ChevronRight size={14} aria-hidden />
             </Link>
           )}

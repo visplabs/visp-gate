@@ -45,6 +45,10 @@ export const formatTime = (value: string | null) => {
     ? 'Invalid Date'
     : timeFormat(readPreferences().timezone === 'utc').format(date);
 };
+/** "1 grant", "3 grants": a number with its noun in the right form. */
+export function counted(n: number, one: string, many = `${one}s`): string {
+  return `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+}
 export function message(error: unknown): string {
   if (
     error instanceof ApiError &&
@@ -109,3 +113,24 @@ export function csvCell(value: unknown): string {
       : text;
   return `"${safe.replaceAll('"', '""')}"`;
 }
+/** Up to two capitals for an avatar: the first letters of the first and
+ * last words ("Mary Jane Watson" is MW), whole characters (an emoji or an
+ * accented letter is not cut, a ligature is read as its letters), never a
+ * bracket or a quote before the name, upper-cased one by one ("ßen" stays
+ * one letter); "?" when there is no name. */
+export const initials = (name: string) => {
+  const first = (word: string) => {
+    const letter =
+      Array.from(word).find((character) =>
+        /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(character),
+      ) ?? '';
+    const upper = letter.toUpperCase();
+    // Some letters become two when upper-cased (ß is SS).
+    return Array.from(upper).length === 1 ? upper : letter;
+  };
+  // Composed first: "é" written as e + accent is one letter, "ﬁ" is f, i.
+  const letters = name.normalize('NFKC').split(/\s+/).map(first);
+  const words = letters.filter(Boolean);
+  if (!words.length) return '?';
+  return words.length === 1 ? words[0]! : words[0]! + words[words.length - 1]!;
+};

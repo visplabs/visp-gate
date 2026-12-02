@@ -13,6 +13,7 @@ import type {
 import { useResource } from '../../lib/query';
 import { setupSteps } from '../../lib/workspace';
 import { Button, ErrorPanel, Skeleton } from '../../components/ui';
+import { counted } from '../../lib/utils';
 
 /** A new workspace's guided path. All completion evidence comes from API
  * data; nothing is checked off locally. It leads the page until every step
@@ -181,7 +182,9 @@ export function SetupChecklist() {
         aria-expanded={all}
         onClick={() => setAll(!all)}
       >
-        {all ? 'Show the next step only' : `Show all ${steps.length} steps`}
+        {all
+          ? 'Show the next step only'
+          : `Show all ${counted(steps.length, 'step')}`}
       </button>
     </section>
   );

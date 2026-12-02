@@ -9,8 +9,9 @@ import {
   Skeleton,
   Switch,
 } from '../../components/ui';
-import { isCidr } from '../../lib/utils';
+import { counted, isCidr } from '../../lib/utils';
 import {
+  POLICY_LABELS,
   environmentPolicy,
   millisecondsFromSeconds,
   policySummary,
@@ -227,32 +228,32 @@ function PolicyForm({
           <h3>Read limits</h3>
           {numeric(
             'max_rows',
-            'Maximum result rows',
+            POLICY_LABELS.max_rows,
             'The gateway caps each read result.',
             'rows',
           )}
           {numeric(
             'statement_timeout_ms',
-            'Statement timeout',
+            POLICY_LABELS.statement_timeout_ms,
             'Cancel a query that exceeds this time.',
             'seconds',
           )}
           {numeric(
             'lock_timeout_ms',
-            'Lock timeout',
+            POLICY_LABELS.lock_timeout_ms,
             'Stop waiting for a lock before the statement timeout.',
             'seconds',
           )}
           {numeric(
             'max_cost',
-            'Maximum EXPLAIN cost',
+            POLICY_LABELS.max_cost,
             'Leave blank to disable the read cost gate.',
             'cost',
             true,
           )}
           {numeric(
             'max_concurrent_queries',
-            'Concurrent queries per node',
+            POLICY_LABELS.max_concurrent_queries,
             'Limit simultaneous upstream queries.',
             'queries',
           )}
@@ -261,22 +262,22 @@ function PolicyForm({
           <h3>Writes</h3>
           {toggle(
             'allow_writes',
-            'Allow writes',
+            POLICY_LABELS.allow_writes,
             'Enable data changes on this cluster.',
           )}
           {toggle(
             'require_approval_for_writes',
-            'Require approval for writes',
+            POLICY_LABELS.require_approval_for_writes,
             'A second person must review each write.',
           )}
           {toggle(
             'allow_ddl',
-            'Allow DDL',
+            POLICY_LABELS.allow_ddl,
             'Permit changes to database structure.',
           )}
           {numeric(
             'max_affected_rows',
-            'Maximum affected rows',
+            POLICY_LABELS.max_affected_rows,
             'Roll back writes that exceed this limit.',
             'rows',
           )}
@@ -291,7 +292,7 @@ function PolicyForm({
           <h3>Routing</h3>
           {toggle(
             'route_reads_to_replica',
-            'Route reads to a healthy replica',
+            POLICY_LABELS.route_reads_to_replica,
             'Use an available read replica for read queries.',
           )}
         </section>
@@ -299,12 +300,12 @@ function PolicyForm({
           <h3>Data protection</h3>
           {patterns(
             'masked_columns',
-            'Masked columns',
+            POLICY_LABELS.masked_columns,
             'Patterns: email, users.ssn, *.password*',
           )}
           {patterns(
             'blocked_tables',
-            'Blocked tables',
+            POLICY_LABELS.blocked_tables,
             'Patterns: secrets.*, audit_trail',
           )}
         </section>
@@ -312,7 +313,7 @@ function PolicyForm({
           <h3>Network</h3>
           {patterns(
             'allowed_cidrs',
-            'Allowed CIDRs',
+            POLICY_LABELS.allowed_cidrs,
             'These CIDRs intersect with the organization allowlist. Empty uses the organization rule.',
           )}
         </section>
@@ -320,7 +321,7 @@ function PolicyForm({
       {admin && diff.length > 0 && (
         <div className="save-bar">
           <span>
-            {diff.length} unsaved changes
+            {counted(diff.length, 'unsaved change')}
             {invalid ? ' · Check limits and CIDRs' : ''}
           </span>
           <div className="inline">
@@ -341,7 +342,7 @@ function PolicyForm({
         title={diff.length ? 'Save policy changes?' : 'Save reviewed policy?'}
         description={
           diff.length
-            ? `These ${diff.length} changes take effect for new queries on ${cluster.name}.`
+            ? `${diff.length === 1 ? 'This change takes' : `These ${diff.length} changes take`} effect for new queries on ${cluster.name}.`
             : `Record your review of the current safety policy on ${cluster.name}.`
         }
         busy={save.isPending}
@@ -359,9 +360,14 @@ function PolicyForm({
         <div className="policy-diff">
           {diff.map((key) => (
             <div key={key}>
-              <strong>{key.replaceAll('_', ' ')}</strong>
-              <del>{displayPolicyValue(key, baseline[key])}</del>
-              <ins>{displayPolicyValue(key, draft[key])}</ins>
+              <strong>{POLICY_LABELS[key]}</strong>
+              <span className="policy-diff-values">
+                <span className="sr-only">from </span>
+                <del>{displayPolicyValue(key, baseline[key])}</del>
+                <span aria-hidden="true"> → </span>
+                <span className="sr-only"> to </span>
+                <ins>{displayPolicyValue(key, draft[key])}</ins>
+              </span>
             </div>
           ))}
         </div>
@@ -375,7 +381,13 @@ function displayPolicyValue(
   value: Policy[keyof Policy],
 ): string {
   if (key.endsWith('_ms') && typeof value === 'number')
-    return `${value / 1000} seconds`;
+    return counted(value / 1000, 'second');
+  if (typeof value === 'number' && Number.isFinite(value))
+    return key === 'max_rows' || key === 'max_affected_rows'
+      ? counted(value, 'row')
+      : key === 'max_concurrent_queries'
+        ? counted(value, 'query', 'queries')
+        : value.toLocaleString('en-US');
   if (Array.isArray(value)) return value.join(', ') || 'None';
   return value === null
     ? 'Not set'

@@ -22,7 +22,13 @@ import {
 } from '../../components/ui';
 import { DateRange, inDateRange } from '../../components/ui/date-range';
 import { RelativeTime } from '../../components/ui/time';
-import { csvCell, download, formatTime, message } from '../../lib/utils';
+import {
+  counted,
+  csvCell,
+  download,
+  formatTime,
+  message,
+} from '../../lib/utils';
 import { dayLabel } from '../../lib/activity';
 import {
   actionNames,
@@ -281,7 +287,7 @@ export function AuditPage() {
           ? 'Loading events…'
           : !query.data
             ? 'Count unavailable.'
-            : `${items.length} matching of ${loaded.length} loaded events. Export includes these rows only.`}
+            : `${items.length} matching of ${counted(loaded.length, 'loaded event')}. Export includes these rows only.`}
         <span id="audit-action-help">
           {actionScope(actionFilter, {
             more: query.hasNextPage,

@@ -14,7 +14,7 @@ import {
   Badge,
   RowMenu,
 } from '../../components/ui';
-import { formatTime } from '../../lib/utils';
+import { counted, formatTime } from '../../lib/utils';
 export function GrantsTable({
   items,
   onAdd,
@@ -35,8 +35,8 @@ export function GrantsTable({
     <>
       <div className="section-toolbar">
         <span className="muted">
-          {items.length} grants · Project grants apply to all clusters in that
-          project
+          {counted(items.length, 'grant')} · Project grants apply to all
+          clusters in that project
         </span>
         {selection.length > 0 && (
           <Button variant="danger" onClick={() => setBulk(true)}>

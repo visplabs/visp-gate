@@ -2,7 +2,7 @@ import type { QueryResult } from '../../api/types';
 import { Button } from '../../components/ui';
 import { presentCell } from '../../lib/result-presentation';
 import { resultCsv, resultJson } from '../../lib/result-export';
-import { cellText, download } from '../../lib/utils';
+import { cellText, counted, download } from '../../lib/utils';
 
 /** What the write returned; the interactive grid stays in the console. */
 export function ApprovalResult({ result }: { result: QueryResult }) {
@@ -12,7 +12,7 @@ export function ApprovalResult({ result }: { result: QueryResult }) {
         <strong>
           {result.affected_rows !== null
             ? `${result.affected_rows.toLocaleString()} ${result.affected_rows === 1 ? 'row' : 'rows'} affected.`
-            : `${result.rows.length.toLocaleString()} fetched rows.`}
+            : `${counted(result.rows.length, 'fetched row')}.`}
         </strong>{' '}
         <span className="muted">
           {result.elapsed_ms} ms on the {result.routed_to}.

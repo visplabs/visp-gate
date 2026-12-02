@@ -34,6 +34,7 @@ import { SessionRecovery } from './session-recovery';
 import { PopoverLayerContext } from '../lib/popover-layer';
 import { useMedia } from '../lib/media';
 import { modifierLabel } from '../lib/platform';
+import { initials } from '../lib/utils';
 import {
   AccountName,
   Button,
@@ -382,11 +383,7 @@ export function Shell() {
               <Dropdown.Root modal={false}>
                 <Dropdown.Trigger asChild>
                   <button className="avatar" aria-label="User menu">
-                    {user?.name
-                      .split(' ')
-                      .map((part) => part[0])
-                      .join('')
-                      .slice(0, 2)}
+                    {initials(user?.name ?? '')}
                   </button>
                 </Dropdown.Trigger>
                 <Dropdown.Portal container={popoverLayer}>

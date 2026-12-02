@@ -136,6 +136,14 @@ textarea:hover:not(:disabled),
 .select:hover {
   border-color: var(--rule);
 }
+/* A refused value shows in the field's border too, in ink: feedback is
+   neutral, and the message beside it says what is wrong. */
+input[aria-invalid='true'],
+input[aria-invalid='true']:hover,
+textarea[aria-invalid='true'],
+textarea[aria-invalid='true']:hover {
+  border-color: var(--ink);
+}
 input::placeholder,
 textarea::placeholder {
   color: var(--label-secondary);
@@ -1994,6 +2002,9 @@ body {
 .console-results:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: -2px;
+}
+.policy-diff-values {
+  display: block;
 }
 /* "JSON details" stays on one line; the expanded JSON has its own width. */
 .audit-details > summary {

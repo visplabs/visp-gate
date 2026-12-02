@@ -550,3 +550,86 @@ describe('D09: the audit action filter', () => {
     );
   });
 });
+
+import { counted, initials } from '../src/lib/utils';
+import { verifyRefusal } from '../src/lib/audit';
+import { testRefusal } from '../src/features/admin/notices';
+import { policySummary } from '../src/lib/policy';
+import { GateAnswers } from '../src/features/agents/connect';
+import { ApprovalResult } from '../src/features/approvals/result';
+import type { QueryResult } from '../src/api/types';
+import { defaultPolicy } from '../src/api/fixtures';
+
+describe('D25 and D28: words', () => {
+  it('counts in the right form', () => {
+    expect(counted(1, 'grant')).toBe('1 grant');
+    expect(counted(3, 'grant')).toBe('3 grants');
+    expect(counted(1200, 'query', 'queries')).toBe('1,200 queries');
+    expect(counted(0, 'row')).toBe('0 rows');
+  });
+  it('says one database of an agent in the singular', () => {
+    // The owner lost access to the agent's only database: one, not named.
+    const answers = renderToStaticMarkup(
+      <GateAnswers level="read" databases={[]} unseen={1} />,
+    );
+    expect(answers).not.toContain('1 databases');
+    expect(answers).toContain('Reads on 1 database, within its row');
+    expect(
+      renderToStaticMarkup(
+        <GateAnswers level="read" databases={[]} unseen={2} />,
+      ),
+    ).toContain('Reads on 2 databases, within their row');
+  });
+  it('says one fetched row in the singular', () => {
+    const fetched = (rows: unknown[][]) =>
+      renderToStaticMarkup(
+        <ApprovalResult
+          result={
+            {
+              columns: [],
+              rows,
+              affected_rows: null,
+              truncated: false,
+              elapsed_ms: 4,
+              routed_to: 'primary',
+            } as unknown as QueryResult
+          }
+        />,
+      );
+    expect(fetched([[1]])).toContain('1 fetched row.');
+    expect(fetched([[1], [2]])).toContain('2 fetched rows.');
+  });
+  it('says one second in the singular when asked to wait', () => {
+    const wait = (seconds: number) =>
+      new ApiError('rate_limited', 'x', 429, { retry_after_seconds: seconds });
+    expect(verifyRefusal(wait(1))).toBe(
+      'Too many checks. Try again in 1 second.',
+    );
+    expect(testRefusal(wait(1))).toBe(
+      'Too many test notices. Try again in 1 second.',
+    );
+    expect(
+      policySummary({ ...defaultPolicy('development'), max_rows: 1 }),
+    ).toContain('Reads return at most 1 row.');
+  });
+  it('upper-cases avatar initials', () => {
+    expect(initials('Demo reviewer')).toBe('DR');
+    expect(initials('alex')).toBe('A');
+    expect(initials('  Jordan   Lee ')).toBe('JL');
+    // First and last word, whole characters, one letter each.
+    expect(initials('Mary Jane Watson')).toBe('MW');
+    expect(initials('😀 smile')).toBe('😀S');
+    expect(initials('ßen ali')).toBe('ßA');
+    // A ligature is its letters; an accent written apart is kept.
+    expect(initials('ﬁona x')).toBe('FX');
+    expect(initials('e\u0301lodie durand')).toBe('ÉD');
+    // A bracket or a quote before the name is no initial.
+    expect(initials('(Contractor) Chris Poe')).toBe('CP');
+    expect(initials('- -')).toBe('?');
+    expect(initials('élodie durand')).toBe('ÉD');
+    expect(initials('李 小龙')).toBe('李小');
+    expect(initials('admin@visp.dev')).toBe('A');
+    expect(initials('')).toBe('?');
+    expect(initials('   ')).toBe('?');
+  });
+});

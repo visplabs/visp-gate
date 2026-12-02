@@ -6,7 +6,7 @@ import type { QueryResult } from '../../api/types';
 import { useMedia } from '../../lib/media';
 import { Button, Badge, Modal, Tip } from '../../components/ui';
 import { presentCell, sampleWidths } from '../../lib/result-presentation';
-import { cellText, download, message } from '../../lib/utils';
+import { cellText, counted, download, message } from '../../lib/utils';
 import { useToast } from '../../components/ui/toast';
 import { usePopoverLayer } from '../../lib/popover-layer';
 import {
@@ -659,11 +659,11 @@ export const Results = memo(function Results({
         {result.truncated && (
           <span className="warning-text">
             <span className="status-long">
-              Showing first {result.row_count} rows — limit set by policy.
-              Narrow the query to see other rows.
+              Showing first {counted(result.row_count, 'row')} — limit set by
+              policy. Narrow the query to see other rows.
             </span>
             <span className="status-short">
-              First {result.row_count.toLocaleString()} rows (policy limit)
+              First {counted(result.row_count, 'row')} (policy limit)
             </span>
           </span>
         )}
