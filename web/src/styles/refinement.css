@@ -564,6 +564,14 @@ textarea::placeholder {
   border: 0;
   background: transparent;
 }
+/* On a phone the search is an icon alone: a whole touch target. */
+@media (max-width: 600px) {
+  .topbar .search-trigger {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+}
 .avatar {
   width: 28px;
   height: 28px;

@@ -2875,11 +2875,15 @@ test('D11: every way to the list keeps the choice; only a choice changes it', as
   await go(page, '/history');
   await sidebarClusters(page).click();
   await expect(page).toHaveURL(new RegExp(`project_id=${platform}`));
-  // The command palette's Clusters.
+  // The command palette's Clusters. (It closes when another page opens, so
+  // it is opened once History is there.)
   await go(page, '/history');
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Query history' }),
+  ).toBeVisible();
   await page.keyboard.press('Control+k');
   await page
-    .getByRole('textbox', { name: 'Search pages and clusters' })
+    .getByRole('combobox', { name: 'Search pages and clusters' })
     .fill('Clusters');
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(new RegExp(`project_id=${platform}`));
@@ -4612,4 +4616,246 @@ test('D23: the help page goes back where the reader came from, and says so', asy
   // It says where it goes.
   await page.goto('/help/architecture');
   await expect(back).toHaveText('Back to the console');
+});
+
+test('D24: the command palette opens empty and gives focus back on Escape', async ({
+  page,
+}) => {
+  await signIn(page);
+  // Nothing has focus: the palette opens from the keyboard alone.
+  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await page.keyboard.press('Control+k');
+  const input = page.getByLabel('Search pages and clusters');
+  await input.fill('zzz');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.search-trigger')).toBeFocused();
+  await page.locator('.search-trigger').click();
+  await expect(input).toHaveValue('');
+  // The shortcut closes it too, and the focus is back where it was.
+  await page.keyboard.press('Control+k');
+  await expect(input).toBeHidden();
+  await expect(page.locator('.search-trigger')).toBeFocused();
+});
+
+test('D24: choosing a page from the palette lands on that page’s heading', async ({
+  page,
+}) => {
+  await signIn(page);
+  // A control on the page had the focus, and goes with the page.
+  await page.getByRole('link', { name: /^Open console/ }).focus();
+  await page.keyboard.press('Control+k');
+  const input = page.getByLabel('Search pages and clusters');
+  await input.fill('History');
+  await page.keyboard.press('Enter');
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Query history' }),
+  ).toBeFocused();
+  // Opened again, it is empty.
+  await page.keyboard.press('Control+k');
+  await expect(input).toHaveValue('');
+  await page.keyboard.press('Escape');
+});
+
+test('D24: the palette is a combobox with a list of options and a count', async ({
+  page,
+}) => {
+  await signIn(page);
+  await page.keyboard.press('Control+k');
+  const input = page.getByRole('combobox', {
+    name: 'Search pages and clusters',
+  });
+  await input.fill('History');
+  await expect(
+    page.getByRole('listbox', { name: 'Commands' }).getByRole('option', {
+      name: 'History',
+      exact: true,
+    }),
+  ).toHaveAttribute('aria-selected', 'true');
+  await expect(
+    page.getByRole('status').filter({ hasText: /result/ }),
+  ).toHaveText(/^\d+ results?$/);
+  const axe = await new AxeBuilder({ page })
+    .include('.palette-dialog')
+    .withTags(['wcag2a', 'wcag2aa'])
+    .analyze();
+  expect(axe.violations.map((violation) => violation.id)).toEqual([]);
+});
+
+test('D24: a dialog whose opener is gone gives the focus to a stable place', async ({
+  page,
+}) => {
+  await signIn(page);
+  // From the user menu (gone once an item is chosen).
+  await page.getByRole('button', { name: 'User menu' }).click();
+  await page.getByRole('menuitem', { name: /Change password/ }).click();
+  await expect(
+    page.getByRole('dialog', { name: 'Change password' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'User menu' })).toBeFocused();
+  // From the user menu while it is open: Ctrl K, then Escape.
+  await page.getByRole('button', { name: 'User menu' }).click();
+  await page.keyboard.press('Control+k');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('body')).not.toBeFocused();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe(
+    'BODY',
+  );
+});
+
+test('D24: the palette does not open over another dialog, and closes with Back', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/clusters');
+  await page.getByRole('button', { name: 'Add cluster' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('combobox', { name: 'Project', exact: true }).click();
+  await page.keyboard.press('Control+k');
+  // (The open select hides the rest from the accessibility tree.)
+  await expect(page.locator('[role="dialog"]')).toHaveCount(1);
+  await expect(page.locator('.palette-dialog')).toHaveCount(0);
+  // Escape closes the select, then the dialog.
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+  // Back in the browser while it is open: the palette goes with the page.
+  await go(page, '/history');
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Query history' }),
+  ).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await expect(
+    page.getByRole('combobox', { name: 'Search pages and clusters' }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(page).not.toHaveURL(/\/history/);
+  await expect(page.locator('.palette-dialog')).toHaveCount(0);
+});
+
+test('D24: the palette opens on Audit and stays open when the page writes its own address', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/audit');
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Audit log' }),
+  ).toBeVisible();
+  // The action filter keeps its list of suggestions in the page, hidden;
+  // a hidden list is not an open one.
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('combobox', {
+    name: 'Search pages and clusters',
+  });
+  await expect(search).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.palette-dialog')).toHaveCount(0);
+  // The action filter writes the address once typing pauses; the palette
+  // opened in that pause is still the one in use.
+  await page
+    .getByRole('combobox', { name: 'Filter audit action' })
+    .fill('nothing.like.this');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+k');
+  await expect(search).toBeFocused();
+  await expect(page).toHaveURL(/action_start=nothing/);
+  // The page has answered the new address (behind the palette).
+  await expect(
+    page.getByText('No audit events match these filters'),
+  ).toBeAttached();
+  await expect(search).toBeVisible();
+  await expect(search).toBeFocused();
+});
+
+test('D24: another cluster chosen from the palette in the console takes the focus at its heading', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/console?cluster_id=${PRODUCTION}`);
+  await consoleReady(page);
+  await editor(page).click();
+  await page.keyboard.press('Control+k');
+  await page.getByLabel('Search pages and clusters').fill('orders-replica');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(new RegExp(`cluster_id=${POSTGRES}`));
+  // The console of the other cluster has loaded: the focus is still on
+  // its heading, not on the page itself.
+  await expect(editor(page)).toHaveCount(1);
+  await consoleReady(page);
+  await page.waitForTimeout(500);
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'orders-replica' }),
+  ).toBeFocused();
+});
+
+test('D24: the palette does not open over an open select on a page', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, '/history');
+  const cluster = page.getByRole('combobox', { name: 'Cluster' });
+  await cluster.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('zz');
+  // The keys are not lost in a palette that cannot take them.
+  await expect(page.locator('.palette-dialog')).toHaveCount(0);
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  // The select gives the focus back to its field a moment after it closes.
+  await expect(cluster).toBeFocused();
+  await page.keyboard.press('Control+k');
+  const input = page.getByRole('combobox', {
+    name: 'Search pages and clusters',
+  });
+  await expect(input).toBeFocused();
+  // A search that finds nothing is said, not only shown.
+  await page.keyboard.type('zzzz');
+  await expect(
+    page.getByRole('status').filter({ hasText: 'No matches' }),
+  ).toHaveCount(1);
+});
+
+test('D24: the palette opens over the suggestions of the field being typed in', async ({
+  page,
+}) => {
+  const input = page.getByRole('combobox', {
+    name: 'Search pages and clusters',
+  });
+  await signIn(page);
+  // The SQL editor's completions: the keyboard stays in the editor.
+  await go(page, `/console?cluster_id=${PRODUCTION}`);
+  await consoleReady(page);
+  await editor(page).click();
+  await page.keyboard.type('SEL');
+  await expect(page.locator('.cm-tooltip-autocomplete')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await expect(input).toBeFocused();
+  await page.keyboard.type('History');
+  await expect(input).toHaveValue('History');
+  await page.keyboard.press('Escape');
+  await expect(input).toBeHidden();
+  // The Audit action filter's suggestions: the keyboard stays in the field.
+  await go(page, '/audit');
+  const filter = page.getByRole('combobox', { name: 'Filter audit action' });
+  await filter.fill('auth');
+  await expect(
+    page.getByRole('listbox', { name: 'Audit actions' }),
+  ).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await expect(input).toBeFocused();
+  await page.keyboard.type('History');
+  await expect(input).toHaveValue('History');
+});
+
+test('D24: on a phone the search button is a whole touch target', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  const box = (await page.locator('.search-trigger').boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(44);
 });

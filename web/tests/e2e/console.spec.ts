@@ -160,11 +160,11 @@ test('schema, policy, health, command palette and themes work', async ({
   await expect(page.getByText('Safety policy saved')).toBeVisible();
   await page.keyboard.press('Control+k');
   await page
-    .getByRole('textbox', { name: 'Search pages and clusters' })
+    .getByRole('combobox', { name: 'Search pages and clusters' })
     .fill('History');
   await page
     .getByRole('dialog')
-    .getByRole('button', { name: 'History', exact: true })
+    .getByRole('option', { name: 'History', exact: true })
     .click();
   await expect(
     page.getByRole('heading', { name: 'Query history' }),

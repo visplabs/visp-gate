@@ -121,14 +121,18 @@ export function Shell() {
     changePassword = useAction('Password changed');
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      const dialog =
+      // Another dialog, or a list that holds the keyboard (an open select):
+      // no palette over it, where it could not take the keys. A list that
+      // only suggests for the field being typed in (the SQL editor's
+      // completions, Audit's action suggestions) leaves the keys with that
+      // field, so the palette opens.
+      const dialog = [
+        ...document.querySelectorAll('[role="dialog"]:not(.palette-dialog)'),
+      ].some((element) => element.getClientRects().length > 0);
+      const list =
         event.target instanceof Element &&
-        event.target.closest('[role="dialog"]');
-      if (
-        mobileOpen ||
-        (dialog && !dialog.classList.contains('palette-dialog'))
-      )
-        return;
+        !!event.target.closest('[role="listbox"]:not(#command-results)');
+      if (mobileOpen || dialog || list) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setCommand((value) => !value);
@@ -610,6 +614,10 @@ export function Shell() {
           open={password}
           onOpenChange={setPassword}
           title="Change password"
+          // Opened from the user menu, which is gone by then.
+          returnFocusTo={() =>
+            document.querySelector<HTMLElement>('[aria-label="User menu"]')
+          }
         >
           <form
             onSubmit={(event) => {

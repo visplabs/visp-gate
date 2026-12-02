@@ -219,6 +219,15 @@ change the API and storage schema; migrations run automatically at startup.
   page's back link returns to the console page you came from in the same
   browser tab, also after moving around its contents or to another
   document, and says "Open the console" when it was opened on its own.
+- The command palette opens with an empty search each time, and Escape puts
+  focus back on the control that opened it (the search button when it was
+  opened from the keyboard), not on the page itself; choosing a page puts
+  it on that page's heading. A dialog whose opener is gone (a menu item)
+  gives the focus to its own way back, or to the page. The palette does not
+  open over another dialog or an open list, closes when Back opens another
+  page but not when a page's filter updates its address, is a combobox
+  with a list of options that says how many it found (or that it found
+  none), and its button is a whole touch target on a phone.
 
 ## [0.2.3] - 2026-12-01
 

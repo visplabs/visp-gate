@@ -222,6 +222,7 @@ export function Modal({
   closeLabel = 'Close dialog',
   dismissible = true,
   initialFocus,
+  returnFocusTo,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -239,6 +240,8 @@ export function Modal({
   /** A selector for the element to focus on open, when the dialog was
    * opened to use it (such as a search box); the dialog itself otherwise. */
   initialFocus?: string;
+  /** Where focus goes on close when nothing had focus when it opened. */
+  returnFocusTo?: () => HTMLElement | null;
 }) {
   const stay = (event: Event) => {
     if (!dismissible) event.preventDefault();
@@ -246,15 +249,19 @@ export function Modal({
   const opener = useRef<{
     element: HTMLElement | null;
     fallback: HTMLElement | null;
+    recorded: boolean;
     page?: string;
-  }>({ element: null, fallback: null });
+  }>({ element: null, fallback: null, recorded: false });
   // Remember what had focus when the dialog opened: focus goes back there.
-  // Recorded during render, before the dialog moves focus into itself.
-  if (open && !opener.current.element) {
-    const element = openerOf(document.activeElement);
+  // Recorded once, during the render that opens it, before the dialog
+  // moves focus into itself (later renders would see its own field).
+  if (open && !opener.current.recorded) {
+    const element =
+      openerOf(document.activeElement) ?? returnFocusTo?.() ?? null;
     opener.current = {
       element,
       fallback: focusFallback(element),
+      recorded: true,
       page: pageOf(window.location),
     };
   }
@@ -282,22 +289,35 @@ export function Modal({
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const { element, fallback, page } = opener.current;
-            opener.current = { element: null, fallback: null };
-            // The dialog led to another page (a deleted cluster, Back): that
-            // page's heading takes the focus.
+            opener.current = { element: null, fallback: null, recorded: false };
+            // The dialog led to another page (a palette choice, a deleted
+            // cluster, Back): that page's heading takes the focus.
             if (page !== pageOf(window.location)) {
               focusPage({ take: true });
               return;
             }
-            // The control that opened the dialog may be gone (the confirmed
-            // action removed it): then the stable place of its own area,
-            // when the page has one and still shows it, or the page's
-            // heading.
-            const place = element?.isConnected
+            // The control that opened the dialog is gone or hidden (a menu
+            // item, a page left behind, a sidebar link a narrower window
+            // hides): the dialog's own way back, or the page, unless the
+            // page has already placed the focus itself.
+            const gone =
+              !element?.isConnected || element.getClientRects().length === 0;
+            const active = document.activeElement;
+            if (
+              gone &&
+              active &&
+              active !== document.body &&
+              active.isConnected &&
+              !(event.currentTarget as Element).contains(active)
+            )
+              return;
+            // First the stable place of the control's own area, when the
+            // page has one and still shows it.
+            const place = !gone
               ? element
               : fallback?.isConnected
                 ? fallback
-                : null;
+                : (returnFocusTo?.() ?? null);
             if (place) returnFocus(place, fallback);
             else focusPage();
           }}

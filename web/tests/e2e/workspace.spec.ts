@@ -65,12 +65,12 @@ test('command palette fuzzy actions, keyboard selection and shortcut help', asyn
   await signIn(page);
   await page.keyboard.press('Control+k');
   await page
-    .getByRole('textbox', { name: 'Search pages and clusters' })
+    .getByRole('combobox', { name: 'Search pages and clusters' })
     .fill('clstr');
   await expect(
     page
       .getByRole('dialog')
-      .getByRole('button', { name: 'Clusters', exact: true }),
+      .getByRole('option', { name: 'Clusters', exact: true }),
   ).toBeVisible();
   await page.keyboard.press('Enter');
   await expect(page.locator('h1')).toContainText('Clusters');
@@ -81,7 +81,7 @@ test('command palette fuzzy actions, keyboard selection and shortcut help', asyn
   await page.keyboard.press('Escape');
   await page.keyboard.press('Control+k');
   await page
-    .getByRole('textbox', { name: 'Search pages and clusters' })
+    .getByRole('combobox', { name: 'Search pages and clusters' })
     .fill('Add cluster');
   await page.keyboard.press('Enter');
   await expect(
