@@ -953,32 +953,37 @@
   gap: 8px;
 }
 
-/* Narrow: the list and the request are two views. */
-@media (max-width: 1023px) {
-  .ar-split {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .ar-page[data-view='list'] .ar-detail-pane,
-  .ar-page[data-view='detail'] .ar-list-pane,
-  .ar-page[data-view='detail'] .ar-tabs > .tabs {
-    display: none;
-  }
-  /* The page heading stays for screen readers; the request has its own. */
-  .ar-page[data-view='detail'] .ar-head {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  .ar-page[data-view='detail'] {
-    gap: 0;
-  }
-  .ar-header-top > .button.ghost:first-child {
-    margin-left: -8px;
-    gap: 4px;
-  }
+/* Stacked (the page is narrower than two readable panes, TWO_PANES in
+   approvals.tsx: the list would cut who asked and where): the list and the
+   request are two views. */
+.ar-page:not([data-view='split']) .ar-split {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ar-page[data-view='list'] .ar-detail-pane,
+.ar-page[data-view='detail'] .ar-list-pane,
+.ar-page[data-view='detail'] .ar-tabs > .tabs {
+  display: none;
+}
+/* The page heading stays for screen readers; the request has its own. */
+.ar-page[data-view='detail'] .ar-head {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* The list's filters are not behind an open request: no stop for the
+   keyboard there, and nothing to type into unseen. */
+.ar-page[data-view='detail'] .ar-filters {
+  display: none;
+}
+.ar-page[data-view='detail'] {
+  gap: 0;
+}
+.ar-page:not([data-view='split']) .ar-header-top > .button.ghost:first-child {
+  margin-left: -8px;
+  gap: 4px;
 }
 @media (max-width: 760px) {
   .ar-bar {
@@ -1057,11 +1062,11 @@
   }
 }
 /* Short screens: less chrome above the panes. */
-@media (max-height: 760px) and (min-width: 1024px) {
-  .ar-title-block p {
+@media (max-height: 760px) {
+  .ar-page[data-view='split'] .ar-title-block p {
     display: none;
   }
-  .ar-tabs > .tabs {
+  .ar-page[data-view='split'] .ar-tabs > .tabs {
     margin-bottom: 8px;
   }
 }

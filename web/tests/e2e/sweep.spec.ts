@@ -3552,3 +3552,249 @@ test('D12: pausing an agent is not shown as destructive', async ({ page }) => {
   const pause = page.getByRole('button', { name: 'Pause agent' });
   await expect(pause).not.toHaveClass(/\bdanger\b/);
 });
+
+const fits = (page: Page) =>
+  page.evaluate(
+    () =>
+      document.documentElement.scrollWidth <=
+      document.documentElement.clientWidth,
+  );
+
+test('V05: at 1024x768 the inbox is a list, then a full-width request', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await signIn(page);
+  await go(page, '/approvals?tab=all');
+  // Who asked and where are readable, not cut to nothing.
+  const cluster = page.locator('.ar-row-cluster').first();
+  await expect(cluster).toBeVisible();
+  expect((await cluster.boundingBox())!.width).toBeGreaterThan(60);
+  const list = page.locator('.ar-list-pane');
+  expect((await list.boundingBox())!.width).toBeGreaterThan(700);
+  await expect(page.locator('.ar-detail-pane')).toBeHidden();
+  await page.locator('.ar-row').first().click();
+  const detail = page.getByRole('region', { name: 'Query approval' });
+  await expect(detail).toBeVisible();
+  expect((await detail.boundingBox())!.width).toBeGreaterThan(700);
+  // The row that had the focus is hidden: the request's title has it.
+  await expect(detail.locator('.ar-title')).toBeFocused();
+  await expect(
+    detail.getByRole('button', { name: 'All requests' }),
+  ).toBeVisible();
+  expect(await fits(page)).toBe(true);
+});
+
+for (const [width, sidebar, two] of [
+  [1180, 'full', false],
+  [1280, 'full', false],
+  [1280, 'rail', true],
+  [1440, 'full', true],
+  [1179, 'rail', false],
+] as const)
+  test(`V05: two panes only when both are readable (${width}, sidebar ${sidebar})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await signIn(page);
+    if (sidebar === 'rail')
+      await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+    await go(page, '/approvals?tab=all');
+    await expect(page.locator('.ar-row').first()).toBeVisible();
+    await settled(page);
+    if (two) {
+      await expect(page.locator('.ar-detail-pane')).toBeVisible();
+      // In two panes, who asked and where still read whole.
+      const cut = await page
+        .locator('.ar-row-cluster')
+        .evaluateAll(
+          (cells) =>
+            cells.filter((cell) => cell.scrollWidth > cell.clientWidth + 1)
+              .length,
+        );
+      expect(cut).toBe(0);
+    } else await expect(page.locator('.ar-detail-pane')).toBeHidden();
+  });
+
+test('D29: Escape closes a request opened on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await go(page, `/approvals?tab=all&id=${MYSQL_PENDING}`);
+  await expect(
+    page.getByRole('region', { name: 'Query approval' }),
+  ).toBeVisible();
+  // The list behind it has loaded.
+  await expect(page.locator(`#row-${MYSQL_PENDING}`)).toBeAttached();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.ar-list-pane')).toBeVisible();
+  await expect(page).not.toHaveURL(/id=/);
+  // The row it came from has the focus again.
+  await expect(page.locator(`#row-${MYSQL_PENDING}`)).toBeFocused();
+});
+
+test('D29: Escape leaves the note first, and a dialog first', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await signIn(page, 'reviewer@visp.dev');
+  await go(page, '/approvals?tab=pending');
+  await page.locator('.ar-row').first().click();
+  const detail = page.getByRole('region', { name: 'Query approval' });
+  await expect(detail).toBeVisible();
+  const note = detail.getByLabel('Review note');
+  await note.fill('Checked the rows');
+  await note.press('Escape');
+  await expect(detail).toBeVisible();
+  await expect(note).not.toBeFocused();
+  await expect(note).toHaveValue('Checked the rows');
+  // A dialog over the request closes alone.
+  await detail.getByRole('button', { name: 'Approve and run' }).click();
+  const dialog = page.getByRole('dialog', {
+    name: 'Approve and run this write?',
+  });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(detail).toBeVisible();
+  await expect(page).toHaveURL(/id=/);
+});
+
+for (const [width, height] of [
+  [390, 844],
+  [1024, 768],
+] as const)
+  test(`D29: Tab from an open request never lands behind it (${width})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    await go(page, '/approvals?tab=all');
+    await page.locator('.ar-row').first().click();
+    const detail = page.getByRole('region', { name: 'Query approval' });
+    await expect(detail.locator('.ar-title')).toBeFocused();
+    const address = page.url();
+    // Every stop of the keyboard, both ways round: the filters of the
+    // list behind the request are not among them, so nothing typed
+    // reaches them.
+    const stops: string[] = [];
+    for (const key of ['Tab', 'Shift+Tab']) {
+      await detail.locator('.ar-title').focus();
+      for (let step = 0; step < 45; step++) {
+        await page.keyboard.press(key);
+        stops.push(
+          await page.evaluate(() => {
+            const at = document.activeElement;
+            return (
+              at?.getAttribute('aria-label') ||
+              at?.textContent?.trim().slice(0, 40) ||
+              at?.tagName ||
+              ''
+            );
+          }),
+        );
+      }
+    }
+    // The walk went all the way round: it met the request's own button
+    // more than once.
+    expect(
+      stops.filter((stop) => stop === 'All requests').length,
+    ).toBeGreaterThan(1);
+    expect(stops).not.toContain('Search loaded approvals');
+    expect(stops).not.toContain('Approval cluster');
+    expect(page.url()).toBe(address);
+    // Back in the list, the filters are there again.
+    await page.keyboard.press('Escape');
+    await expect(page.getByLabel('Search loaded approvals')).toBeVisible();
+    await expect(page.getByLabel('Approval cluster')).toBeVisible();
+  });
+
+test('D29: after Permalink, one press goes back to the list', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await go(page, '/approvals?tab=all');
+  const detail = page.getByRole('region', { name: 'Query approval' });
+  const list = page.locator('.ar-list-pane');
+  // A request that stays in its view (one that waits for a review).
+  const id = MYSQL_PENDING;
+  for (const leave of ['button', 'Escape'] as const) {
+    await page.locator(`#row-${id}`).click();
+    await expect(detail).toBeVisible();
+    await detail
+      .getByRole('link', { name: 'Permalink to this approval' })
+      .click();
+    // The link names the request alone; the page adds the view it is in.
+    await expect(page).toHaveURL(/tab=pending/);
+    await expect(detail).toBeVisible();
+    // The list of that view has loaded behind it.
+    await expect(page.locator(`#row-${id}`)).toBeAttached();
+    if (leave === 'button')
+      await detail.getByRole('button', { name: 'All requests' }).click();
+    else {
+      await detail.locator('.ar-title').focus();
+      await page.keyboard.press('Escape');
+    }
+    await expect(list).toBeVisible();
+    await expect(page).not.toHaveURL(/id=/);
+    await expect(page.locator(`#row-${id}`)).toBeFocused();
+  }
+});
+
+test('D29: Escape after Forward to a request goes back one step', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await go(page, '/approvals?tab=all');
+  const detail = page.getByRole('region', { name: 'Query approval' });
+  await page.locator('.ar-row').first().click();
+  await expect(detail).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.ar-list-pane')).toBeVisible();
+  await page.goForward();
+  await expect(detail).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.ar-list-pane')).toBeVisible();
+  await expect(page).not.toHaveURL(/id=/);
+  // The step forward is still there: Escape went back, it did not write
+  // a second list over the request.
+  await page.goForward();
+  await expect(detail).toBeVisible();
+});
+
+test('V05: Back from a request opened in the list returns to the list', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await signIn(page);
+  await go(page, '/approvals?tab=done');
+  await page
+    .getByRole('searchbox')
+    .or(page.getByLabel(/Search/))
+    .first()
+    .fill('a');
+  await expect(page).toHaveURL(/q=a/);
+  const row = page.locator('.ar-row').first();
+  const id = (await row.getAttribute('id'))!.replace('row-', '');
+  await row.click();
+  await expect(
+    page.getByRole('region', { name: 'Query approval' }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/approvals\?/);
+  await expect(page).not.toHaveURL(/id=/);
+  await expect(page).toHaveURL(/tab=done/);
+  await expect(page).toHaveURL(/q=a/);
+  await expect(page.locator('.ar-list-pane')).toBeVisible();
+  await expect(page.locator(`#row-${id}`)).toBeFocused();
+  // The request's own back button does the same, without a second entry.
+  await page.locator(`#row-${id}`).click();
+  await page
+    .getByRole('region', { name: 'Query approval' })
+    .getByRole('button', { name: 'All requests' })
+    .click();
+  await expect(page).not.toHaveURL(/id=/);
+  await page.goBack();
+  await expect(page).not.toHaveURL(/\/approvals/);
+});

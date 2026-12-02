@@ -172,6 +172,12 @@ change the API and storage schema; migrations run automatically at startup.
   the page's heading, not to the page as a whole.
   Revoke and Disable in a row's menu are red; Pause agent is not. A pressed
   button moves.
+- When the page is too narrow for two readable panes (1024 px, or 1280 px
+  with the full sidebar) Approvals shows the list, then the request at full
+  width, as on a phone; the two panes cut names and clusters to nothing.
+  Opening a request there is a step: Back and Escape return to the list,
+  with its view and search, and to the row; Escape in the review note
+  leaves the note first. The request's title takes the focus when it opens.
 
 ## [0.2.3] - 2026-12-01
 

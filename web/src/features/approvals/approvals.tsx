@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Link2, MessageSquarePlus, X } from 'lucide-react';
-import { Link, useSearchParams } from 'react-router-dom';
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Approval, Cluster, Page } from '../../api/types';
 import { request } from '../../api/client';
@@ -26,7 +31,7 @@ import { ExpiryTime, RelativeTime } from '../../components/ui/time';
 import { formatTime, message } from '../../lib/utils';
 import { relativeTime } from '../../lib/time';
 import { expiryLabel } from '../../lib/sql-diff';
-import { useMedia } from '../../lib/media';
+import { useMedia, useWidth } from '../../lib/media';
 import { RequestState } from './request-state';
 import {
   awaitsAction,
@@ -49,6 +54,17 @@ import { useRemembered, useRequestList } from './request-list';
 /** A request that does not exist, or that this person may not open. */
 const isMissing = (error: unknown) =>
   error instanceof ApiError && (error.status === 404 || error.status === 403);
+/** Two panes need this much room on the page (not in the window: the
+ * sidebar may be wide or a rail): below it the list would cut who asked and
+ * where, so the list and the request are two views. Until the page is
+ * measured, the window decides. */
+const TWO_PANES = 1100;
+const NARROW = '(max-width: 1279px)';
+/** Kept with the history step that opens a request from the list: the
+ * step before it is then known to be the list. */
+const FROM_LIST = { fromList: true };
+const openedFromList = (state: unknown) =>
+  !!state && typeof state === 'object' && 'fromList' in state;
 /** Short or narrow screens: the header scrolls away under a one-line
  * status, and the decision bar is one row with the note behind a button. */
 const COMPACT_DECISION = '(max-width: 760px), (max-height: 760px)';
@@ -59,9 +75,13 @@ const tabLabel = (tab: string) => tab.charAt(0).toUpperCase() + tab.slice(1);
 export function ApprovalsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [notes, setNotes] = useState<Record<string, string>>({});
-  // Below this width the list and the request are two views, not two panes.
-  const narrow = useMedia('(max-width: 1023px)'),
-    user = useUser();
+  const page = useRef<HTMLDivElement>(null);
+  const pageWidth = useWidth(page),
+    narrowWindow = useMedia(NARROW),
+    narrow = pageWidth === null ? narrowWindow : pageWidth < TWO_PANES,
+    user = useUser(),
+    navigate = useNavigate(),
+    location = useLocation();
   const counts = useResource<Page<Approval>>('/approvals?limit=50');
   const selected = searchParams.get('id');
   // A link that names a request but no view (the Permalink) opens the view
@@ -81,21 +101,33 @@ export function ApprovalsPage() {
     if (!arrivedIn) return;
     const next = new URLSearchParams(searchParams);
     next.set('tab', arrivedIn);
-    setSearchParams(next, { replace: true });
-  }, [arrivedIn, searchParams, setSearchParams]);
+    setSearchParams(next, { replace: true, state: location.state });
+  }, [arrivedIn, searchParams, setSearchParams, location.state]);
   const clusterFilter = searchParams.get('cluster_id') ?? 'all',
     typed = searchParams.get('q') ?? '',
     // Spaces alone are not a search, and spaces around one are not part
     // of it.
     search = typed.trim();
-  const update = (key: string, value: string | null) => {
+  const update = (
+    key: string,
+    value: string | null,
+    { push = false }: { push?: boolean } = {},
+  ) => {
     const next = new URLSearchParams(searchParams);
     if (!value || (value === 'all' && key !== 'tab')) next.delete(key);
     else next.set(key, value);
-    setSearchParams(next, { replace: true });
+    // The step that opens a request from the list says so, and keeps
+    // saying so while that step is rewritten in place.
+    setSearchParams(next, {
+      replace: !push,
+      state: push ? FROM_LIST : location.state,
+    });
   };
+  // Opening a request as its own view is a step Back undoes; in two panes
+  // a row is only a selection beside the list, and Back leaves the page.
   const setTab = (value: string) => update('tab', value),
-    setSelected = (value: string | null) => update('id', value);
+    setSelected = (value: string | null) =>
+      update('id', value, { push: !!value && narrow });
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
   const clusterId = clusterFilter === 'all' ? undefined : clusterFilter;
   const query = useRequestList(tab, clusterId);
@@ -169,8 +201,50 @@ export function ApprovalsPage() {
   const listPane = useRef<HTMLDivElement>(null);
   const back = () => {
     returnTo.current = selected;
-    setSelected(null);
+    // Opened from this list: go back the step that opened it, so Back in
+    // the browser does not open it again. Only that step knows the list
+    // is the one before it: a request reached another way (a link, the
+    // Permalink) is closed in place.
+    if (openedFromList(location.state) && view === 'detail') navigate(-1);
+    else setSelected(null);
   };
+  // On a narrow screen the request is a sheet over the list: Escape closes
+  // it, as it closes the other sheets, unless a dialog or menu is open.
+  const backRef = useRef(back);
+  useEffect(() => {
+    backRef.current = back;
+  });
+  useEffect(() => {
+    if (view !== 'detail') return;
+    const listener = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="menu"], [role="listbox"]',
+        )
+      )
+        return;
+      event.preventDefault();
+      // In a field (the review note), Escape first leaves the field.
+      const field =
+        event.target instanceof HTMLElement &&
+        event.target.closest('input, textarea, [contenteditable="true"]');
+      if (field) {
+        document.querySelector<HTMLElement>('.ar-title')?.focus();
+        return;
+      }
+      backRef.current();
+    };
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, [view]);
+  // Back in the browser from a request opened here: the row it came from.
+  const shown = useRef(selected);
+  useEffect(() => {
+    if (shown.current && !selected && !returnTo.current)
+      returnTo.current = shown.current;
+    shown.current = selected;
+  }, [selected]);
   useEffect(() => {
     if (selected || !returnTo.current) return;
     const row = document.getElementById(`row-${returnTo.current}`);
@@ -179,7 +253,7 @@ export function ApprovalsPage() {
     returnTo.current = null;
   }, [selected, view]);
   return (
-    <div className="ar-page" data-view={view}>
+    <div className="ar-page" data-view={view} ref={page}>
       <div className="ar-head">
         <div className="ar-title-block">
           <h1>Approvals</h1>
@@ -590,6 +664,16 @@ function Decision({
   setNote: (note: string) => void;
   refetch: () => Promise<Approval | undefined>;
 }) {
+  // The request opens as its own view (a click, a link, or the window
+  // narrowing with one open): its title takes the focus, as the row that
+  // had it is hidden. In two panes the focus stays in the list.
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!narrow) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || !active.checkVisibility())
+      title.current?.focus();
+  }, [narrow]);
   const id = data.id;
   const [confirming, setConfirmingState] = useState<
     'execute' | 'run' | 'withdraw' | null
@@ -751,7 +835,7 @@ function Decision({
           </span>
         </div>
         {/* Focus lands here when the control that opened a dialog is gone. */}
-        <h2 className="ar-title" tabIndex={-1} data-focus-target>
+        <h2 className="ar-title" tabIndex={-1} data-focus-target ref={title}>
           {step.title}
         </h2>
         <p className="ar-next">{step.detail}</p>

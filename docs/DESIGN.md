@@ -199,8 +199,14 @@ view.
   explanation and control with units (seconds in the UI, milliseconds to the
   API). Rows that differ from the environment default show _Customized_ and
   _Reset to default_; a save bar appears only with unsaved changes.
-- **Approvals** is a two-pane inbox on desktop with segmented filters and counts;
-  phones open the request as a full-screen sheet with sticky actions. Counts
+- **Approvals** is a two-pane inbox on a wide screen with segmented filters
+  and counts (Pending, Approved, Done, Mine, All; Done holds the requests
+  that ran, failed, or were rejected, withdrawn or expired). When the page
+  is narrower than two readable panes (1100 px of page, so the sidebar's
+  width counts), the list and the request are two views: opening a request
+  is a step that Back and Escape undo (Escape leaves a field first), and its
+  title takes the focus. Phones open the request as a full-screen sheet
+  with sticky actions. Counts
   cover loaded requests, and the page says so. A request an agent asked for
   shows a robot outline instead of initials and says "Asked by agent _name_ for
   _owner_". _What changes_ shows the dry run: the count, how the approval is
