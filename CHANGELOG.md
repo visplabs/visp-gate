@@ -7,6 +7,13 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+### Fixed
+
+- In History, the two buttons in an expanded row ("Link to query" and "Open
+  in console") line up with a gap between them, and the expanded SQL uses the
+  full width of its cell. A long error message in an expanded row wraps
+  inside its cell instead of running across the other columns.
+
 ## [0.2.3] - 2026-12-01
 
 ### Added

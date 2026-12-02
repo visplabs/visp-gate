@@ -119,3 +119,71 @@ test('segmented preferences respond to arrow keys and persist in this browser', 
       .getByRole('button', { name: 'Compact', exact: true }),
   ).toHaveAttribute('aria-pressed', 'true');
 });
+
+for (const width of [1440, 390]) {
+  test(`expanded history row lines up its two actions at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await go(page, '/history');
+    await page.locator('.history-table button[aria-expanded]').first().click();
+    const link = await page
+      .getByRole('link', { name: 'Link to query', exact: true })
+      .boundingBox();
+    const open = await page
+      .getByRole('link', { name: 'Open in console', exact: true })
+      .boundingBox();
+    expect(Math.abs(link!.y - open!.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(link!.height - open!.height)).toBeLessThanOrEqual(1);
+    expect(open!.x - (link!.x + link!.width)).toBeGreaterThanOrEqual(4);
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+      ),
+    ).toBe(true);
+    if (width === 1440) {
+      // The expanded SQL uses the width of its cell, not a narrower cap.
+      const { block, cell } = await page
+        .locator('.history-expanded')
+        .evaluate((element) => {
+          const td = element.closest('td')!;
+          const style = getComputedStyle(td);
+          return {
+            block: element.getBoundingClientRect().width,
+            cell:
+              td.clientWidth -
+              parseFloat(style.paddingLeft) -
+              parseFloat(style.paddingRight),
+          };
+        });
+      expect(Math.abs(block - cell)).toBeLessThanOrEqual(2);
+    }
+  });
+}
+
+test('a long unbroken error in an expanded history row stays in its cell', async ({
+  page,
+}) => {
+  await go(page, '/history');
+  await page
+    .locator('.history-table tr')
+    .filter({ hasText: 'DELETE FROM users' })
+    .first()
+    .locator('button[aria-expanded]')
+    .click();
+  const error = page.locator('.history-expanded .error-text');
+  await expect(error).toHaveText('Writes without WHERE are blocked');
+  const scrollArea = page.locator('.table-wrap');
+  const before = await scrollArea.evaluate((wrap) => wrap.scrollWidth);
+  // An error message can carry a long token with no break opportunity,
+  // such as a path or an identifier.
+  await error.evaluate((p) => {
+    p.textContent = `ERROR:${'x'.repeat(400)}`;
+  });
+  // The text wraps inside the paragraph instead of running across the
+  // other columns and widening the table's scroll area.
+  expect(await error.evaluate((p) => p.scrollWidth - p.clientWidth)).toBe(0);
+  expect(await scrollArea.evaluate((wrap) => wrap.scrollWidth)).toBe(before);
+});

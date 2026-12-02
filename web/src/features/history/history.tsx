@@ -112,22 +112,24 @@ export function HistoryTable({
                         {entry.error && (
                           <p className="error-text">{entry.error}</p>
                         )}
-                        <Link
-                          className="button secondary"
-                          to={
-                            entryLinks[entry.id] ??
-                            `/history?cluster_id=${entry.cluster_id}&entry=${entry.id}`
-                          }
-                        >
-                          Link to query
-                        </Link>
-                        <Link
-                          className="button secondary"
-                          to={`/console?cluster_id=${entry.cluster_id}&sql=${encodeURIComponent(entry.sql)}`}
-                        >
-                          <Terminal size={13} />
-                          Open in console
-                        </Link>
+                        <div className="history-expanded-actions">
+                          <Link
+                            className="button secondary"
+                            to={
+                              entryLinks[entry.id] ??
+                              `/history?cluster_id=${entry.cluster_id}&entry=${entry.id}`
+                            }
+                          >
+                            Link to query
+                          </Link>
+                          <Link
+                            className="button secondary"
+                            to={`/console?cluster_id=${entry.cluster_id}&sql=${encodeURIComponent(entry.sql)}`}
+                          >
+                            <Terminal size={13} />
+                            Open in console
+                          </Link>
+                        </div>
                       </div>
                     )}
                   </td>

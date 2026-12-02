@@ -928,12 +928,18 @@ td .inline {
 }
 .history-expanded {
   margin-top: var(--space-2);
-  max-width: 350px;
 }
 .history-expanded pre {
   font-size: var(--text-xs);
 }
-.history-expanded .button {
+.history-expanded .error-text {
+  overflow-wrap: anywhere;
+}
+.history-expanded-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
   margin-top: var(--space-2);
 }
 .history-table td {
