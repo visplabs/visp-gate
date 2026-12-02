@@ -9,6 +9,7 @@ import {
   Check,
   X,
   AlertTriangle,
+  AlertCircle,
   Inbox,
   MoreHorizontal,
 } from 'lucide-react';
@@ -624,6 +625,23 @@ export function Empty({
       <p>{description}</p>
       {action}
     </div>
+  );
+}
+/** A message that says what is wrong with what was entered. Neutral like all
+ * feedback (colour is kept for risk), told apart by its icon and weight, and
+ * announced when it appears. */
+export function FormError({
+  children,
+  id,
+}: {
+  children: ReactNode;
+  id?: string;
+}) {
+  return (
+    <p className="form-error" role="alert" id={id}>
+      <AlertCircle size={16} strokeWidth={1.5} aria-hidden="true" />
+      <span>{children}</span>
+    </p>
   );
 }
 export function Skeleton() {

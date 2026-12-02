@@ -947,10 +947,6 @@ td.numeric {
 .login-card h1 {
   font-size: 22px;
 }
-.login-card > .lucide,
-.login-card > p {
-  display: none;
-}
 .login-subtitle {
   margin-bottom: 32px;
 }
@@ -1780,4 +1776,23 @@ body {
 .help-toc li[data-level='3'] {
   padding-left: 12px;
   font-size: 12px;
+}
+/* Something entered is wrong: neutral like all feedback, with an icon and
+   ink text on a subtle fill so it is not read as a hint. */
+.form-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  background: var(--subtle);
+  color: var(--ink);
+  font-size: var(--text-data);
+  font-weight: 600;
+  line-height: 1.45;
+}
+.form-error > svg {
+  flex: none;
+  margin-top: 1px;
 }

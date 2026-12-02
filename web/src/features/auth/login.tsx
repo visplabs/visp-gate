@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { request, json } from '../../api/client';
 import { loginMessage } from '../../lib/utils';
 import { BrandMark } from '../../components/ui/brand';
-import { Button, Field } from '../../components/ui';
+import { Button, Field, FormError } from '../../components/ui';
 /** Only same-origin absolute paths are valid post-login targets (no `//host` or `/\\host`). */
 const safeRedirect = (from: string | undefined) =>
   from && from.startsWith('/') && !/^\/[/\\]/.test(from) ? from : '/overview';
@@ -72,11 +72,7 @@ export function Login() {
             }
           />
         </Field>
-        {error && (
-          <p className="error-text" role="alert">
-            {error}
-          </p>
-        )}
+        {error && <FormError>{error}</FormError>}
         <Button type="submit" variant="primary" disabled={busy}>
           {busy ? 'Signing in…' : 'Sign in'}
         </Button>
