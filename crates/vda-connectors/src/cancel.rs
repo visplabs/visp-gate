@@ -147,12 +147,40 @@ pub(crate) fn error(error: sqlx::Error) -> ConnectorError {
                 code: db.code().map(|code| code.into_owned()),
                 message: db.message().to_owned(),
                 while_preparing: false,
+                kind: "database",
             })
         }
         sqlx::Error::Io(_) | sqlx::Error::Tls(_) | sqlx::Error::PoolClosed => {
             ConnectorError::Connect(error.to_string())
         }
-        _ => ConnectorError::Database(error.to_string().into()),
+        _ => ConnectorError::Database(DatabaseError {
+            kind: kind(&error),
+            ..error.to_string().into()
+        }),
+    }
+}
+/// The driver's kind of error, without its text.
+fn kind(error: &sqlx::Error) -> &'static str {
+    match error {
+        sqlx::Error::Configuration(_) => "configuration",
+        sqlx::Error::Database(_) => "database",
+        sqlx::Error::Io(_) => "io",
+        sqlx::Error::Tls(_) => "tls",
+        sqlx::Error::Protocol(_) => "protocol",
+        sqlx::Error::RowNotFound => "row_not_found",
+        sqlx::Error::TypeNotFound { .. } => "type_not_found",
+        sqlx::Error::ColumnIndexOutOfBounds { .. } => "column_index_out_of_bounds",
+        sqlx::Error::ColumnNotFound(_) => "column_not_found",
+        sqlx::Error::ColumnDecode { .. } => "column_decode",
+        sqlx::Error::Encode(_) => "encode",
+        sqlx::Error::Decode(_) => "decode",
+        sqlx::Error::AnyDriverError(_) => "driver",
+        sqlx::Error::PoolTimedOut => "pool_timed_out",
+        sqlx::Error::PoolClosed => "pool_closed",
+        sqlx::Error::WorkerCrashed => "worker_crashed",
+        sqlx::Error::InvalidSavePointStatement => "invalid_savepoint",
+        sqlx::Error::BeginFailed => "begin_failed",
+        _ => "other",
     }
 }
 /// An error from preparing a statement: parsing it and resolving its names,
@@ -175,6 +203,7 @@ fn database_code(code: &str, message: &str) -> ConnectorError {
             code: Some(code.to_owned()),
             message,
             while_preparing: false,
+            kind: "database",
         })
     };
     match code {
@@ -206,7 +235,7 @@ mod tests {
         // The code travels with the message: what may be shown depends on it.
         assert!(matches!(
             database_code("42703", r#"column "x" does not exist"#),
-            ConnectorError::Database(DatabaseError { code: Some(code), message, while_preparing: false })
+            ConnectorError::Database(DatabaseError { code: Some(code), message, while_preparing: false, kind: "database" })
                 if code == "42703" && message == r#"column "x" does not exist"#
         ));
         // Only the explicit prepare step marks an error as raised while preparing.
@@ -224,7 +253,11 @@ mod tests {
         ));
         assert!(matches!(
             error(sqlx::Error::ColumnNotFound("x".into())),
-            ConnectorError::Database(DatabaseError { code: None, .. })
+            ConnectorError::Database(DatabaseError {
+                code: None,
+                kind: "column_not_found",
+                ..
+            })
         ));
         assert!(matches!(
             error(sqlx::Error::PoolTimedOut),

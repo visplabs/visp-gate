@@ -93,6 +93,38 @@ The same rules cover `RETURNING` on writes, including inside
 data-modifying CTEs: renamed or derived masked columns and whole-row returns
 are denied.
 
+The gateway's log never holds a target database's error message, for any
+query: it can quote a stored value, masked or not. Every error a target
+database reports is logged as `target statement failed` with its code and
+kind (a refused login too, such as `code="28P01"`); an error without a
+code, such as a value the driver could not decode, with its kind alone
+(`kind="column_decode"`). A target that cannot be reached is logged by what
+happened (`pool exhausted`, a timeout); only transport errors (I/O, TLS, a
+closed pool) are logged with their text, which comes from the network
+stack. A health probe that fails on a refused login or an unreachable
+target writes no log line: its error is kept in the health report. A probe
+whose pool cannot be built logs the gateway's own reason, never a database
+message, such as `target pool unavailable during health probe` with
+`error=validation: Target address is prohibited`. A PostgreSQL notice,
+which a function or a trigger can use to print a value, is never logged,
+whatever `RUST_LOG` says, directives on spans and fields included; the
+metadata database's notices are dropped too. The driver logs no statement
+of a target database, at any level and however slow.
+
+What can still reach the log: errors of the gateway's own metadata
+database, with their text; at the default level, a statement of the
+metadata database that takes longer than one second, logged as a warning
+with its SQL text (never its bound values), as happens during
+a migration; at `debug`, the SQL text of the metadata database's own
+statements (never their bound values) and, from the SQL parser, the whole
+text of every statement it checks, literals that a caller wrote included
+(also under a directive that turns on every event of a request, such as
+`info,[http]=trace`), so run with `RUST_LOG` at `info` or above in
+production, with no span or field directive; and, from the driver's pool, the text of an error in setting up, checking
+or resetting a target connection (`after_connect`, the ping before reuse,
+`after_release`). Those run fixed statements that read no table, so their
+messages are about the session, never about a row.
+
 ## Network and targets
 
 - Use TLS at the ingress and to targets, with `verify_full` for hostname

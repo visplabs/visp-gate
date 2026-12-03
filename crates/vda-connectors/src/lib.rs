@@ -220,6 +220,11 @@ pub struct DatabaseError {
     /// domain's CHECK on a literal) and read rows. One raised while running
     /// can quote a value read from a row.
     pub while_preparing: bool,
+    /// What failed, without the database's text: `database` when the
+    /// database refused the statement, else the driver's kind of error
+    /// (`decode`, `protocol`, `type_not_found`, …). Logged in place of the
+    /// message.
+    pub kind: &'static str,
 }
 impl std::fmt::Display for DatabaseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -232,6 +237,7 @@ impl From<String> for DatabaseError {
             code: None,
             message,
             while_preparing: false,
+            kind: "other",
         }
     }
 }

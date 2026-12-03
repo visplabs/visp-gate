@@ -116,6 +116,97 @@ impl Drop for Cleanup {
     }
 }
 
+/// A PostgreSQL notice that a function raises while a query runs through
+/// the gateway is not in the log, even when `RUST_LOG` turns on every event
+/// of a request (`[http]=trace`). The same run without the gateway's log
+/// filter shows that the notice reaches the logger, so the check means
+/// something.
+#[tokio::test]
+async fn a_database_notice_never_reaches_the_log_even_under_a_span_directive() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let function = format!("vda_notice_{}", Uuid::new_v4().simple());
+    let mut leftovers = Cleanup::new(
+        &target_url,
+        vec![format!("DROP FUNCTION IF EXISTS {function}()")],
+    );
+    sqlx::query(&format!(
+        "CREATE FUNCTION {function}() RETURNS integer LANGUAGE plpgsql AS $$
+         BEGIN RAISE NOTICE 'notice-%', 'zq' || 4242; RAISE WARNING 'warning-%', 'zq' || 4343; RETURN 1; END $$"
+    ))
+    .execute(&target)
+    .await
+    .unwrap();
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+        type Writer = Capture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    let directives = "info,[http]=trace";
+    let path = format!("/clusters/{}/query", f.cluster);
+    let sql = format!("SELECT {function}()");
+    let mut texts = Vec::new();
+    for gateway in [false, true] {
+        let capture = Capture::default();
+        let subscriber: Box<dyn tracing::Subscriber + Send + Sync> = if gateway {
+            vda_server::config::logger(false, Some(directives), capture.clone())
+        } else {
+            Box::new(
+                tracing_subscriber::fmt()
+                    .with_env_filter(directives)
+                    .with_writer(capture.clone())
+                    .finish(),
+            )
+        };
+        // This test's thread runs the request and the query's task.
+        let guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        let (s, v) = f
+            .request("POST", &path, &f.admin_cookie, Some(json!({ "sql": sql })))
+            .await;
+        drop(guard);
+        assert_eq!(s, StatusCode::OK, "{v}");
+        texts.push(String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned());
+    }
+    assert!(
+        texts[0].contains("notice-zq4242") && texts[0].contains("warning-zq4343"),
+        "without the filter the notices reach the log: {}",
+        texts[0]
+    );
+    // The gateway's log has the events of the request (its own coloured
+    // text), so the filter let the request through and dropped the notices.
+    assert!(texts[1].contains("request completed"), "{}", texts[1]);
+    assert!(
+        !texts[1].contains("zq4242") && !texts[1].contains("zq4343"),
+        "{}",
+        texts[1]
+    );
+    sqlx::query(&format!("DROP FUNCTION {function}()"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
 /// A cleanup that meets a lock held by a connection left idle in a
 /// transaction gives up after a few seconds and says what it left, instead
 /// of keeping a failing test from ending.

@@ -173,7 +173,17 @@ impl From<vda_connectors::ConnectorError> for ApiError {
     fn from(error: vda_connectors::ConnectorError) -> Self {
         // Connection failures stay generic. Database statement diagnostics are
         // part of the v1 query error contract and are visible to the query owner.
-        tracing::warn!(error = %error, "target operation failed");
+        match &error {
+            // A database's message can quote a stored value, masked or not,
+            // and this conversion cannot know whether the query touched
+            // masked data. Only its code and kind are logged, never the message.
+            vda_connectors::ConnectorError::Database(database) => tracing::warn!(
+                code = database.code.as_deref().unwrap_or("none"),
+                kind = database.kind,
+                "target statement failed; the database's message is not logged"
+            ),
+            other => tracing::warn!(error = %other, "target operation failed"),
+        }
         if let vda_connectors::ConnectorError::EffectChanged(reason) = &error {
             return Self::new(
                 StatusCode::CONFLICT,
@@ -206,5 +216,84 @@ impl From<vda_connectors::ConnectorError> for ApiError {
         public.kind = kind;
         public.database_code = database_code;
         public
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// What is logged while the test's own subscriber is in place.
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+        type Writer = Logs;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    fn logged(run: impl FnOnce()) -> String {
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            run();
+        });
+        let text = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+        text
+    }
+
+    #[test]
+    fn a_database_message_is_never_logged_only_its_code() {
+        let message = r#"invalid input syntax for type integer: "alice@secret.example""#;
+        let text = logged(|| {
+            let error = ApiError::from(vda_connectors::ConnectorError::Database(
+                vda_connectors::DatabaseError {
+                    code: Some("22P02".into()),
+                    message: message.into(),
+                    while_preparing: false,
+                    kind: "database",
+                },
+            ));
+            // The answer still has it, for the masking check to decide.
+            assert_eq!(error.message, message);
+        });
+        assert!(text.contains("22P02"), "{text}");
+        assert!(!text.contains("alice"), "{text}");
+        // An error without a code is logged by its kind, still without text.
+        let text = logged(|| {
+            let _ = ApiError::from(vda_connectors::ConnectorError::Database(
+                vda_connectors::DatabaseError {
+                    code: None,
+                    message: "error occurred while decoding column 0: alice".into(),
+                    while_preparing: false,
+                    kind: "column_decode",
+                },
+            ));
+        });
+        assert!(text.contains("column_decode"), "{text}");
+        assert!(!text.contains("alice"), "{text}");
+        // A connection failure says nothing about rows and is still logged.
+        let text = logged(|| {
+            let _ = ApiError::from(vda_connectors::ConnectorError::Connect(
+                "connection refused".into(),
+            ));
+        });
+        assert!(text.contains("connection refused"), "{text}");
     }
 }

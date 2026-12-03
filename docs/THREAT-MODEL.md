@@ -176,6 +176,14 @@ Read this list before you rely on the gate.
   anyone in the gateway (D4). The hash chain shows changes to sealed audit
   rows and nothing else.
 - **A compromised gateway node.** See G1.
+- **Logs.** A target database's error message is never logged, only its
+  code and kind, and a PostgreSQL notice is not logged at all. At `debug`,
+  or under a directive that turns on every event of a request such as
+  `info,[http]=trace`, the SQL parser logs the whole text of every
+  statement, so a literal that someone typed can reach the log, as it
+  reaches history. Errors of the gateway's own metadata database are logged
+  with their text, and a metadata statement slower than one second is
+  logged at the default level with its SQL text, never its bound values.
 - **Data that is allowed and not masked.** An agent may read it, and may send
   it anywhere. The gate does not classify data and does not watch what an
   agent does with an answer.

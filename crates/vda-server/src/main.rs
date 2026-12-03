@@ -23,15 +23,14 @@ async fn main() -> anyhow::Result<()> {
         )?;
         return Ok(());
     }
-    let filter =
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    if cli.config.log_format == "json" {
-        tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .json()
-            .init();
-    } else {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
+    {
+        use tracing_subscriber::util::SubscriberInitExt;
+        vda_server::config::logger(
+            cli.config.log_format == "json",
+            std::env::var("RUST_LOG").ok().as_deref(),
+            std::io::stdout,
+        )
+        .init();
     }
     cli.config.validate()?;
     let master = cli

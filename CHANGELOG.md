@@ -25,6 +25,11 @@ change the API and storage schema; migrations run automatically at startup.
   and what the error is most likely about, and the agent's fix says the
   same, except for a refused privilege, which still gets its own fix. The
   error code stays `upstream`.
+- The gateway no longer writes a target database's error message to its log,
+  where it could quote a stored value: it logs the error's code and kind.
+  PostgreSQL notices, which a function can use to print a value, are not
+  logged either, whatever `RUST_LOG` says, and the driver no longer logs the
+  SQL text of target statements.
 
 ## [0.2.3] - 2026-12-01
 
