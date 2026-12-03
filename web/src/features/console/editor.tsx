@@ -1,11 +1,12 @@
-import { useEffect, useRef } from 'react';
-import { Compartment, EditorState, Prec } from '@codemirror/state';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import {
   EditorView,
   keymap,
   lineNumbers,
   highlightActiveLine,
   drawSelection,
+  placeholder as placeholderText,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { autocompletion } from '@codemirror/autocomplete';
@@ -33,6 +34,9 @@ const editorTheme = EditorView.theme({
     borderRight: 'var(--stroke) solid var(--border)',
   },
   '.cm-activeLine': { backgroundColor: 'var(--subtle)' },
+  // The app's placeholder colour (4.5:1 or more on the surface and the
+  // active line, in both themes), wrapped to the editor's width.
+  '.cm-placeholder': { color: 'var(--label-secondary)' },
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': {
     backgroundColor: 'var(--selection)',
     color: 'var(--ink)',
@@ -117,6 +121,22 @@ const accessExtension = (readOnly: boolean) => [
     },
   }),
 ];
+const placeholderExtension = (text?: string) =>
+  text
+    ? [
+        placeholderText(text),
+        // The drawn placeholder is hidden from assistive technology.
+        EditorView.contentAttributes.of({ 'aria-placeholder': text }),
+        // An empty editor wraps, so a placeholder longer than the editor is
+        // wide reads in full instead of scrolling sideways. Typed SQL keeps
+        // its lines.
+        EditorView.contentAttributes.compute(
+          ['doc'],
+          (state): Record<string, string> =>
+            state.doc.length ? {} : { class: 'cm-lineWrapping' },
+        ),
+      ]
+    : [];
 const viewportLabel = (readOnly: boolean) =>
   readOnly ? 'SQL preview viewport' : 'SQL editor viewport';
 /** CodeMirror SQL editor with dialect and schema-aware completions. */
@@ -127,6 +147,10 @@ export function SqlEditor({
   engine = 'postgres',
   schema,
   readOnly = false,
+  placeholder,
+  starter,
+  docId,
+  onFocus,
 }: {
   value: string;
   onChange?: (value: string) => void;
@@ -135,19 +159,33 @@ export function SqlEditor({
   engine?: Engine;
   schema?: SchemaTree;
   readOnly?: boolean;
+  /** Shown while the editor is empty. */
+  placeholder?: string;
+  /** SQL the app writes, not the person (the starter query): when `value`
+   * becomes this text, the change is not an undo step. */
+  starter?: string;
+  /** Which document `value` is (a query tab). When it changes, the undo
+   * history starts again: undo never brings back another tab's text. */
+  docId?: string;
+  /** Called when the person moves focus into the editor. */
+  onFocus?: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null),
     view = useRef<EditorView | null>(null),
     change = useRef(onChange),
     runQuery = useRef(onRun),
+    focused = useRef(onFocus),
     initial = useRef(value),
-    first = useRef({ engine, schema, readOnly }),
+    first = useRef({ engine, schema, readOnly, placeholder }),
     language = useRef(new Compartment()),
-    access = useRef(new Compartment());
+    access = useRef(new Compartment()),
+    hint = useRef(new Compartment()),
+    undo = useRef(new Compartment());
   useEffect(() => {
     change.current = onChange;
     runQuery.current = onRun;
-  }, [onChange, onRun]);
+    focused.current = onFocus;
+  }, [onChange, onRun, onFocus]);
   // The view is created once so undo history, selection and focus survive run
   // state changes and schema refetches; those reconfigure compartments instead.
   useEffect(() => {
@@ -159,7 +197,7 @@ export function SqlEditor({
         doc: initial.current,
         extensions: [
           lineNumbers(),
-          history(),
+          undo.current.of(history()),
           drawSelection(),
           highlightActiveLine(),
           bracketMatching(),
@@ -186,7 +224,13 @@ export function SqlEditor({
             if (update.docChanged)
               change.current?.(update.state.doc.toString());
           }),
+          EditorView.domEventHandlers({
+            focus: () => {
+              focused.current?.();
+            },
+          }),
           editorTheme,
+          hint.current.of(placeholderExtension(options.placeholder)),
         ],
       }),
     });
@@ -215,12 +259,36 @@ export function SqlEditor({
     editor.scrollDOM.setAttribute('aria-label', viewportLabel(readOnly));
   }, [readOnly]);
   useEffect(() => {
+    view.current?.dispatch({
+      effects: hint.current.reconfigure(placeholderExtension(placeholder)),
+    });
+  }, [placeholder]);
+  const starterText = useRef(starter),
+    shownDoc = useRef(docId);
+  useLayoutEffect(() => {
+    starterText.current = starter;
+  });
+  useEffect(() => {
     initial.current = value;
     const editor = view.current;
-    if (editor && value !== editor.state.doc.toString())
+    if (!editor) return;
+    const switched = shownDoc.current !== docId;
+    shownDoc.current = docId;
+    if (value !== editor.state.doc.toString())
       editor.dispatch({
         changes: { from: 0, to: editor.state.doc.length, insert: value },
+        // Undo must not remove text the person did not write, or show
+        // another tab's text.
+        annotations:
+          switched || (value && value === starterText.current)
+            ? Transaction.addToHistory.of(false)
+            : [],
       });
-  }, [value]);
+    if (switched) {
+      // Removing the history field and adding it again empties it.
+      editor.dispatch({ effects: undo.current.reconfigure([]) });
+      editor.dispatch({ effects: undo.current.reconfigure(history()) });
+    }
+  }, [value, docId]);
   return <div className="sql-editor" ref={host} />;
 }

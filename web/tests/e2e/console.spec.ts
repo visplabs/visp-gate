@@ -548,6 +548,10 @@ test('connection endpoint edits require password before saving or testing', asyn
     .filter({ hasText: 'commerce-primary' })
     .first()
     .click();
+  // A read without a limit: the guard adds one, and says why.
+  await page
+    .getByRole('textbox', { name: 'SQL editor' })
+    .fill('SELECT id, name, email FROM users');
   await expect(page.getByText('(+1 row to detect truncation)')).toBeVisible();
   await page.getByRole('tab', { name: 'Settings', exact: true }).click();
   await page.getByLabel('Host', { exact: true }).fill('changed.example');

@@ -51,8 +51,11 @@ import {
   closeTab,
   loadDrafts,
   moveTab,
+  starterQuery,
+  type NoStarter,
   type QueryTab,
 } from '../../lib/workspace';
+import { shortcutLabel } from '../../lib/platform';
 import { useUser } from '../auth/session';
 import { withClientFixes } from '../../lib/optimize';
 import { useMedia } from '../../lib/media';
@@ -62,27 +65,35 @@ const DRAWER_QUERY = '(max-width: 1100px)';
 const inOverlay = (event: KeyboardEvent) =>
   event.target instanceof Element &&
   !!event.target.closest('[role="dialog"], [role="menu"], [role="listbox"]');
-const newTab = (index: number, engine = 'postgres'): QueryTab => {
-  const sql = `SELECT id, name, email\nFROM ${engine === 'postgres' ? 'public.users' : 'users'}\nORDER BY created_at DESC;`;
-  return {
-    id: crypto.randomUUID(),
-    name: `Query ${index}`,
-    sql,
-    savedSql: sql,
-  };
-};
-const importedTab = (index: number, engine: string, sql: string): QueryTab => ({
-  ...newTab(index, engine),
+/** A tab holding `sql` that the person brought (a link, a fix, a favorite). */
+const newTab = (index: number, sql: string): QueryTab => ({
+  id: crypto.randomUUID(),
+  name: `Query ${index}`,
   sql,
   savedSql: sql,
 });
-function loadTabs(key: string, engine: string): QueryTab[] {
+/** A tab the console makes: the starter query, or, while that is not known,
+ * empty and waiting for it. */
+const starterTab = (index: number, starter: string): QueryTab =>
+  starter
+    ? newTab(index, starter)
+    : { ...newTab(index, ''), awaitingStarter: true };
+function loadTabs(key: string): QueryTab[] {
   try {
     const tabs = loadDrafts(localStorage.getItem(key));
-    return tabs.length ? tabs : [newTab(1, engine)];
+    return tabs.length ? tabs : [starterTab(1, '')];
   } catch {
-    return [newTab(1, engine)];
+    return [starterTab(1, '')];
   }
+}
+/** What an empty editor says, and why it has no starter query. */
+function editorPlaceholder(missing: NoStarter | undefined): string {
+  const run = `Press ${shortcutLabel('Enter')} to run it.`;
+  if (missing === 'blocked')
+    return `The policy blocks every table in this database. You can still write a query here. ${run}`;
+  if (missing === 'none')
+    return `This database has no tables yet. Write a query here. ${run}`;
+  return `Write a query here, or pick a table in the schema. ${run}`;
 }
 export function ConsolePage() {
   const [params, setParams] = useSearchParams();
@@ -146,7 +157,7 @@ export function ConsoleWorkspace({
   const policy = useResource<Policy>(`/clusters/${cluster.id}/policy`);
   const storageKey = `vda.tabs.${user?.id ?? 'anonymous'}.${cluster.id}`;
   const [boot] = useState(() => {
-    const loaded = loadTabs(storageKey, cluster.engine);
+    const loaded = loadTabs(storageKey);
     let activeId = '';
     try {
       activeId = localStorage.getItem(`${storageKey}.active`) ?? '';
@@ -157,7 +168,7 @@ export function ConsoleWorkspace({
       // Reuse an identical draft instead of appending a duplicate on remount.
       const tab =
         loaded.find((item) => item.sql === initialSql) ??
-        importedTab(loaded.length + 1, cluster.engine, initialSql);
+        newTab(loaded.length + 1, initialSql);
       if (!loaded.includes(tab)) loaded.push(tab);
       activeId = tab.id;
     }
@@ -207,7 +218,7 @@ export function ConsoleWorkspace({
   }, []);
   const found = tabs.findIndex((tab) => tab.id === active);
   const index = found >= 0 ? found : 0;
-  const current = tabs[index] ?? newTab(1, cluster.engine);
+  const current = tabs[index] ?? newTab(1, '');
   const sql = current.sql;
   const currentId = useRef(current.id);
   useLayoutEffect(() => {
@@ -217,12 +228,12 @@ export function ConsoleWorkspace({
   useEffect(() => {
     if (initialSql && importedSql.current !== initialSql) {
       importedSql.current = initialSql;
-      const tab = importedTab(tabs.length + 1, cluster.engine, initialSql);
+      const tab = newTab(tabs.length + 1, initialSql);
       setTabs((tabs) => [...tabs, tab]);
       setActive(tab.id);
       setResult(undefined);
     }
-  }, [initialSql, tabs.length, cluster.engine]);
+  }, [initialSql, tabs.length]);
   const [debounced, setDebounced] = useState(sql),
     [result, setResult] = useState<QueryResult | undefined>(),
     [executionError, setExecutionError] = useState<unknown>();
@@ -232,6 +243,50 @@ export function ConsoleWorkspace({
   const cancel = useAction('Cancellation requested'),
     approval = useAction<Approval>('Approval requested');
   const schema = useResource<SchemaTree>(`/clusters/${cluster.id}/schema`);
+  // Built from this database's schema, so it never names a table that is
+  // missing or blocked. It fails closed: nothing is offered unless the last
+  // read of both the schema and the policy succeeded.
+  const policyBlocks = policy.isSuccess ? policy.data.blocked_tables : null;
+  const choice = useMemo(
+    () =>
+      schema.isSuccess && policyBlocks
+        ? starterQuery(
+            schema.data,
+            policyBlocks,
+            cluster.engine,
+            cluster.engine === 'postgres' ? 'public' : cluster.database,
+          )
+        : { sql: '' },
+    [
+      schema.isSuccess,
+      schema.data,
+      policyBlocks,
+      cluster.engine,
+      cluster.database,
+    ],
+  );
+  // While the policy is read again (it may just have changed), no new tab
+  // is filled from the old one.
+  const starter = policy.isFetching ? '' : choice.sql;
+  useEffect(() => {
+    if (!starter) return;
+    setTabs((tabs) =>
+      tabs.some((tab) => tab.awaitingStarter)
+        ? tabs.map((tab) =>
+            !tab.awaitingStarter
+              ? tab
+              : tab.sql
+                ? { ...tab, awaitingStarter: false }
+                : {
+                    ...tab,
+                    sql: starter,
+                    savedSql: starter,
+                    awaitingStarter: false,
+                  },
+          )
+        : tabs,
+    );
+  }, [starter]);
   // Leading/trailing whitespace never changes the verdict, so it neither
   // restarts the debounce nor triggers another round trip.
   const analyzed = debounced.trim();
@@ -376,7 +431,9 @@ export function ConsoleWorkspace({
       setTabs((tabs) =>
         tabs.some((tab) => tab.id === currentId.current && tab.sql !== value)
           ? tabs.map((tab) =>
-              tab.id === currentId.current ? { ...tab, sql: value } : tab,
+              tab.id === currentId.current
+                ? { ...tab, sql: value, awaitingStarter: false }
+                : tab,
             )
           : tabs,
       ),
@@ -390,15 +447,31 @@ export function ConsoleWorkspace({
             ? {
                 ...tab,
                 sql: `${tab.sql}${tab.sql.endsWith(' ') ? '' : ' '}${name}`,
+                awaitingStarter: false,
               }
             : tab,
         ),
       ),
     [],
   );
+  // A tab the person has focused is theirs: a starter arriving later would
+  // land around the caret and merge with what they type next.
+  const engageTab = useCallback(
+    () =>
+      setTabs((tabs) =>
+        tabs.some((tab) => tab.id === currentId.current && tab.awaitingStarter)
+          ? tabs.map((tab) =>
+              tab.id === currentId.current
+                ? { ...tab, awaitingStarter: false }
+                : tab,
+            )
+          : tabs,
+      ),
+    [],
+  );
   const addTab = () => {
     if (running.isPending) return;
-    const tab = newTab(tabs.length + 1, cluster.engine);
+    const tab = starterTab(tabs.length + 1, starter);
     setTabs((tabs) => [...tabs, tab]);
     setActive(tab.id);
     setResult(undefined);
@@ -412,7 +485,7 @@ export function ConsoleWorkspace({
         setTabs(next.tabs);
         setActive(next.active);
       } else {
-        const tab = newTab(1, cluster.engine);
+        const tab = starterTab(1, starter);
         setTabs([tab]);
         setActive(tab.id);
       }
@@ -468,12 +541,12 @@ export function ConsoleWorkspace({
         updateSql(fix.sql);
         return;
       }
-      const tab = importedTab(tabs.length + 1, cluster.engine, fix.sql);
+      const tab = newTab(tabs.length + 1, fix.sql);
       setTabs((tabs) => [...tabs, tab]);
       setActive(tab.id);
       setResult(undefined);
     },
-    [updateSql, tabs.length, cluster.engine],
+    [updateSql, tabs.length],
   );
   const refetchAnalysis = analysis.refetch;
   const retryAnalysis = useCallback(
@@ -609,11 +682,7 @@ export function ConsoleWorkspace({
                 clusterId={cluster.id}
                 sql={sql}
                 onRestore={(value) => {
-                  const tab = importedTab(
-                    tabs.length + 1,
-                    cluster.engine,
-                    value,
-                  );
+                  const tab = newTab(tabs.length + 1, value);
                   setTabs((tabs) => [...tabs, tab]);
                   setActive(tab.id);
                   setResult(undefined);
@@ -647,6 +716,10 @@ export function ConsoleWorkspace({
               engine={cluster.engine}
               schema={schema.data}
               readOnly={running.isPending}
+              placeholder={editorPlaceholder(choice.missing)}
+              starter={choice.sql}
+              docId={current.id}
+              onFocus={engageTab}
             />
           </div>
           <div ref={barRef} className="preflight-row">
