@@ -340,9 +340,10 @@ test('keyboard run can be cancelled and query tabs retain drafts', async ({
     page.getByRole('button', { name: 'Cancel', exact: true }),
   ).toBeVisible();
   await page.keyboard.press('Escape');
+  // The gateway answers a cancelled query with `upstream` "Query cancelled".
   await expect(
-    page.getByText('Query was cancelled.', { exact: true }),
-  ).toBeVisible();
+    page.locator('.query-failed[data-failure="cancelled"]'),
+  ).toContainText('The query was cancelled');
   await page.getByRole('button', { name: 'New query tab' }).click();
   await page
     .getByRole('textbox', { name: 'SQL editor' })
@@ -508,10 +509,13 @@ test('hardened history and approval states show their badges and execution error
     page.locator('small.muted').filter({ hasText: 'Running' }),
   ).toHaveText('Running');
   await page.getByRole('combobox', { name: 'Query status' }).click();
-  await page.getByRole('option', { name: 'Unknown', exact: true }).click();
+  await page
+    .getByRole('option', { name: 'Outcome unknown', exact: true })
+    .click();
+  // No known outcome: that is the state, with no verdict beside it.
   await expect(
-    page.locator('small.muted').filter({ hasText: 'Unknown' }),
-  ).toBeVisible();
+    page.locator('.history-table [data-variant="status"]').first(),
+  ).toHaveText('Outcome unknown');
   await page
     .getByRole('link', { name: 'Approvals', exact: false })
     .first()

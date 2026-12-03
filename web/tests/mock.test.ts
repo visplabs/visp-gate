@@ -92,7 +92,12 @@ describe('demo API safety and lifecycle', () => {
       post({ sql: 'SELECT * FROM users', query_id }),
     );
     await api(`/queries/${query_id}/cancel`, post({}));
-    await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+    // As the gateway answers a cancelled query.
+    await expect(pending).rejects.toMatchObject({
+      code: 'upstream',
+      status: 502,
+      message: 'Query cancelled',
+    });
     await expect(
       api(`/clusters/${cluster.id}/query`, post({ sql: 'DELETE FROM users' })),
     ).rejects.toMatchObject({ code: 'query_denied' });

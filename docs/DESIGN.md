@@ -147,7 +147,18 @@ Run actions name their target: `Run on production` (production colour), `Run on
 staging` (amber family) and `Run` (action blue) in development. Approval-required writes
 keep the explicit Request approval action; blocked SQL disables execution. One
 Export menu holds CSV/JSON downloads and clipboard formats. Completed results are
-their own confirmation (no toast). Phone editors keep at least six visible lines
+their own confirmation (no toast). A run without rows shows one panel where the
+results go: the same _Failed_, _Cancelled_ or _Outcome unknown_ badge as History
+(or the gate's _Blocked_ or _Held_), what happened in plain words, the
+database's own message when there is one, and only actions that help: _Edit
+query_, _Find in schema_, _Run again_ (only when running again can work),
+_Check health_, _Open History_ (when nobody knows whether it ran), _Check
+again_ (the gate refused it when it ran) or _Request approval_. _Run again_ is
+for the SQL that failed: after an edit the panel says so and offers it no
+more, and while the bar cannot run it the button is disabled with the reason
+beside it. A long message scrolls in its own box, so the hint and the actions
+stay in view on a phone. When the gate refuses a run, the pre-flight bar
+checks again by itself. Phone editors keep at least six visible lines
 and the results status line switches to short forms so the first rows stay in
 view.
 
@@ -185,7 +196,11 @@ view.
   verb, tables and a syntax-tinted SQL preview. An Audit row shows the action
   and one line made from the details the gateway records (a query event says
   that the query was started or refused and that its SQL is in History; it
-  holds no SQL). A denied query shows _Blocked_ once. The date-range popover
+  holds no SQL). A denied query shows _Blocked_ once; a query that failed
+  shows _Failed_ first, never a green _Allowed_: in its row, in the expanded
+  row before its SQL and, on a phone, above its SQL. How a run ended is a
+  square status badge with an icon, not a verdict chip: _Failed_ coral,
+  _Outcome unknown_ amber, _Cancelled_ slate. The date-range popover
   offers Today, Last 7 days, Last 30 days and Custom.
 - **Audit integrity.** Above the filters, one quiet line states the hash
   chain: "Chain intact up to _time_ · _N_ rows sealed · _M_ waiting". It is

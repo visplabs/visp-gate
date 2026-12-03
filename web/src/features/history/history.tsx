@@ -7,19 +7,37 @@ import { params, request } from '../../api/client';
 import { useResource } from '../../lib/query';
 import { useUser } from '../auth/session';
 import {
-  Badge,
   Button,
   Empty,
   ErrorPanel,
   Picker,
   Skeleton,
   EnvBadge,
+  RunEndingBadge,
+  VerdictChip,
 } from '../../components/ui';
+import { historyState, runStatusWords } from '../../lib/history';
 import { DateRange, inDateRange } from '../../components/ui/date-range';
 import { RelativeTime } from '../../components/ui/time';
 import { csvCell, download } from '../../lib/utils';
 import { dayLabel, statementSummary } from '../../lib/activity';
 import { SqlPreview } from '../../components/ui/sql-preview';
+/** The Status cell: the gate's verdict and how the run ended, or first of
+ * all that it failed. */
+function Status({ entry }: { entry: HistoryEntry }) {
+  const state = historyState(entry);
+  if (state.kind === 'ended') return <RunEndingBadge ending={state.ending} />;
+  return (
+    <>
+      <VerdictChip verdict={state.verdict} />
+      {state.detail && <small className="muted">{state.detail}</small>}
+    </>
+  );
+}
+/** A run that did not end with rows: it failed, was cancelled, has no
+ * known outcome, or the gate refused or held it. */
+const notCompleted = (entry: HistoryEntry) =>
+  entry.status !== 'ok' && entry.status !== 'running';
 export function HistoryTable({
   items,
   showUser = true,
@@ -96,6 +114,13 @@ export function HistoryTable({
                       }
                     >
                       <span>
+                        {/* On a phone the Status column is off to the
+                            side: say how a run ended before its SQL. */}
+                        {notCompleted(entry) && (
+                          <span className="history-phone-status">
+                            <Status entry={entry} />
+                          </span>
+                        )}
                         <span className="sql-summary">
                           {statementSummary(entry.sql)}
                         </span>
@@ -108,9 +133,17 @@ export function HistoryTable({
                         className="history-expanded"
                         id={`history-expanded-${entry.id}`}
                       >
+                        {notCompleted(entry) && (
+                          <div className="history-outcome">
+                            <Status entry={entry} />
+                            {entry.error && (
+                              <p className="history-error">{entry.error}</p>
+                            )}
+                          </div>
+                        )}
                         <pre>{entry.sql}</pre>
-                        {entry.error && (
-                          <p className="error-text">{entry.error}</p>
+                        {!notCompleted(entry) && entry.error && (
+                          <p className="history-error">{entry.error}</p>
                         )}
                         <div className="history-expanded-actions">
                           <Link
@@ -145,33 +178,7 @@ export function HistoryTable({
                   </td>
                   {showUser && <td className="muted">{entry.user_email}</td>}
                   <td>
-                    <Badge
-                      variant="verdict"
-                      tone={
-                        entry.verdict === 'allow'
-                          ? 'success'
-                          : entry.verdict === 'requires_approval'
-                            ? 'warning'
-                            : 'danger'
-                      }
-                    >
-                      {entry.verdict === 'deny'
-                        ? 'Blocked'
-                        : entry.verdict === 'requires_approval'
-                          ? 'Needs approval'
-                          : 'Allowed'}
-                    </Badge>
-                    {/* A denied query's status is "blocked" too; say it once. */}
-                    {!(
-                      entry.verdict === 'deny' && entry.status === 'blocked'
-                    ) && (
-                      <small className="muted">
-                        {entry.status === 'ok'
-                          ? 'Completed'
-                          : entry.status.charAt(0).toUpperCase() +
-                            entry.status.slice(1)}
-                      </small>
-                    )}
+                    <Status entry={entry} />
                   </td>
                   <td className="numeric">
                     {entry.row_count?.toLocaleString() ?? '—'}
@@ -335,10 +342,7 @@ export function HistoryPage() {
             ].map((value) => ({
               value,
               // The words the Status column uses.
-              label:
-                value === 'ok'
-                  ? 'Completed'
-                  : value.charAt(0).toUpperCase() + value.slice(1),
+              label: runStatusWords(value as HistoryEntry['status']),
             })),
           ]}
         />

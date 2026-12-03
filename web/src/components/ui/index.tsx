@@ -214,6 +214,7 @@ export function Modal({
   className = '',
   closeLabel = 'Close dialog',
   dismissible = true,
+  initialFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -228,6 +229,9 @@ export function Modal({
    * Escape, a click outside and the close button do nothing, so only a
    * button inside the dialog can close it. */
   dismissible?: boolean;
+  /** A selector for the element to focus on open, when the dialog was
+   * opened to use it (such as a search box); the dialog itself otherwise. */
+  initialFocus?: string;
 }) {
   const stay = (event: Event) => {
     if (!dismissible) event.preventDefault();
@@ -261,7 +265,11 @@ export function Modal({
             // Focus the dialog itself: auto-focusing the close button opens its
             // tooltip, which then swallows the first Escape.
             event.preventDefault();
-            (event.currentTarget as HTMLElement).focus();
+            const dialog = event.currentTarget as HTMLElement;
+            const target = initialFocus
+              ? dialog.querySelector<HTMLElement>(initialFocus)
+              : null;
+            (target ?? dialog).focus();
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -788,7 +796,7 @@ export function ChipInput({
     </Field>
   );
 }
-export { VerdictChip, ActorBadge } from './verdict';
+export { VerdictChip, ActorBadge, RunEndingBadge } from './verdict';
 export { RiskMeter } from './risk';
 export { SqlPreview, SqlText } from './sql-preview';
 export type { GateVerdict } from '../../lib/verdict';

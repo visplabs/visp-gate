@@ -93,8 +93,10 @@ describe('hardened status badges', () => {
       </MemoryRouter>,
     );
     expect(html).toContain('Running');
-    expect(html).toContain('data-variant="verdict"');
-    expect(html).toContain('Unknown');
+    // The gate's verdict is its own chip; how the run ended is said apart.
+    expect(html).toContain('class="verdict-chip"');
+    expect(html).toContain('Outcome unknown');
+    expect(html.match(/class="verdict-chip"/g)).toHaveLength(1);
   });
   it('renders executing approvals with consistent status variants', () => {
     expect(

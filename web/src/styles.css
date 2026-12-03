@@ -932,7 +932,7 @@ td .inline {
 .history-expanded pre {
   font-size: var(--text-xs);
 }
-.history-expanded .error-text {
+.history-expanded .history-error {
   overflow-wrap: anywhere;
 }
 .history-expanded-actions {

@@ -10,7 +10,10 @@ export type AuditFault = {
     | 'offline'
     | 'expiring'
     /** Waits until the test clears or replaces this fault. */
-    | 'hold';
+    | 'hold'
+    /** Answers with the gateway error in `answer`. */
+    | 'answer';
+  answer?: { code: string; message: string; status: number };
 };
 declare global {
   interface Window {
@@ -43,6 +46,7 @@ export async function installAuditTransport(page: Page, fault?: AuditFault) {
       if (fault && path.startsWith(fault.path)) {
         if(fault.kind==='loading') await new Promise(resolve=>setTimeout(resolve,3500));
         if(fault.kind==='hold') while(window.__uiAuditFault===fault) await new Promise(resolve=>setTimeout(resolve,50));
+        if(fault.kind==='answer') throw new ApiError(fault.answer.code,fault.answer.message,fault.answer.status);
         if(fault.kind==='error') throw new ApiError('upstream','Database connection refused. Check cluster health and network reachability.',502);
         if(fault.kind==='expired') {window.dispatchEvent(new Event('vda:session-expired'));throw new ApiError('unauthenticated','Session expired',401);}
         if(fault.kind==='offline') {window.dispatchEvent(new Event('vda:unreachable'));throw new TypeError('Failed to fetch');}

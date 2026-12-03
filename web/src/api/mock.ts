@@ -785,9 +785,19 @@ export function createMockTransport({
         running.set(query_id, actor.id);
         await wait(Math.max(delay, 750));
         running.delete(query_id);
+        // As the gateway answers (crates/vda-core/src/error.rs): `upstream`,
+        // 502, with the public message, which History also keeps.
         if (cancelled.delete(query_id)) {
-          history(actor, cluster, sql, 'cancelled', analysis);
-          fail('cancelled', 'Query was cancelled.', 409);
+          history(
+            actor,
+            cluster,
+            sql,
+            'cancelled',
+            analysis,
+            undefined,
+            'Query cancelled',
+          );
+          fail('upstream', 'Query cancelled', 502);
         }
         if (cluster.health.status === 'down') {
           history(
@@ -797,13 +807,9 @@ export function createMockTransport({
             'error',
             analysis,
             undefined,
-            cluster.health.error,
+            'Target database unavailable',
           );
-          fail(
-            'upstream',
-            cluster.health.error ?? 'Database is unavailable.',
-            502,
-          );
+          fail('upstream', 'Target database unavailable', 502);
         }
         const value = result(cluster, sql, query_id);
         history(actor, cluster, sql, 'ok', analysis, value);

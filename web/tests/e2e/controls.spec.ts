@@ -173,7 +173,7 @@ test('a long unbroken error in an expanded history row stays in its cell', async
     .first()
     .locator('button[aria-expanded]')
     .click();
-  const error = page.locator('.history-expanded .error-text');
+  const error = page.locator('.history-expanded .history-error');
   await expect(error).toHaveText('Writes without WHERE are blocked');
   const scrollArea = page.locator('.table-wrap');
   const before = await scrollArea.evaluate((wrap) => wrap.scrollWidth);

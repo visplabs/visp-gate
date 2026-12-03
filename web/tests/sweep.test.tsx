@@ -1,0 +1,348 @@
+// Logic behind fixes from the 0.2.3 console sweep.
+import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
+import { historyState } from '../src/lib/history';
+import {
+  isHiddenDatabaseMessage,
+  queryFailure,
+} from '../src/lib/query-failure';
+import { ApiError } from '../src/api/errors';
+import type { HistoryEntry } from '../src/api/types';
+import { HistoryTable } from '../src/features/history/history';
+import { QueryFailed } from '../src/features/console/console';
+
+const entry = (fields: Partial<HistoryEntry>): HistoryEntry => ({
+  id: 'h1',
+  cluster_id: 'c1',
+  cluster_name: 'shop-production',
+  user_id: 'u1',
+  user_email: 'member@visp.dev',
+  sql: 'SELECT 1',
+  verdict: 'allow',
+  status: 'ok',
+  row_count: 1,
+  elapsed_ms: 3,
+  error: null,
+  created_at: '2026-12-01T10:00:00Z',
+  agent_id: null,
+  task: null,
+  ...fields,
+});
+
+describe('D02: a History row says how the run ended', () => {
+  it('a failed run says Failed first, never Allowed', () => {
+    expect(historyState(entry({ status: 'error' }))).toEqual({
+      kind: 'ended',
+      ending: 'error',
+      words: 'Failed',
+      tone: 'danger',
+    });
+    expect(historyState(entry({ status: 'ok' }))).toEqual({
+      kind: 'verdict',
+      verdict: 'allowed',
+      detail: 'Completed',
+    });
+  });
+  it('cancelled, unknown, blocked and held keep their own states', () => {
+    expect(historyState(entry({ status: 'cancelled' }))).toMatchObject({
+      kind: 'ended',
+      words: 'Cancelled',
+      tone: 'neutral',
+    });
+    expect(historyState(entry({ status: 'unknown' }))).toMatchObject({
+      kind: 'ended',
+      words: 'Outcome unknown',
+      tone: 'warning',
+    });
+    expect(historyState(entry({ status: 'blocked', verdict: 'deny' }))).toEqual(
+      { kind: 'verdict', verdict: 'blocked', detail: null },
+    );
+    expect(
+      historyState(entry({ status: 'blocked', verdict: 'requires_approval' })),
+    ).toEqual({ kind: 'verdict', verdict: 'held', detail: null });
+  });
+
+  const table = (row: HistoryEntry, expanded = true) =>
+    renderToStaticMarkup(
+      <MemoryRouter>
+        <HistoryTable
+          items={[row]}
+          initialExpanded={expanded ? row.id : null}
+        />
+      </MemoryRouter>,
+    );
+  it('the expanded row says Failed before the SQL and the message', () => {
+    const html = table(
+      entry({ status: 'error', error: 'Target database unavailable' }),
+    );
+    const expanded = html.slice(html.indexOf('class="history-expanded"'));
+    const failed = expanded.indexOf('data-ending="error"');
+    expect(failed).toBeGreaterThan(-1);
+    expect(failed).toBeLessThan(expanded.indexOf('<pre>'));
+    expect(failed).toBeLessThan(
+      expanded.indexOf('Target database unavailable'),
+    );
+    // No verdict anywhere in a failed row: it never reads as Allowed.
+    expect(html).not.toContain('verdict-chip');
+    // The phone line, the expanded row and the Status cell.
+    expect(html.match(/data-ending="error"/g)).toHaveLength(3);
+  });
+  it('a cancelled, unknown or held row shows its own state when expanded', () => {
+    const outcome = (row: HistoryEntry) => {
+      const html = table(row);
+      const start = html.indexOf('class="history-outcome"');
+      expect(start).toBeGreaterThan(-1);
+      return html.slice(start, html.indexOf('<pre>', start));
+    };
+    expect(
+      outcome(entry({ status: 'cancelled', error: 'Query cancelled' })),
+    ).toContain('data-ending="cancelled"');
+    expect(outcome(entry({ status: 'unknown' }))).toContain(
+      'data-ending="unknown"',
+    );
+    const held = outcome(
+      entry({ status: 'blocked', verdict: 'requires_approval' }),
+    );
+    expect(held).toContain('data-verdict="held"');
+    expect(held).not.toContain('data-ending');
+  });
+  it('a completed row adds nothing before its SQL', () => {
+    expect(table(entry({ status: 'ok' }))).not.toContain('history-outcome');
+  });
+});
+
+describe('D02: why a query from the console failed', () => {
+  const upstream = (text: string) => new ApiError('upstream', text, 502);
+  const OLD_HIDDEN =
+    'Query failed (details hidden because the query touches masked data)';
+  const NEW_HIDDEN =
+    "Query failed. The database's message is hidden because it could contain values from masked columns. Errors about names and syntax are shown, so this one is most likely about values: check type conversions, comparisons and constraints.";
+
+  it('recognizes both wordings of the hidden database message', () => {
+    expect(isHiddenDatabaseMessage(OLD_HIDDEN)).toBe(true);
+    expect(isHiddenDatabaseMessage(NEW_HIDDEN)).toBe(true);
+    expect(isHiddenDatabaseMessage(NEW_HIDDEN.replace("'", '’'))).toBe(true);
+    expect(isHiddenDatabaseMessage('column "created_at" does not exist')).toBe(
+      false,
+    );
+    expect(isHiddenDatabaseMessage('Query failed')).toBe(false);
+  });
+
+  it('a hidden message never sends the person to table and column names', () => {
+    for (const text of [OLD_HIDDEN, NEW_HIDDEN]) {
+      const failure = queryFailure(upstream(text));
+      expect(failure).toMatchObject({
+        kind: 'failed',
+        detail: null,
+        actions: ['edit'],
+      });
+      expect(failure.hint).toContain('hidden to protect masked values');
+      expect(failure.hint).toContain(
+        'type conversions, comparisons and constraints',
+      );
+      expect(failure.hint).not.toMatch(/column names|Schema/);
+    }
+    expect(queryFailure(upstream(NEW_HIDDEN)).hint).toContain(
+      'Names and syntax are not the problem',
+    );
+    expect(queryFailure(upstream(OLD_HIDDEN)).hint).not.toContain(
+      'Names and syntax',
+    );
+  });
+
+  it("a database's own message is shown, with ways to correct the SQL", () => {
+    expect(
+      queryFailure(upstream('column "created_at" does not exist')),
+    ).toMatchObject({
+      kind: 'failed',
+      title: 'The database refused the query',
+      detail: 'column "created_at" does not exist',
+      actions: ['edit', 'schema'],
+    });
+  });
+
+  it('offers Run again only when running it again can work', () => {
+    const runs = (error: unknown) =>
+      queryFailure(error).actions.includes('run');
+    expect(runs(upstream('Target database unavailable'))).toBe(true);
+    expect(runs(upstream('Query cancelled'))).toBe(true);
+    expect(runs(new ApiError('busy', 'Cluster is busy', 429))).toBe(true);
+    expect(runs(new ApiError('internal', 'Internal server error', 500))).toBe(
+      true,
+    );
+    expect(runs(upstream('column "x" does not exist'))).toBe(false);
+    expect(runs(upstream(OLD_HIDDEN))).toBe(false);
+    expect(
+      runs(upstream('Affected row limit exceeded; transaction rolled back')),
+    ).toBe(false);
+    expect(runs(new ApiError('forbidden', 'Access denied', 403))).toBe(false);
+  });
+
+  it('a cancelled query is cancelled, not failed', () => {
+    expect(queryFailure(upstream('Query cancelled'))).toMatchObject({
+      kind: 'cancelled',
+      title: 'The query was cancelled',
+      detail: null,
+      actions: ['run'],
+    });
+  });
+
+  it('a statement timeout points at the SQL, a gateway timeout at History', () => {
+    expect(queryFailure(upstream('Query timed out'))).toMatchObject({
+      kind: 'failed',
+      title: 'The query ran longer than the policy allows',
+      actions: ['edit', 'run'],
+    });
+    const gateway = queryFailure(
+      new ApiError('timeout', 'Request timed out', 504),
+    );
+    expect(gateway).toMatchObject({
+      kind: 'unknown',
+      actions: ['history', 'edit'],
+    });
+    expect(gateway.title).not.toMatch(/busy/i);
+  });
+
+  it('failures that are not about the SQL do not blame the SQL', () => {
+    for (const error of [
+      new ApiError('internal', 'Internal server error', 500),
+      new ApiError('credentials_unreadable', 'Stored credentials …', 500),
+      new ApiError('forbidden', 'Access denied', 403),
+      new ApiError('something_new', 'Odd', 503),
+      new TypeError('Failed to fetch'),
+    ]) {
+      const failure = queryFailure(error);
+      expect(failure.hint).not.toMatch(/column names|Schema/);
+      expect(failure.actions).not.toContain('schema');
+    }
+    expect(
+      queryFailure(new ApiError('forbidden', 'Access denied', 403)).title,
+    ).toBe('You do not have access to run this');
+  });
+
+  it('a refusal that is not about the SQL gets no SQL nudge', () => {
+    for (const error of [
+      new ApiError('not_found', 'Resource not found', 404),
+      new ApiError('conflict', 'Resource already exists', 409),
+      new ApiError('unexpected', 'Odd', 418),
+    ]) {
+      const failure = queryFailure(error);
+      expect(failure.actions).toEqual([]);
+      expect(failure.hint).toContain('not about your SQL');
+      expect(failure.detail).toBe(error.message);
+    }
+    // A validation answer is about the SQL.
+    expect(
+      queryFailure(new ApiError('validation', 'SQL is too long', 400)),
+    ).toMatchObject({ detail: 'SQL is too long', actions: ['edit'] });
+  });
+
+  it("the guard's decisions are verdicts, not database failures", () => {
+    expect(
+      queryFailure(new ApiError('query_denied', 'Query denied by policy', 422)),
+    ).toMatchObject({ kind: 'blocked', detail: null, actions: ['check'] });
+    // The reason is the blocking issue the analysis carries.
+    expect(
+      queryFailure(
+        new ApiError('query_denied', 'Query denied by policy', 422, {
+          issues: [
+            { severity: 'warn', message: 'Reads every row' },
+            { severity: 'block', message: 'Writes without WHERE are blocked' },
+          ],
+        }),
+      ).detail,
+    ).toBe('Writes without WHERE are blocked');
+    expect(
+      queryFailure(
+        new ApiError(
+          'cost_exceeded',
+          'Estimated query cost exceeds policy',
+          422,
+        ),
+      ),
+    ).toMatchObject({ kind: 'blocked', actions: ['edit'] });
+    expect(
+      queryFailure(new ApiError('approval_required', 'Needs approval', 409)),
+    ).toMatchObject({ kind: 'held', actions: ['approval'] });
+  });
+
+  it('no answer at all: the outcome is unknown, and History tells', () => {
+    const failure = queryFailure(new TypeError('Failed to fetch'));
+    expect(failure.kind).toBe('unknown');
+    expect(failure.hint).toContain('not known whether the query ran');
+    expect(failure.hint).toContain('History');
+    expect(failure.actions[0]).toBe('history');
+  });
+
+  const panel = (error: unknown) =>
+    renderToStaticMarkup(
+      <MemoryRouter>
+        <QueryFailed
+          error={error}
+          clusterId="c1"
+          onRun={() => undefined}
+          onEdit={() => undefined}
+          onSchema={() => undefined}
+          onCheck={() => undefined}
+          onRequest={() => undefined}
+        />
+      </MemoryRouter>,
+    );
+  it('the panel says Failed and shows the database message once', () => {
+    const html = panel(upstream('column "created_at" does not exist'));
+    expect(html).toContain('data-ending="error"');
+    expect(html.match(/does not exist/g)).toHaveLength(1);
+    expect(html).toContain('>Edit query<');
+    expect(html).toContain('>Find in schema<');
+    expect(html).not.toContain('Run again');
+  });
+  it('the panel never repeats the hidden sentence', () => {
+    const html = panel(upstream(NEW_HIDDEN));
+    expect(html).not.toContain('Errors about names and syntax are shown');
+    expect(html).not.toContain('Find in schema');
+    expect(html).toContain('>Edit query<');
+  });
+  it('the panel never prints a raw network error', () => {
+    const html = panel(new TypeError('Failed to fetch'));
+    expect(html).not.toContain('Failed to fetch');
+    expect(html).toContain('data-ending="unknown"');
+    expect(html).toContain('href="/history?cluster_id=c1"');
+  });
+  it('a cancelled query reads Cancelled, a blocked one Blocked', () => {
+    expect(panel(upstream('Query cancelled'))).toContain(
+      'data-ending="cancelled"',
+    );
+    const blocked = panel(
+      new ApiError('query_denied', 'Query denied by policy', 422),
+    );
+    expect(blocked).toContain('data-verdict="blocked"');
+    expect(blocked).not.toContain('data-ending');
+  });
+  it('Run again is offered only for the SQL that failed, and says why it waits', () => {
+    const timedOut = upstream('Query timed out');
+    const render = (props: { stale?: boolean; runBlocked?: string | null }) =>
+      renderToStaticMarkup(
+        <MemoryRouter>
+          <QueryFailed
+            error={timedOut}
+            clusterId="c1"
+            onRun={() => undefined}
+            onEdit={() => undefined}
+            onSchema={() => undefined}
+            onCheck={() => undefined}
+            onRequest={() => undefined}
+            {...props}
+          />
+        </MemoryRouter>,
+      );
+    expect(render({})).toMatch(/<button[^>]*>Run again</);
+    const stale = render({ stale: true });
+    expect(stale).not.toContain('Run again');
+    expect(stale).toContain('before your edit');
+    expect(stale).toContain('>Edit query<');
+    const waiting = render({ runBlocked: 'Waiting for the safety check.' });
+    expect(waiting).toMatch(/<button[^>]*disabled[^>]*>Run again</);
+    expect(waiting).toContain('Waiting for the safety check.');
+  });
+});
