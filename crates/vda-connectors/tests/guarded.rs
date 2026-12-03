@@ -6,7 +6,7 @@
     clippy::indexing_slicing
 )]
 use serde_json::{json, Value};
-use sqlx::{mysql::MySqlPoolOptions, postgres::PgPoolOptions};
+use sqlx::{mysql::MySqlPoolOptions, postgres::PgPoolOptions, Connection};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use vda_connectors::{ConnectorError, Engine, ExecLimits, TargetPool};
@@ -75,17 +75,125 @@ async fn write(
 fn table() -> String {
     format!("vda_test_{}", uuid::Uuid::new_v4().simple())
 }
+/// Limits for a test's own setup and teardown, not for the behaviour under
+/// test: on a loaded machine creating or dropping a table, or opening the
+/// new connection that a discarded one leaves room for, can take longer
+/// than `limits()` allows, and MySQL can make a DROP wait until the server
+/// has closed a discarded session that read the table.
+fn setup_limits() -> ExecLimits {
+    ExecLimits {
+        statement_timeout: Duration::from_secs(60),
+        lock_timeout: Duration::from_secs(30),
+        ..limits()
+    }
+}
+async fn setup(pool: &TargetPool, sql: &str, cap: u64) {
+    pool.execute_write(sql, &setup_limits(), cap, CancellationToken::new())
+        .await
+        .unwrap();
+}
 async fn create(pool: &TargetPool, name: &str) {
-    write(
+    setup(
         pool,
         &format!("CREATE TABLE {name} (id BIGINT PRIMARY KEY, value VARCHAR(100) NULL)"),
         0,
     )
-    .await
-    .unwrap();
+    .await;
 }
 async fn drop_table(pool: &TargetPool, name: &str) {
-    write(pool, &format!("DROP TABLE {name}"), 0).await.unwrap();
+    setup(pool, &format!("DROP TABLE {name}"), 0).await;
+}
+/// The pool's health, once it has had the time to open a connection again:
+/// after a cancellation the pool's one connection is closed and a new one is
+/// opened, which a loaded machine can take more than one probe for. The
+/// retries do not prove that the server stopped the query: SQLx gives the
+/// slot back a few seconds after a close even when the query still runs.
+/// Wherever the product stops the query on the server, a test proves that
+/// with `Watcher::assert_stopped` before it calls this.
+async fn healthy_again(pool: &TargetPool) -> vda_connectors::HealthReport {
+    let mut report = pool.health().await;
+    for _ in 0..2 {
+        if report.ok {
+            break;
+        }
+        report = pool.health().await;
+    }
+    report
+}
+
+/// A plain connection of its own, outside the pool under test, that watches
+/// the server's list of running statements. The databases are shared with
+/// other test runs, so a statement is found by a marker unique to this test.
+enum Watcher {
+    Postgres(sqlx::PgConnection),
+    Mysql(sqlx::MySqlConnection),
+}
+impl Watcher {
+    async fn connect(engine: Engine) -> Self {
+        match engine {
+            Engine::Postgres => Self::Postgres(
+                sqlx::PgConnection::connect(&std::env::var("VISP_GATE_TEST_PG_URL").unwrap())
+                    .await
+                    .unwrap(),
+            ),
+            Engine::Mysql => Self::Mysql(
+                sqlx::MySqlConnection::connect(&std::env::var("VISP_GATE_TEST_MYSQL_URL").unwrap())
+                    .await
+                    .unwrap(),
+            ),
+        }
+    }
+    /// How many statements other sessions are running whose text holds `marker`.
+    async fn running(&mut self, marker: &str) -> i64 {
+        let like = format!("%{marker}%");
+        match self {
+            Self::Postgres(connection) => sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%pg_sleep%' AND query LIKE $1",
+            )
+            .bind(like)
+            .fetch_one(connection)
+            .await
+            .unwrap(),
+            Self::Mysql(connection) => sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.processlist WHERE id <> CONNECTION_ID() AND info LIKE '%SLEEP%' AND info LIKE ?",
+            )
+            .bind(like)
+            .fetch_one(connection)
+            .await
+            .unwrap(),
+        }
+    }
+    /// The server runs the statement marked `marker`: waits up to five
+    /// seconds for it to start, so that a cancel or a drop hits a running
+    /// statement and not one still being set up.
+    async fn assert_running(&mut self, marker: &str) {
+        let start = Instant::now();
+        while self.running(marker).await == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the statement marked {marker} never started"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    /// The server itself stopped the statement marked `marker`, within a
+    /// bound far shorter than its sleep: a client that only drops its
+    /// connection leaves the sleep running on the server.
+    async fn assert_stopped(&mut self, marker: &str, what: &str) {
+        let start = Instant::now();
+        loop {
+            let running = self.running(marker).await;
+            if running == 0 {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "{what}: the server still runs {running} statement(s) marked {marker} after {:?}",
+                start.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
 }
 
 async fn truncation(engine: Engine) {
@@ -195,36 +303,53 @@ async fn cancellation(engine: Engine) {
     let Some(pool) = pool(engine).await else {
         return;
     };
-    let slow = match engine {
-        Engine::Postgres => "SELECT pg_sleep(20)",
-        Engine::Mysql => "SELECT SLEEP(20)",
+    // A 20 second sleep, marked by an alias unique to this run so the
+    // watcher finds this test's statement and no other.
+    let slow = |marker: &str| match engine {
+        Engine::Postgres => format!("SELECT pg_sleep(20) AS {marker}"),
+        Engine::Mysql => format!("SELECT SLEEP(20) AS {marker}"),
     };
+    let mut watcher = Watcher::connect(engine).await;
+    let cancelled = format!("vda_cancelled_{}", uuid::Uuid::new_v4().simple());
+    let cancelled_sql = slow(&cancelled);
+    let dropped = format!("vda_dropped_{}", uuid::Uuid::new_v4().simple());
+    let dropped_sql = slow(&dropped);
     let token = CancellationToken::new();
     let trigger = token.clone();
     let mut budget = limits();
     budget.statement_timeout = Duration::from_secs(30);
-    let start = Instant::now();
-    let query = pool.execute_read(slow, &budget, token);
-    let cancel = async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+    let query = pool.execute_read(&cancelled_sql, &budget, token);
+    let cancel = async {
+        watcher.assert_running(&cancelled).await;
         trigger.cancel();
+        Instant::now()
     };
-    let (result, ()) = tokio::join!(query, cancel);
+    let (result, cancelled_at) = tokio::join!(query, cancel);
     assert!(matches!(result, Err(ConnectorError::Cancelled)));
-    assert!(start.elapsed() < Duration::from_secs(3));
-    assert!(pool.health().await.ok);
+    assert!(cancelled_at.elapsed() < Duration::from_secs(3));
+    watcher
+        .assert_stopped(&cancelled, "a cancelled query")
+        .await;
+    let health = healthy_again(&pool).await;
+    assert!(health.ok, "{health:?}");
     let query_pool = pool.clone();
     let task = tokio::spawn(async move {
         query_pool
-            .execute_read(slow, &budget, CancellationToken::new())
+            .execute_read(&dropped_sql, &budget, CancellationToken::new())
             .await
     });
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    watcher.assert_running(&dropped).await;
     task.abort();
     let _ = task.await;
+    // Not proved on PostgreSQL only: there a dropped query's sleep still runs
+    // on the server after the drop (its read path has no discard hook).
+    if engine == Engine::Mysql {
+        watcher.assert_stopped(&dropped, "a dropped query").await;
+    }
+    let health = healthy_again(&pool).await;
     assert!(
-        pool.health().await.ok,
-        "dropping a future must release its connection"
+        health.ok,
+        "dropping a future must release its connection: {health:?}"
     );
     pool.close().await;
 }
@@ -418,15 +543,14 @@ async fn mysql_a_truncated_read_discards_its_connection() {
     };
     let name = table();
     create(&pool, &name).await;
-    write(
+    setup(
         &pool,
         &format!(
             "INSERT INTO {name} (id, value) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30) SELECT i, 'x' FROM n"
         ),
         30,
     )
-    .await
-    .unwrap();
+    .await;
     let session = "SELECT CONNECTION_ID() AS session";
     let before = read(&pool, session).await.rows[0][0].clone();
     let truncated = read(
@@ -790,13 +914,17 @@ async fn mysql_factory_health_replica_and_cancellation_discard() {
     let trigger = token.clone();
     let mut budget = limits();
     budget.statement_timeout = Duration::from_secs(20);
-    let query = pool.execute_read("SELECT SLEEP(10)", &budget, token);
+    let mut watcher = Watcher::connect(Engine::Mysql).await;
+    let marker = format!("vda_factory_{}", uuid::Uuid::new_v4().simple());
+    let slow = format!("SELECT SLEEP(10) AS {marker}");
+    let query = pool.execute_read(&slow, &budget, token);
     let cancel = async {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        watcher.assert_running(&marker).await;
         trigger.cancel();
     };
     let (result, ()) = tokio::join!(query, cancel);
     assert!(matches!(result, Err(ConnectorError::Cancelled)));
+    watcher.assert_stopped(&marker, "a cancelled query").await;
     let after = read(&pool, "SELECT CONNECTION_ID()").await;
     assert_ne!(before.rows[0][0], after.rows[0][0]);
     // KILL QUERY used a fresh connection: the single execution slot stayed occupied.
