@@ -493,6 +493,10 @@ pub fn for_error(error: &ApiError) -> Fix {
             "propose_write",
             "The data changed after the approval, so the write did not run. Check the rows again, then call propose_write again if the change is still needed.",
         ),
+        ("approved_above_limit", _) => Fix::new(
+            "ask_owner",
+            "The write did not run, and the request is used up: it changes more rows than this database's row limit now allows. Tell your owner. Propose the write again only if they say the limit was raised, or propose a smaller change.",
+        ),
         ("outcome_unknown", _) => Fix::new(
             "stop",
             "Nobody knows whether the write ran. Do not ask for it again; tell your owner.",
@@ -731,6 +735,7 @@ mod tests {
         for (code, action) in [
             ("approval_required", "propose_write"),
             ("effect_changed", "propose_write"),
+            ("approved_above_limit", "ask_owner"),
             ("outcome_unknown", "stop"),
             ("write_failed", "ask_owner"),
             ("approval_not_found", "fix_arguments"),

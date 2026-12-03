@@ -30,6 +30,30 @@ change the API and storage schema; migrations run automatically at startup.
   PostgreSQL notices, which a function can use to print a value, are not
   logged either, whatever `RUST_LOG` says, and the driver no longer logs the
   SQL text of target statements.
+- History counts the rows a write changed, as the database reports them: an
+  approved `UPDATE` of three rows was recorded with `row_count` 0.
+- History tells runs apart. Each entry has `kind`: `query`, `dry_run` (a
+  write run and rolled back for a preview) or `approved_write`, and
+  `GET /history` filters on it (`kind=query,approved_write` leaves out dry
+  runs). An approved write also has `approval_id`, `executed_by` and
+  `executed_by_email`: it stays under the requester, and names the person who
+  ran it, who now sees it in their own history while they administer the
+  cluster or its project. An approved write of an agent's request names the
+  agent, and does not count in its hourly budget. Entries from before are all
+  `query`. Upgrading: migrations 0014 to 0016 add the columns without
+  rewriting `query_history`. Reads and writes of history wait for the
+  instant that 0014 locks the table, unless a long transaction holds it
+  (then the migration gives up after about 2 s per lock and the node
+  restarts), and writes wait while an index is built (0.1 to 0.6 s measured
+  on a laptop with 1,000,000 rows; more on a busy server).
+  Do not upgrade during a backup. See [DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- An approved write that may no longer run because `max_affected_rows` was
+  lowered below the approved count now fails with its own code,
+  `409 approved_above_limit`, and says that it was not run. It said that the
+  data had changed. The request is used up: once the limit is raised, the
+  write needs a new request and approval. An agent reads the same code, with
+  the advice to ask its owner and to propose the write again only if the
+  limit was raised.
 
 ## [0.2.3] - 2026-12-01
 

@@ -2,7 +2,8 @@
 //! The real `visp-gate` binary writes one `request completed` line per
 //! request, inside its `http` span, and its startup lines, at the default log
 //! level, at `RUST_LOG=info` and under a span directive, and never a
-//! PostgreSQL notice.
+//! PostgreSQL notice. A migration that fails at startup is reported whatever
+//! `RUST_LOG` says.
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -209,5 +210,124 @@ async fn the_binary_writes_every_request_line_in_its_span_and_no_notice() {
             !text.contains("sqlx::postgres::notice") && !text.contains("already exists"),
             "{rust_log:?}: a notice was logged: {text}"
         );
+    }
+}
+
+/// A migration that fails at startup reaches the operator whatever
+/// `RUST_LOG` says and wherever stdout goes: on stderr always, once, as
+/// every other fatal startup error, and in the log too when the log level
+/// lets it through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_migration_reaches_the_operator_whatever_rust_log_says() {
+    let Ok(url) = std::env::var("VISP_GATE_TEST_DATABASE_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let schema = Schema {
+        url: url.clone(),
+        name: format!("vda_failed_{}", uuid::Uuid::new_v4().simple()),
+    };
+    let root = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query(&format!("CREATE SCHEMA {}", schema.name))
+        .execute(&root)
+        .await
+        .unwrap();
+    root.close().await;
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let database_url = format!(
+        "{url}{separator}options=-c%20search_path%3D{},public",
+        schema.name
+    );
+    // The schema as the release before history kinds left it.
+    let db = sqlx::PgPool::connect(&database_url).await.unwrap();
+    let mut before = sqlx::migrate!("./migrations");
+    before.migrations = std::borrow::Cow::Owned(
+        before
+            .migrations
+            .iter()
+            .filter(|migration| migration.version < 14)
+            .cloned()
+            .collect(),
+    );
+    before.run(&db).await.unwrap();
+    // A backup, say, holds history for the whole test.
+    let mut backup = db.begin().await.unwrap();
+    sqlx::query("SELECT count(*) FROM query_history")
+        .execute(&mut *backup)
+        .await
+        .unwrap();
+    let key = Command::new(env!("CARGO_BIN_EXE_visp-gate"))
+        .arg("gen-key")
+        .output()
+        .unwrap();
+    let key = String::from_utf8(key.stdout).unwrap().trim().to_owned();
+    // (RUST_LOG, whether stdout is read, whether the log takes an error)
+    let cases = [
+        (Some("off"), true, false),
+        (Some("vda_server=debug"), true, false),
+        (None, true, true),
+        (Some("info"), true, true),
+        (None, false, true),
+    ];
+    let mut seen = vec![];
+    for (rust_log, read_stdout, logged) in cases {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_visp-gate"));
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("VISP_GATE_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .arg("migrate")
+            .env("VISP_GATE_DATABASE_URL", &database_url)
+            .env("VISP_GATE_MASTER_KEY", &key)
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .stdout(if read_stdout {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
+        match rust_log {
+            Some(directives) => command.env("RUST_LOG", directives),
+            None => command.env_remove("RUST_LOG"),
+        };
+        let output = tokio::task::block_in_place(|| command.output()).unwrap();
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        );
+        seen.push((rust_log, read_stdout, logged, output.status, stdout, stderr));
+    }
+    backup.rollback().await.unwrap();
+    db.close().await;
+    for (rust_log, read_stdout, logged, status, stdout, stderr) in &seen {
+        let case = format!("RUST_LOG={rust_log:?} stdout read={read_stdout}");
+        assert!(!status.success(), "{case}: {status}");
+        // Always on stderr, once.
+        assert!(
+            stderr.contains("metadata migration failed")
+                && stderr.contains("migration 14")
+                && stderr.contains("uses query_history, or writes to users")
+                && stderr.contains("Nothing of migration 14 was changed"),
+            "{case}: stderr does not say why: {stderr:?}"
+        );
+        assert_eq!(
+            stderr
+                .matches("Nothing of migration 14 was changed")
+                .count(),
+            1,
+            "{case}: {stderr}"
+        );
+        // And in the log, when the log takes an error.
+        if *read_stdout {
+            assert_eq!(
+                stdout.contains("metadata migration failed")
+                    && stdout.contains("Nothing of migration 14 was changed"),
+                *logged,
+                "{case}: stdout {stdout:?}"
+            );
+        }
     }
 }

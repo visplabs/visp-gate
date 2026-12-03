@@ -413,6 +413,14 @@ pub(crate) async fn bound_write(
     token: CancellationToken,
 ) -> Result<QueryResult, ConnectorError> {
     let start = Instant::now();
+    // The policy's limit was lowered below the approved count after the
+    // approval: the write may not run, whatever the data is now.
+    if expected.affected_rows > cap {
+        return Err(ConnectorError::ApprovedAboveLimit {
+            approved: expected.affected_rows,
+            limit: cap,
+        });
+    }
     let target_limits = target_limits(limits, cap);
     let changed = |reason: &str| ConnectorError::EffectChanged(reason.into());
     in_write_transaction(pool, limits, token, true, async |connection| {
@@ -424,8 +432,12 @@ pub(crate) async fn bound_write(
         let (statement, keys) = match (sql.target_keys, sql.bound_write) {
             (Some(keys_sql), Some(bound)) if keyed => {
                 let (keys, targets) = target_keys(connection, keys_sql, &target_limits).await?;
+                // The approved count is within the limit (checked above), so
+                // more targets than the limit means the rows changed.
                 if !targets.complete {
-                    return Err(changed("it now targets more rows than may be changed"));
+                    return Err(changed(
+                        "it now targets more rows than the policy allows to be changed",
+                    ));
                 }
                 if expected
                     .rows_fingerprint

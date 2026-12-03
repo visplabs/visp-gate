@@ -137,7 +137,9 @@ Built to `web/dist`, embedded into the server binary with `rust-embed`.
   result jsonb, timestamps)
 - `query_history` (id, cluster_id, user_id, sql, verdict,
   status running|unknown|ok|blocked|error|cancelled,
-  row_count, elapsed_ms, error, created_at)
+  row_count, elapsed_ms, error, created_at,
+  kind query|dry_run|approved_write, approval_id, executed_by,
+  executed_by_email)
 - `health_checks` (cluster_id, status, latency_ms, server_version, is_replica,
   details jsonb, checked_at) — retained 7 days
 - `agent_sessions` (id, agent_id, token_id, started_at, last_step_at, steps,

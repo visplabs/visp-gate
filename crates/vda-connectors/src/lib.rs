@@ -265,6 +265,10 @@ pub enum ConnectorError {
     /// Write exceeded its affected-row budget and was rolled back.
     #[error("affected rows {actual} exceed limit {limit}; transaction rolled back")]
     TooManyAffectedRows { actual: u64, limit: u64 },
+    /// An approved write was not run: it was approved for more rows than the
+    /// affected-row limit allows now. Nothing ran.
+    #[error("approved for {approved} rows, above the limit of {limit}; not run")]
+    ApprovedAboveLimit { approved: u64, limit: u64 },
     /// A pool connection was unavailable before its deadline.
     #[error("pool exhausted")]
     PoolExhausted,

@@ -184,6 +184,18 @@ impl From<vda_connectors::ConnectorError> for ApiError {
             ),
             other => tracing::warn!(error = %other, "target operation failed"),
         }
+        // The gateway refused an approved write before it ran: the policy's
+        // row limit is now below the approved count. Nothing reached the
+        // database, so this is not an upstream failure.
+        if let vda_connectors::ConnectorError::ApprovedAboveLimit { approved, limit } = &error {
+            return Self::new(
+                StatusCode::CONFLICT,
+                "approved_above_limit",
+                format!(
+                    "The write was not run: it was approved for {approved} rows, and the affected row limit is now {limit}"
+                ),
+            );
+        }
         if let vda_connectors::ConnectorError::EffectChanged(reason) = &error {
             return Self::new(
                 StatusCode::CONFLICT,

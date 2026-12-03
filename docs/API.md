@@ -217,8 +217,12 @@ interface HistoryEntry {
   error: string | null;
   created_at: string;
   ip: string | null;
-  agent_id: string | null; // the agent that ran it for user_id; null for a person's own query
+  agent_id: string | null; // the agent that ran it for user_id, or whose request an approved_write was; null for a person's own query
   task: string | null; // what the caller said the query is for
+  kind: "query" | "dry_run" | "approved_write";
+  approval_id: string | null; // set for approved_write
+  executed_by: string | null; // approved_write: the person who ran it
+  executed_by_email: string | null;
 }
 
 interface Approval {
@@ -563,8 +567,32 @@ database, username, password, tls_mode, replica_host?, replica_port?, tags?}` �
   shown, so this one is most likely about values: check type conversions,
   comparisons and constraints." The code stays `upstream`.
 - `POST /queries/:query_id/cancel` → `204` (own queries; admins any).
-- `GET /history?cluster_id=&user_id=&status=&limit=&cursor=` → `{items: HistoryEntry[], next_cursor}`.
-  Members see only their own; org admins see all. `limit` must be 1–200.
+- `GET /history?cluster_id=&user_id=&status=&kind=&limit=&cursor=` → `{items: HistoryEntry[], next_cursor}`.
+  Members see their own queries, also after they lose access to the cluster (as
+  with their own approval requests), and an approved write of someone else that they
+  ran only while they still administer its cluster, as an administrator of the
+  cluster or of its project with an unexpired grant; org admins see all. The filters
+  narrow that set. `limit` must be 1–200.
+  `kind` says what was tried: `query` (a read or a write run directly), `dry_run` (a
+  write run in a transaction that was rolled back, to preview an approval request; its
+  task also starts with "Dry run, rolled back") or `approved_write` (an approved
+  write; `user_id` is the requester, `executed_by` the person who ran it,
+  `approval_id` the request). `status` says whether it ran: a dry run that was
+  refused or failed is still a `dry_run`. Only the gateway sets `kind`; a task that
+  says "Dry run, rolled back" does not make a query a dry run. Entries recorded before
+  `kind` existed are all `query`. The `kind` filter takes one kind or several separated
+  by commas (`kind=query,approved_write` leaves out dry runs); any other value is 400.
+  A dry run belongs to the person who started it: the requester when a person asks
+  (the request is tried at once), or the person who asks for the preview of an
+  agent's request; its `agent_id` is null. Dry runs exist on PostgreSQL only. An
+  approved write of an agent's request has the agent in `agent_id` and its owner in
+  `user_id`; it is not counted in the agent's hourly budget, since a person approved
+  and ran it.
+  `row_count` is the rows a read returned, or the rows the database reports a write
+  affected (for a dry run, would have affected). PostgreSQL counts the rows an
+  `UPDATE` matched, also one that sets a value to itself. MySQL reports the rows an
+  `UPDATE` matched too (the gateway asks for found rows), and counts two for a row
+  that an `INSERT … ON DUPLICATE KEY UPDATE` updated or a `REPLACE` replaced.
   `running` is durably recorded before target execution. Abandoned executions become
   `unknown` after recovery; this does not imply success or rollback. History `id` is a
   fresh identity for each attempt and is distinct from the cancellation `query_id`.
@@ -614,7 +642,7 @@ the `requester`; `id` is null once the agent is deleted), `preview: Preview | nu
 `receipt: Receipt | null` and `error_code: string | null`, the code of the error that
 stopped the write as it was stored (for example `effect_changed`, `outcome_unknown` or
 `upstream`; null for a request that has not failed). People see the stored code; an agent
-reads one of three normalized codes from `get_approval`. Status is one of
+reads one of four normalized codes from `get_approval`. Status is one of
 `pending`, `approved`, `rejected`, `executing`, `executed`, `failed`, `expired`, `withdrawn`.
 
 **Dry run and preview (PostgreSQL).** When a person makes a request (for an agent's
@@ -642,6 +670,14 @@ target that is not a plain or partitioned table (a view), and for a statement th
 planner does not cover (such as `UPDATE ONLY`, `ON CONFLICT`, or a statement with
 parameters). A planned statement on a table is still limited to the locked rows. Otherwise the
 transaction is rolled back and the request becomes `failed` with `409 effect_changed`.
+The cluster's `max_affected_rows` at execution applies too. When it is now below the
+approved count, the gateway does not run the write, whatever the data is: the request
+fails with `409 approved_above_limit`, "The write was not run: it was approved for N
+rows, and the affected row limit is now M", and its history entry is `blocked`. The
+request is used up, as after any failure: once the limit is raised, the write needs a
+new request and a new approval. When the
+approved count is within it but more rows now match than it allows, the data changed:
+`effect_changed`, "it now targets more rows than the policy allows to be changed".
 
 **MySQL.** There is no dry run: `supported: false`, and nothing is bound beyond the
 statement itself.
@@ -1006,16 +1042,20 @@ clusters: [{id, name, engine, provider, region, environment, level, enforced_by}
   The agent never sees rows, and sees no counts before its write has run: `get_approval`
   shows the status, `previewed`, the reviewer's note and, after execution,
   `executed_rows`. While a request has not failed, `error_code` and `error` are null and
-  there is no `fix`. When the write failed at execution, the agent reads one of three
+  there is no `fix`. When the write failed at execution, the agent reads one of four
   outcomes, each with a fixed sentence in `error` and a fix:
 
-  | `error_code`      | `error`                                                          | `fix.action`    |
-  | ----------------- | ---------------------------------------------------------------- | --------------- |
-  | `effect_changed`  | "The data changed after the approval, so the write was not run." | `propose_write` |
-  | `outcome_unknown` | "Nobody knows whether the write ran. Your owner can see more."   | `stop`          |
-  | `write_failed`    | "The write failed when it ran. Your owner can see why."          | `ask_owner`     |
+  | `error_code`           | `error`                                                                                                          | `fix.action`    |
+  | ---------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------- |
+  | `effect_changed`       | "The data changed after the approval, so the write was not run."                                                 | `propose_write` |
+  | `outcome_unknown`      | "Nobody knows whether the write ran. Your owner can see more."                                                   | `stop`          |
+  | `approved_above_limit` | "The write was not run: it changes more rows than this database's row limit now allows. The request is used up." | `ask_owner`     |
+  | `write_failed`         | "The write failed when it ran. Your owner can see why."                                                          | `ask_owner`     |
 
-  `outcome_unknown` means the node that ran the write was lost. `write_failed` covers
+  `outcome_unknown` means the node that ran the write was lost. `approved_above_limit`
+  means the database's row limit was lowered below the approved count after the approval;
+  the fix says to propose the write again only if the owner says the limit was raised,
+  or to propose a smaller change. `write_failed` covers
   every other failure, also an old failed request with no stored code; the request is
   used up. A failed write is never told to retry later, to choose another database or to
   rewrite its SQL. People see the full text in `Approval.error`, which can hold counts

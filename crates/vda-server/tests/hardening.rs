@@ -8182,3 +8182,1598 @@ async fn mysql_database_errors_are_shown_only_when_raised_while_preparing() {
     leftovers.disarm();
     f.close().await;
 }
+
+/// History says what ran: a dry run is marked as one, an approved write
+/// counts the rows it changed and names the person who ran it, and that
+/// person finds it in their own history.
+#[tokio::test]
+async fn history_marks_dry_runs_and_records_who_ran_an_approved_write() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {table}")]);
+    // The organization administrator asks; the grantor, administrator of
+    // this cluster only, approves and runs it.
+    let sql = format!("UPDATE {table} SET note='fixed' WHERE id IN (1,2,3)");
+    let (s, v) = f
+        .request(
+            "POST",
+            "/approvals",
+            &f.admin_cookie,
+            Some(json!({"cluster_id":f.cluster,"sql":sql,"reason":"Fix three notes"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["preview"]["affected_rows"], 3, "{v}");
+    let id: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/approve"),
+            &f.grantor_cookie,
+            Some(json!({"note":"ok","run":true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["result"]["affected_rows"], 3, "{v}");
+    type Row = (
+        String,
+        String,
+        Option<i64>,
+        Uuid,
+        Option<Uuid>,
+        Option<String>,
+        Option<Uuid>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT kind,status,row_count,user_id,executed_by,executed_by_email,approval_id
+         FROM query_history WHERE sql=$1 ORDER BY created_at,id",
+    )
+    .bind(&sql)
+    .fetch_all(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        rows[0],
+        (
+            "dry_run".into(),
+            "ok".into(),
+            Some(3),
+            f.admin,
+            None,
+            None,
+            None
+        ),
+        "the dry run is marked, with the rows it would change"
+    );
+    assert_eq!(
+        rows[1],
+        (
+            "approved_write".into(),
+            "ok".into(),
+            Some(3),
+            f.admin,
+            Some(f.grantor),
+            Some("grantor@harden.example".into()),
+            Some(id)
+        ),
+        "the write counts the rows it changed and names who ran it"
+    );
+    // The API carries the same fields. The grantor, a member, sees the write
+    // they ran although an administrator asked for it, and not its dry run.
+    let (s, v) = f
+        .request(
+            "GET",
+            &format!("/history?cluster_id={}", f.cluster),
+            &f.grantor_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mine: Vec<&Value> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["sql"] == sql.as_str())
+        .collect();
+    assert_eq!(mine.len(), 1, "{v}");
+    assert_eq!(mine[0]["kind"], "approved_write");
+    assert_eq!(mine[0]["row_count"], 3);
+    assert_eq!(mine[0]["executed_by_email"], "grantor@harden.example");
+    assert_eq!(mine[0]["approval_id"], json!(id));
+    // Only while they administer the cluster: the write is someone else's
+    // request, as an approval that is not one's own is.
+    sqlx::query("UPDATE grants SET level='write' WHERE user_id=$1")
+        .bind(f.grantor)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let ran_it = |v: &Value| {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["sql"] == sql.as_str())
+    };
+    let (s, v) = f.request("GET", "/history", &f.grantor_cookie, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!ran_it(&v), "{v}");
+    sqlx::query("UPDATE grants SET level='admin' WHERE user_id=$1")
+        .bind(f.grantor)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let (_, v) = f.request("GET", "/history", &f.grantor_cookie, None).await;
+    assert!(ran_it(&v), "{v}");
+    sqlx::query("DELETE FROM grants WHERE user_id=$1")
+        .bind(f.grantor)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let (_, v) = f.request("GET", "/history", &f.grantor_cookie, None).await;
+    assert!(!ran_it(&v), "{v}");
+    // A plain query is a `query`.
+    let (s, _) = f
+        .request(
+            "POST",
+            &format!("/clusters/{}/query", f.cluster),
+            &f.admin_cookie,
+            Some(json!({"sql":format!("SELECT id FROM {table}")})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = f
+        .request("GET", "/history?limit=1", &f.admin_cookie, None)
+        .await;
+    assert_eq!(v["items"][0]["kind"], "query", "{v}");
+    assert_eq!(v["items"][0]["row_count"], 5, "{v}");
+    assert_eq!(v["items"][0]["executed_by"], Value::Null, "{v}");
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// One history entry as the tests compare it: kind, status, rows, the
+/// requester, the agent, the person who ran it and the approval.
+type HistoryRow = (
+    String,
+    String,
+    Option<i64>,
+    Uuid,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+);
+/// Every history entry of `sql`, oldest first.
+async fn history_of(f: &Fixture, sql: &str) -> Vec<HistoryRow> {
+    sqlx::query_as(
+        "SELECT kind,status,row_count,user_id,agent_id,executed_by,approval_id
+         FROM query_history WHERE sql=$1 ORDER BY created_at,id",
+    )
+    .bind(sql)
+    .fetch_all(&f.db)
+    .await
+    .unwrap()
+}
+fn entry(
+    kind: &str,
+    status: &str,
+    rows: Option<i64>,
+    user: Uuid,
+    agent: Option<Uuid>,
+    executed_by: Option<Uuid>,
+    approval: Option<Uuid>,
+) -> HistoryRow {
+    (
+        kind.into(),
+        status.into(),
+        rows,
+        user,
+        agent,
+        executed_by,
+        approval,
+    )
+}
+/// Run `sql` in the console as `cookie`, with a task if one is given.
+async fn console(f: &Fixture, cookie: &str, sql: &str, task: Option<&str>) -> (StatusCode, Value) {
+    let mut body = json!({ "sql": sql });
+    if let Some(task) = task {
+        body["task"] = json!(task);
+    }
+    f.request(
+        "POST",
+        &format!("/clusters/{}/query", f.cluster),
+        cookie,
+        Some(body),
+    )
+    .await
+}
+/// Approve request `id` as the organization administrator, and run it now
+/// when `run` is set.
+async fn approve(f: &Fixture, id: Uuid, run: bool) -> (StatusCode, Value) {
+    f.request(
+        "POST",
+        &format!("/approvals/{id}/approve"),
+        &f.admin_cookie,
+        Some(json!({"note":"ok","run":run})),
+    )
+    .await
+}
+async fn requested(f: &Fixture, sql: &str) -> (Uuid, Value) {
+    let (s, v) = request_write(f, sql).await;
+    assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+    (v["id"].as_str().unwrap().parse().unwrap(), v)
+}
+
+/// History counts the rows each kind of write changed on PostgreSQL, with and
+/// without RETURNING, none, one or several, as the database reports them:
+/// an UPDATE that sets a value to itself counts the rows it matched. A read
+/// counts the rows it returned. Only the gateway marks a dry run: a task that
+/// says "Dry run, rolled back" does not.
+#[tokio::test]
+async fn history_counts_the_rows_each_postgres_write_changed() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {table}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.require_approval_for_writes = false;
+    f.policy(&policy).await;
+    let t = &table;
+    // The statement, its task, the rows it returns, the rows it changed (none
+    // for a read) and the rows history counts.
+    type Case<'a> = (String, Option<&'a str>, u64, Option<u64>, i64);
+    let cases: Vec<Case> = vec![
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (10,'a'),(11,'b')"),
+            None,
+            0,
+            Some(2),
+            2,
+        ),
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (12,'c') RETURNING id"),
+            None,
+            1,
+            Some(1),
+            1,
+        ),
+        (
+            format!("INSERT INTO {t}(id,note) SELECT id+100,note FROM {t} WHERE id<0"),
+            None,
+            0,
+            Some(0),
+            0,
+        ),
+        (
+            format!("UPDATE {t} SET n=n+1 WHERE id=4242"),
+            None,
+            0,
+            Some(0),
+            0,
+        ),
+        (
+            format!("UPDATE {t} SET n=n+1 WHERE id=1"),
+            None,
+            0,
+            Some(1),
+            1,
+        ),
+        (
+            format!("UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+            None,
+            0,
+            Some(3),
+            3,
+        ),
+        (
+            format!("UPDATE {t} SET n=n+2 WHERE id IN (1,2,3) RETURNING id,n"),
+            None,
+            3,
+            Some(3),
+            3,
+        ),
+        (
+            format!("UPDATE {t} SET n=n+1 WHERE id=4242 RETURNING id"),
+            None,
+            0,
+            Some(0),
+            0,
+        ),
+        (
+            format!("UPDATE {t} SET n=n WHERE id IN (1,2,3)"),
+            None,
+            0,
+            Some(3),
+            3,
+        ),
+        (
+            format!("DELETE FROM {t} WHERE id=4242"),
+            None,
+            0,
+            Some(0),
+            0,
+        ),
+        (format!("DELETE FROM {t} WHERE id=12"), None, 0, Some(1), 1),
+        (
+            format!("DELETE FROM {t} WHERE id IN (10,11) RETURNING id"),
+            None,
+            2,
+            Some(2),
+            2,
+        ),
+        (format!("SELECT id FROM {t}"), None, 5, None, 5),
+        (format!("SELECT id FROM {t} WHERE id<0"), None, 0, None, 0),
+        (
+            format!("SELECT id FROM {t} WHERE id=1"),
+            Some("Dry run, rolled back: x"),
+            1,
+            None,
+            1,
+        ),
+        (
+            format!("UPDATE {t} SET n=7 WHERE id=1"),
+            Some("Dry run, rolled back"),
+            0,
+            Some(1),
+            1,
+        ),
+    ];
+    for (sql, task, returned, changed, counted) in cases {
+        let (s, v) = console(&f, &f.admin_cookie, &sql, task).await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["row_count"], returned, "{sql}: {v}");
+        assert_eq!(v["affected_rows"], json!(changed), "{sql}: {v}");
+        assert_eq!(
+            history_of(&f, &sql).await,
+            vec![entry(
+                "query",
+                "ok",
+                Some(counted),
+                f.admin,
+                None,
+                None,
+                None
+            )],
+            "{sql}"
+        );
+    }
+    // A write over the limit is rolled back and counts nothing.
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    let over = format!("UPDATE {t} SET n=n+5 WHERE id IN (1,2,3)");
+    let (s, v) = console(&f, &f.admin_cookie, &over, None).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(
+        history_of(&f, &over).await,
+        vec![entry("query", "error", None, f.admin, None, None, None)]
+    );
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// An approved write is counted and attributed however it runs: approved and
+/// run at once by the reviewer, approved and run later by the requester or
+/// by the reviewer, changing none, one or several rows, with and without
+/// RETURNING. Each has its dry run, under the requester. A write that may not
+/// run is refused for the reason that holds: the data changed, or the row
+/// limit was lowered below the approved count.
+#[tokio::test]
+async fn approved_writes_are_counted_and_attributed_however_they_run() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {table}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into()];
+    policy.require_approval_for_writes = true;
+    f.policy(&policy).await;
+    let t = &table;
+    // In the console a write that needs approval is refused, and recorded
+    // as a blocked query.
+    let direct = format!("UPDATE {t} SET note='direct' WHERE id=1");
+    let (s, v) = console(&f, &f.grantor_cookie, &direct, None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(
+        history_of(&f, &direct).await,
+        vec![entry("query", "blocked", None, f.grantor, None, None, None)]
+    );
+    // The grantor asks every time; the organization administrator reviews.
+    // (statement, who runs it, run with the approval, rows changed)
+    let admin = (f.admin, f.admin_cookie.clone());
+    let grantor = (f.grantor, f.grantor_cookie.clone());
+    let cases = vec![
+        (
+            format!("DELETE FROM {t} WHERE id=5 RETURNING id"),
+            &grantor,
+            false,
+            1,
+        ),
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (20,'z'),(21,'y')"),
+            &admin,
+            false,
+            2,
+        ),
+        (
+            format!("UPDATE {t} SET note='none' WHERE id=4242"),
+            &admin,
+            true,
+            0,
+        ),
+        (
+            format!("UPDATE {t} SET note='one' WHERE id=4 RETURNING id,note"),
+            &admin,
+            true,
+            1,
+        ),
+        (
+            format!("UPDATE {t} SET note='three' WHERE id IN (1,2,3)"),
+            &admin,
+            true,
+            3,
+        ),
+    ];
+    for (sql, (runner, cookie), at_once, rows) in cases {
+        let (id, v) = requested(&f, &sql).await;
+        assert_eq!(v["preview"]["affected_rows"], rows, "{sql}: {v}");
+        let (s, v) = approve(&f, id, at_once).await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        let v = if at_once {
+            v
+        } else {
+            let (s, v) = f
+                .request("POST", &format!("/approvals/{id}/execute"), cookie, None)
+                .await;
+            assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+            v
+        };
+        assert_eq!(v["result"]["affected_rows"], rows, "{sql}: {v}");
+        assert_eq!(
+            history_of(&f, &sql).await,
+            vec![
+                entry("dry_run", "ok", Some(rows), f.grantor, None, None, None),
+                entry(
+                    "approved_write",
+                    "ok",
+                    Some(rows),
+                    f.grantor,
+                    None,
+                    Some(*runner),
+                    Some(id)
+                ),
+            ],
+            "{sql}"
+        );
+    }
+    // The rows changed after the approval: one row was approved, and then
+    // five match, more than the limit of two allows.
+    policy.max_affected_rows = 2;
+    f.policy(&policy).await;
+    sqlx::query(&format!("UPDATE {t} SET note='kept' WHERE id IN (1,2)"))
+        .execute(&target)
+        .await
+        .unwrap();
+    let widened = format!("UPDATE {t} SET n=n+1 WHERE note='three'");
+    let (id, v) = requested(&f, &widened).await;
+    assert_eq!(v["preview"]["affected_rows"], 1, "{v}");
+    let (s, v) = approve(&f, id, false).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    sqlx::query(&format!(
+        "UPDATE {t} SET note='three' WHERE id IN (1,2,4,20)"
+    ))
+    .execute(&target)
+    .await
+    .unwrap();
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/execute"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "effect_changed", "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        "The data changed after the approval, so the write was not run: it now targets more rows than the policy allows to be changed",
+        "{v}"
+    );
+    // The limit was lowered below the approved count: the write is refused
+    // for that, not because the data changed.
+    policy.max_affected_rows = 1000;
+    f.policy(&policy).await;
+    let lowered = format!("UPDATE {t} SET n=n+200 WHERE id IN (1,2,3)");
+    let (id, v) = requested(&f, &lowered).await;
+    assert_eq!(v["preview"]["affected_rows"], 3, "{v}");
+    approve(&f, id, false).await;
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/execute"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "approved_above_limit", "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        "The write was not run: it was approved for 3 rows, and the affected row limit is now 1",
+        "{v}"
+    );
+    assert!(!v.to_string().contains("data changed"), "{v}");
+    assert_eq!(note_and_n(&target, t, 1).await.1, 0, "nothing ran");
+    let (_, v) = f
+        .request("GET", &format!("/approvals/{id}"), &f.admin_cookie, None)
+        .await;
+    assert_eq!(v["status"], "failed", "{v}");
+    assert_eq!(
+        history_of(&f, &lowered).await,
+        vec![
+            entry("dry_run", "ok", Some(3), f.grantor, None, None, None),
+            entry(
+                "approved_write",
+                "blocked",
+                None,
+                f.grantor,
+                None,
+                Some(f.admin),
+                Some(id)
+            ),
+        ]
+    );
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// An agent's approved write names the agent, its owner as the requester and
+/// the person who ran it, and costs the agent none of its hourly budget. The
+/// preview's dry run belongs to the person who asked for the preview. The
+/// read check of the proposal is the agent's own query. A task that an agent
+/// writes cannot make a query look like a dry run.
+#[tokio::test]
+async fn an_agents_approved_write_names_the_agent_and_costs_it_no_budget() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {table}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into()];
+    policy.require_approval_for_writes = true;
+    f.policy(&policy).await;
+    let agent = new_agent(&f, &f.grantor_cookie, "Fixer", "write").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    let sql = format!("UPDATE {table} SET note='agent fix' WHERE id IN (2,3)");
+    let (failed, v) = tool(
+        &f,
+        &token,
+        "propose_write",
+        json!({"task":"Dry run, rolled back: forged by agent","database":f.cluster,"sql":sql}),
+    )
+    .await;
+    assert!(!failed, "{v}");
+    let id: Uuid = v["approval_id"].as_str().unwrap().parse().unwrap();
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/preview"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["preview"]["affected_rows"], 2, "{v}");
+    let (s, v) = approve(&f, id, true).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["result"]["affected_rows"], 2, "{v}");
+    assert_eq!(
+        history_of(&f, &sql).await,
+        vec![
+            entry("dry_run", "ok", Some(2), f.admin, None, None, None),
+            entry(
+                "approved_write",
+                "ok",
+                Some(2),
+                f.grantor,
+                Some(agent),
+                Some(f.admin),
+                Some(id)
+            ),
+        ]
+    );
+    let read_check: Vec<(String, Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "SELECT kind,agent_id,task FROM query_history WHERE task LIKE 'Read check for a proposed write:%'",
+    )
+    .fetch_all(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(read_check.len(), 1, "{read_check:?}");
+    assert_eq!(read_check[0].0, "query");
+    assert_eq!(read_check[0].1, Some(agent));
+    // The budget: what the agent ran itself, here its read check, and room
+    // for one more query. Were the approved write counted, none would run.
+    let used: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM query_history WHERE agent_id=$1 AND kind<>'approved_write'",
+    )
+    .bind(agent)
+    .fetch_one(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(used, 1);
+    let (s, v) = f
+        .request(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            &f.grantor_cookie,
+            Some(json!({"hourly_query_budget":used+1})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let read = format!("SELECT id FROM {table} WHERE id<3");
+    let ask = json!({"task":"Dry run, rolled back: agent read","database":f.cluster,"sql":read});
+    let (failed, v) = tool(&f, &token, "run_query", ask.clone()).await;
+    assert!(!failed, "{v}");
+    assert_eq!(v["row_count"], 2, "{v}");
+    let (failed, v) = tool(&f, &token, "run_query", ask).await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "budget_exceeded", "{v}");
+    let ran = history_of(&f, &read).await;
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(ran[0].0, "query", "an agent's task does not make a dry run");
+    assert_eq!(ran[0].4, Some(agent));
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// On MySQL history counts what the database reports as affected: the rows
+/// an UPDATE matched (the driver asks for found rows), so an UPDATE that sets
+/// a value to itself counts them, and two for an INSERT … ON DUPLICATE KEY
+/// UPDATE or a REPLACE that replaced a row. The same holds for an approved
+/// write, which has no dry run on MySQL.
+#[tokio::test]
+async fn history_counts_mysql_writes_as_the_database_reports_them() {
+    let Ok(mysql_url) = std::env::var("VISP_GATE_TEST_MYSQL_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_MYSQL_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let mysql = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(&mysql_url)
+        .await
+        .unwrap();
+    let t = format!("vda_count_{}", Uuid::new_v4().simple());
+    let mut leftovers = Cleanup::new(&mysql_url, vec![format!("DROP TABLE IF EXISTS {t}")]);
+    for sql in [
+        format!("CREATE TABLE {t}(id INT PRIMARY KEY, note TEXT, n INT NOT NULL DEFAULT 0)"),
+        format!("INSERT INTO {t}(id,note) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')"),
+    ] {
+        sqlx::query(&sql).execute(&mysql).await.unwrap();
+    }
+    let at = url::Url::parse(&mysql_url).unwrap();
+    sqlx::query(
+        "UPDATE clusters SET engine='mysql',host=$2,port=$3,database=$4,username=$5,password_enc=$6
+         WHERE id=$1",
+    )
+    .bind(f.cluster)
+    .bind(at.host_str().unwrap())
+    .bind(i32::from(at.port().unwrap_or(3306)))
+    .bind(at.path().trim_start_matches('/'))
+    .bind(at.username())
+    .bind(
+        Crypto::new(&[4; 32])
+            .encrypt(f.cluster, at.password().unwrap_or(""))
+            .unwrap(),
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let mut policy = Policy::for_environment("development");
+    policy.require_approval_for_writes = false;
+    f.policy(&policy).await;
+    let cases: Vec<(String, Option<u64>, i64)> = vec![
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (10,'a'),(11,'b')"),
+            Some(2),
+            2,
+        ),
+        (format!("UPDATE {t} SET n=n+1 WHERE id=4242"), Some(0), 0),
+        (format!("UPDATE {t} SET n=n+1 WHERE id=1"), Some(1), 1),
+        (
+            format!("UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+            Some(3),
+            3,
+        ),
+        (
+            format!("UPDATE {t} SET note=note WHERE id IN (1,2,3)"),
+            Some(3),
+            3,
+        ),
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (1,'dup') ON DUPLICATE KEY UPDATE note='upd'"),
+            Some(2),
+            2,
+        ),
+        (
+            format!("REPLACE INTO {t}(id,note) VALUES (2,'rep')"),
+            Some(2),
+            2,
+        ),
+        (format!("DELETE FROM {t} WHERE id=4242"), Some(0), 0),
+        (format!("DELETE FROM {t} WHERE id=10"), Some(1), 1),
+        (format!("DELETE FROM {t} WHERE id IN (11,5)"), Some(2), 2),
+        (format!("SELECT id FROM {t}"), None, 4),
+    ];
+    for (sql, changed, counted) in cases {
+        let (s, v) = console(
+            &f,
+            &f.admin_cookie,
+            &sql,
+            Some("Dry run, rolled back: forged"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["affected_rows"], json!(changed), "{sql}: {v}");
+        assert_eq!(
+            history_of(&f, &sql).await,
+            vec![entry(
+                "query",
+                "ok",
+                Some(counted),
+                f.admin,
+                None,
+                None,
+                None
+            )],
+            "{sql}"
+        );
+    }
+    policy.require_approval_for_writes = true;
+    f.policy(&policy).await;
+    for (sql, rows) in [
+        (format!("UPDATE {t} SET n=n+10 WHERE id IN (1,2,3)"), 3),
+        (format!("UPDATE {t} SET n=n WHERE id IN (1,2)"), 2),
+        (format!("DELETE FROM {t} WHERE id=4"), 1),
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (30,'x'),(31,'y')"),
+            2,
+        ),
+        (format!("UPDATE {t} SET n=1 WHERE id=4242"), 0),
+    ] {
+        let (id, _) = requested(&f, &sql).await;
+        let (s, v) = approve(&f, id, true).await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["result"]["affected_rows"], rows, "{sql}: {v}");
+        assert_eq!(
+            history_of(&f, &sql).await,
+            vec![entry(
+                "approved_write",
+                "ok",
+                Some(rows),
+                f.grantor,
+                None,
+                Some(f.admin),
+                Some(id)
+            )],
+            "{sql}"
+        );
+    }
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// Who sees an approved write that they ran: an administrator of its cluster
+/// or of its project, while the grant lasts; not a writer, not an expired
+/// administrator, not an administrator of another cluster, and nobody else's
+/// run. Pages hold every entry once across `created_at` ties, with and
+/// without filters, also on `kind`.
+#[tokio::test]
+async fn the_person_who_ran_a_write_sees_it_while_they_administer_its_cluster() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let (other, nobody, far) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (id, email) in [
+        (other, "other@harden.example"),
+        (nobody, "nobody@harden.example"),
+        (far, "far@harden.example"),
+    ] {
+        sqlx::query(
+            "INSERT INTO users(id,email,name,password_hash,org_role) VALUES ($1,$2,$2,$3,'member')",
+        )
+        .bind(id)
+        .bind(email)
+        .bind(&f.state.dummy_password_hash)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    }
+    let (project2, cluster2) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO projects(id,name) VALUES ($1,'Second')")
+        .bind(project2)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO clusters(id,project_id,name,engine,provider,region,environment,host,port,database,username,password_enc,tls_mode)
+         SELECT $1,$2,'Second',engine,provider,region,environment,host,port,database,username,password_enc,tls_mode
+         FROM clusters WHERE id=$3",
+    )
+    .bind(cluster2)
+    .bind(project2)
+    .bind(f.cluster)
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let grant = |user: Uuid, scope: &'static str, scope_id: Uuid, level: &'static str| {
+        let db = f.db.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO grants(id,user_id,scope,scope_id,level) VALUES ($1,$2,$3,$4,$5)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(user)
+            .bind(scope)
+            .bind(scope_id)
+            .bind(level)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+    };
+    grant(other, "cluster", f.cluster, "admin").await;
+    grant(far, "project", project2, "admin").await;
+    grant(far, "cluster", cluster2, "admin").await;
+    grant(f.recipient, "cluster", f.cluster, "write").await;
+    // Entries written as the gateway writes them, a second apart.
+    let add = |sql: &'static str,
+               user: Uuid,
+               kind: &'static str,
+               ran_by: Option<Uuid>,
+               cluster: Uuid,
+               status: &'static str,
+               at: i32| {
+        let db = f.db.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO query_history(id,cluster_id,cluster_ref,cluster_name,user_id,user_email,sql,
+                 verdict,status,row_count,created_at,kind,executed_by,executed_by_email,approval_id)
+                 VALUES ($1,$2,(SELECT id FROM clusters WHERE id=$2),'Cluster',$3,'someone@harden.example',
+                 $4,'allow',$5,1,'2026-01-01'::timestamptz+make_interval(secs=>$6),$7,$8,
+                 CASE WHEN $8::uuid IS NULL THEN NULL ELSE 'ran@harden.example' END,
+                 CASE WHEN $8::uuid IS NULL THEN NULL ELSE gen_random_uuid() END)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(cluster)
+            .bind(user)
+            .bind(sql)
+            .bind(status)
+            .bind(at)
+            .bind(kind)
+            .bind(ran_by)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+    };
+    let ghost = Uuid::new_v4();
+    let r = f.recipient;
+    add(
+        "W1",
+        r,
+        "approved_write",
+        Some(f.grantor),
+        f.cluster,
+        "ok",
+        1,
+    )
+    .await;
+    add("W1-dry", r, "dry_run", None, f.cluster, "ok", 0).await;
+    add("Q-recipient", r, "query", None, f.cluster, "ok", 2).await;
+    add(
+        "W2-failed",
+        r,
+        "approved_write",
+        Some(f.grantor),
+        f.cluster,
+        "error",
+        3,
+    )
+    .await;
+    add(
+        "W3-second",
+        r,
+        "approved_write",
+        Some(f.grantor),
+        cluster2,
+        "ok",
+        4,
+    )
+    .await;
+    add(
+        "W4-deleted-cluster",
+        r,
+        "approved_write",
+        Some(f.grantor),
+        ghost,
+        "ok",
+        5,
+    )
+    .await;
+    add(
+        "W5-by-other",
+        r,
+        "approved_write",
+        Some(other),
+        f.cluster,
+        "ok",
+        6,
+    )
+    .await;
+    add("Q-grantor", f.grantor, "query", None, f.cluster, "ok", 7).await;
+    let seen = |cookie: String, query: String| {
+        let f = &f;
+        async move {
+            let (s, v) = f
+                .request("GET", &format!("/history?limit=200{query}"), &cookie, None)
+                .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["sql"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    let cookie = |user: Uuid| {
+        let db = f.db.clone();
+        async move { Fixture::session(&db, user).await }
+    };
+    let (recipient_cookie, other_cookie, nobody_cookie, far_cookie) = (
+        cookie(r).await,
+        cookie(other).await,
+        cookie(nobody).await,
+        cookie(far).await,
+    );
+    let none = String::new;
+    assert_eq!(
+        seen(f.admin_cookie.clone(), none()).await,
+        [
+            "Q-grantor",
+            "W5-by-other",
+            "W4-deleted-cluster",
+            "W3-second",
+            "W2-failed",
+            "Q-recipient",
+            "W1",
+            "W1-dry"
+        ]
+    );
+    assert_eq!(
+        seen(recipient_cookie.clone(), none()).await,
+        [
+            "W5-by-other",
+            "W4-deleted-cluster",
+            "W3-second",
+            "W2-failed",
+            "Q-recipient",
+            "W1",
+            "W1-dry"
+        ]
+    );
+    // The grantor administers this cluster: their runs on it, failed ones too.
+    assert_eq!(
+        seen(f.grantor_cookie.clone(), none()).await,
+        ["Q-grantor", "W2-failed", "W1"]
+    );
+    assert_eq!(seen(other_cookie.clone(), none()).await, ["W5-by-other"]);
+    assert!(seen(nobody_cookie, none()).await.is_empty());
+    assert!(seen(far_cookie, none()).await.is_empty());
+    let as_grantor = |grants: &'static str| {
+        let f = &f;
+        async move {
+            sqlx::query("DELETE FROM grants WHERE user_id=$1")
+                .bind(f.grantor)
+                .execute(&f.db)
+                .await
+                .unwrap();
+            for grant in grants.split(';').filter(|g| !g.is_empty()) {
+                let parts: Vec<&str> = grant.split(',').collect();
+                let (scope_id, scope) = match parts[0] {
+                    "project" => (f.project, "project"),
+                    "second" => (cluster2, "cluster"),
+                    _ => (f.cluster, "cluster"),
+                };
+                sqlx::query(
+                    "INSERT INTO grants(id,user_id,scope,scope_id,level,expires_at)
+                     VALUES ($1,$2,$3,$4,$5,now()+make_interval(secs=>$6::int))",
+                )
+                .bind(Uuid::new_v4())
+                .bind(f.grantor)
+                .bind(scope)
+                .bind(scope_id)
+                .bind(parts[1])
+                .bind(parts[2].parse::<i32>().unwrap())
+                .execute(&f.db)
+                .await
+                .unwrap();
+            }
+            seen(f.grantor_cookie.clone(), String::new()).await
+        }
+    };
+    // (grants as scope,level,seconds left; what the grantor sees)
+    for (grants, expected) in [
+        ("project,admin,3600", vec!["Q-grantor", "W2-failed", "W1"]),
+        ("project,admin,-1", vec!["Q-grantor"]),
+        ("project,write,3600", vec!["Q-grantor"]),
+        ("project,read,3600;cluster,admin,-3600", vec!["Q-grantor"]),
+        ("", vec!["Q-grantor"]),
+        ("second,admin,3600", vec!["Q-grantor", "W3-second"]),
+        (
+            "second,admin,3600;cluster,admin,3600",
+            vec!["Q-grantor", "W3-second", "W2-failed", "W1"],
+        ),
+    ] {
+        assert_eq!(as_grantor(grants).await, expected, "{grants}");
+    }
+    // Filters narrow what may be seen, never widen it.
+    for (query, expected) in [
+        (
+            format!("&cluster_id={}", f.cluster),
+            vec!["Q-grantor", "W2-failed", "W1"],
+        ),
+        (format!("&cluster_id={cluster2}"), vec!["W3-second"]),
+        (
+            format!("&user_id={r}"),
+            vec!["W3-second", "W2-failed", "W1"],
+        ),
+        (format!("&user_id={}", f.grantor), vec!["Q-grantor"]),
+        (format!("&user_id={other}"), vec![]),
+        ("&status=error".into(), vec!["W2-failed"]),
+        (
+            format!("&user_id={r}&status=error&cluster_id={}", f.cluster),
+            vec!["W2-failed"],
+        ),
+        (
+            "&kind=approved_write".into(),
+            vec!["W3-second", "W2-failed", "W1"],
+        ),
+        ("&kind=query".into(), vec!["Q-grantor"]),
+        (
+            "&kind=query,approved_write".into(),
+            vec!["Q-grantor", "W3-second", "W2-failed", "W1"],
+        ),
+        ("&kind=dry_run".into(), vec![]),
+    ] {
+        assert_eq!(
+            seen(f.grantor_cookie.clone(), query.clone()).await,
+            expected,
+            "{query}"
+        );
+    }
+    assert_eq!(
+        seen(recipient_cookie.clone(), "&kind=dry_run".into()).await,
+        ["W1-dry"]
+    );
+    assert_eq!(
+        seen(
+            recipient_cookie,
+            "&kind=query,approved_write&status=ok".into()
+        )
+        .await,
+        [
+            "W5-by-other",
+            "W4-deleted-cluster",
+            "W3-second",
+            "Q-recipient",
+            "W1"
+        ]
+    );
+    for bad in [
+        "&kind=",
+        "&kind=nope",
+        "&kind=query,",
+        "&kind=QUERY",
+        "&status=nope",
+        "&limit=0",
+        "&limit=201",
+    ] {
+        let (s, v) = f
+            .request(
+                "GET",
+                &format!("/history?x=1{bad}"),
+                &f.grantor_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+    }
+    // Pages: own queries, runs and both, among other people's, three to a
+    // second, so `created_at` ties inside pages and across them.
+    sqlx::query("DELETE FROM query_history")
+        .execute(&f.db)
+        .await
+        .unwrap();
+    for i in 0..40 {
+        let at = i / 3;
+        match i % 5 {
+            0 => add("own", f.grantor, "query", None, f.cluster, "ok", at).await,
+            1 => {
+                add(
+                    "ran",
+                    r,
+                    "approved_write",
+                    Some(f.grantor),
+                    f.cluster,
+                    "ok",
+                    at,
+                )
+                .await
+            }
+            2 => {
+                add(
+                    "own+ran",
+                    f.grantor,
+                    "approved_write",
+                    Some(f.grantor),
+                    f.cluster,
+                    "error",
+                    at,
+                )
+                .await
+            }
+            3 => add("foreign", r, "query", None, f.cluster, "ok", at).await,
+            _ => {
+                add(
+                    "foreign-ran-by-other",
+                    r,
+                    "approved_write",
+                    Some(other),
+                    f.cluster,
+                    "ok",
+                    at,
+                )
+                .await
+            }
+        }
+    }
+    let pages = |query: String, limit: usize| {
+        let f = &f;
+        async move {
+            let (mut got, mut cursor, mut pages) = (Vec::<Uuid>::new(), None::<String>, 0);
+            loop {
+                let after = cursor
+                    .as_ref()
+                    .map(|c| format!("&cursor={c}"))
+                    .unwrap_or_default();
+                let (s, v) = f
+                    .request(
+                        "GET",
+                        &format!("/history?limit={limit}{query}{after}"),
+                        &f.grantor_cookie,
+                        None,
+                    )
+                    .await;
+                assert_eq!(s, StatusCode::OK, "{v}");
+                let items = v["items"].as_array().unwrap();
+                assert!(items.len() <= limit, "{v}");
+                got.extend(
+                    items
+                        .iter()
+                        .map(|i| i["id"].as_str().unwrap().parse::<Uuid>().unwrap()),
+                );
+                pages += 1;
+                assert!(pages < 100);
+                match v["next_cursor"].as_str() {
+                    Some(next) => cursor = Some(next.to_owned()),
+                    None => return got,
+                }
+            }
+        }
+    };
+    let expected = |filter: &'static str| {
+        let f = &f;
+        async move {
+            sqlx::query_scalar::<_, Uuid>(&format!(
+                "SELECT id FROM query_history WHERE (user_id=$1 OR executed_by=$1) {filter}
+                 ORDER BY created_at DESC,id DESC"
+            ))
+            .bind(f.grantor)
+            .bind(f.recipient)
+            .fetch_all(&f.db)
+            .await
+            .unwrap()
+        }
+    };
+    let all = expected("AND $2::uuid IS NOT NULL").await;
+    assert_eq!(all.len(), 24);
+    for limit in [1, 2, 3, 7, 200] {
+        assert_eq!(pages(String::new(), limit).await, all, "limit {limit}");
+    }
+    let theirs = expected("AND user_id=$2").await;
+    assert_eq!(theirs.len(), 8);
+    assert_eq!(pages(format!("&user_id={r}&status=ok"), 3).await, theirs);
+    let errors = expected("AND status='error' AND $2::uuid IS NOT NULL").await;
+    assert_eq!(errors.len(), 8);
+    assert_eq!(pages("&status=error".into(), 2).await, errors);
+    let writes = expected("AND kind='approved_write' AND $2::uuid IS NOT NULL").await;
+    assert_eq!(writes.len(), 16);
+    assert_eq!(pages("&kind=approved_write".into(), 3).await, writes);
+    // The person who ran a write can be deleted; the entry keeps the email.
+    add(
+        "ran-by-nobody",
+        r,
+        "approved_write",
+        Some(nobody),
+        f.cluster,
+        "ok",
+        999,
+    )
+    .await;
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+        .bind(nobody)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(nobody)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let kept: (Option<Uuid>, Option<String>, String) = sqlx::query_as(
+        "SELECT executed_by,executed_by_email,kind FROM query_history WHERE sql='ran-by-nobody'",
+    )
+    .fetch_one(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        kept,
+        (
+            None,
+            Some("ran@harden.example".into()),
+            "approved_write".into()
+        )
+    );
+    f.close().await;
+}
+
+/// An upgrade that meets a long transaction on history gives up instead of
+/// stalling the gateway: 0014 waits at most two seconds for each lock, a
+/// query that queued behind it waits no longer, nothing of it is applied,
+/// the reason names the migration and the table, and the next start applies
+/// it.
+#[tokio::test]
+async fn an_upgrade_that_meets_a_long_transaction_on_history_fails_cleanly() {
+    use std::time::{Duration, Instant};
+    let Ok(url) = std::env::var("VISP_GATE_TEST_DATABASE_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let root = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("vda_upgrade_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&root)
+        .await
+        .unwrap();
+    let mut cleanup = Cleanup::new(&url, vec![format!("DROP SCHEMA {schema} CASCADE")]);
+    // A node's pool: one per start, as each start is a new process.
+    let node = |size: u32| {
+        let (url, path) = (url.clone(), format!("SET search_path TO {schema},public"));
+        async move {
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(size)
+                .after_connect(move |c, _| {
+                    let path = path.clone();
+                    Box::pin(async move {
+                        sqlx::query(&path).execute(&mut *c).await?;
+                        Ok(())
+                    })
+                })
+                .connect(&url)
+                .await
+                .unwrap()
+        }
+    };
+    // The schema as the release before history kinds left it.
+    let db = node(1).await;
+    let mut before = sqlx::migrate!("./migrations");
+    before.migrations = std::borrow::Cow::Owned(
+        before
+            .migrations
+            .iter()
+            .filter(|migration| migration.version < 14)
+            .cloned()
+            .collect(),
+    );
+    before.run(&db).await.unwrap();
+    db.close().await;
+    // A backup, say: a transaction that has read history and stays open.
+    let others = node(2).await;
+    let mut backup = others.begin().await.unwrap();
+    sqlx::query("SELECT count(*) FROM query_history")
+        .execute(&mut *backup)
+        .await
+        .unwrap();
+    // How many sessions wait for a lock on this history table.
+    let table = format!("{schema}.query_history");
+    let waiting = |at_least: i64| {
+        let (root, table) = (root.clone(), table.clone());
+        async move {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(60) {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_locks WHERE relation=to_regclass($1) AND NOT granted",
+                )
+                .bind(&table)
+                .fetch_one(&root)
+                .await
+                .unwrap();
+                if count >= at_least {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            false
+        }
+    };
+    let upgrading = node(1).await;
+    let mut migration = {
+        let upgrading = upgrading.clone();
+        tokio::spawn(async move {
+            let result = vda_server::db::migrate(&upgrading).await;
+            (result, Instant::now())
+        })
+    };
+    // The upgrade reaches 0014 (after any other test's migrations, which
+    // share the migration lock) and waits for the backup.
+    let upgrade_waits = waiting(1).await;
+    let since = Instant::now();
+    // A query of another node, sent now, queues behind the upgrade.
+    let reader = {
+        let others = others.clone();
+        tokio::spawn(async move {
+            let start = Instant::now();
+            sqlx::query("SELECT count(*) FROM query_history")
+                .execute(&others)
+                .await
+                .unwrap();
+            start.elapsed()
+        })
+    };
+    let reader_queued = upgrade_waits && waiting(2).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(20), &mut migration).await;
+    // Whatever happened, end the backup first: then nothing waits any more,
+    // and the test ends, failed or passed.
+    migration.abort();
+    backup.rollback().await.unwrap();
+    let waited = tokio::time::timeout(Duration::from_secs(20), reader).await;
+    // The node exits with the error, and its connection closes: the
+    // migration lock that SQLx still holds on it goes too.
+    upgrading.close().await;
+    others.close().await;
+    assert!(upgrade_waits, "the upgrade never waited for the backup");
+    assert!(reader_queued, "the query never queued behind the upgrade");
+    let (failed, ended) = outcome
+        .expect("the upgrade waited for the backup without a limit")
+        .unwrap();
+    let error = failed.expect_err("the upgrade did not wait for the backup");
+    assert!(error.to_string().contains("lock timeout"), "{error}");
+    let gave_up = ended - since;
+    assert!(gave_up < Duration::from_secs(10), "{gave_up:?}");
+    let waited = waited.expect("the query waited for ever").unwrap();
+    assert!(
+        waited < Duration::from_secs(10),
+        "a query waited {waited:?}"
+    );
+    // The reason says which migration, and why.
+    let (migration, hint) = vda_server::db::migration_failure(&error);
+    assert_eq!(migration, Some(14));
+    assert!(
+        hint.contains("query_history") && hint.contains("Nothing of migration 14 was changed"),
+        "{hint}"
+    );
+    let db = node(1).await;
+    let applied: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version>=14")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(applied, 0, "nothing of the upgrade is applied");
+    let kind = || {
+        let (db, schema) = (db.clone(), schema.clone());
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT column_name::text FROM information_schema.columns
+                 WHERE table_schema=$1 AND table_name='query_history' AND column_name='kind'",
+            )
+            .bind(schema)
+            .fetch_optional(&db)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(kind().await, None);
+    // The next start applies it.
+    vda_server::db::migrate(&db).await.unwrap();
+    assert_eq!(kind().await.as_deref(), Some("kind"));
+    db.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&root)
+        .await
+        .unwrap();
+    cleanup.disarm();
+    root.close().await;
+}
+
+/// An agent whose approved write was refused because the database's row
+/// limit was lowered afterwards reads one outcome, and one piece of advice: the
+/// write did not run, the request is used up, and it may ask again only if
+/// the limit was raised. Raising the limit does not revive the request; a
+/// new proposal is accepted.
+#[tokio::test]
+async fn an_agent_reads_why_its_approved_write_was_refused_by_a_lowered_limit() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {table}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into()];
+    policy.require_approval_for_writes = true;
+    f.policy(&policy).await;
+    let agent = new_agent(&f, &f.grantor_cookie, "Limited", "write").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    let sql = format!("UPDATE {table} SET note='limited' WHERE id IN (1,2,3)");
+    let propose = json!({"task":"Fix three notes","database":f.cluster,"sql":sql});
+    let (failed, v) = tool(&f, &token, "propose_write", propose.clone()).await;
+    assert!(!failed, "{v}");
+    let id: Uuid = v["approval_id"].as_str().unwrap().parse().unwrap();
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/preview"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["preview"]["affected_rows"], 3, "{v}");
+    let (s, v) = approve(&f, id, false).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/execute"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "approved_above_limit", "{v}");
+    let (failed, v) = tool(
+        &f,
+        &token,
+        "get_approval",
+        json!({"task":"Check","approval_id":id}),
+    )
+    .await;
+    assert!(!failed, "{v}");
+    let mut body = v.clone();
+    let object = body.as_object_mut().unwrap();
+    for volatile in [
+        "created_at",
+        "decided_at",
+        "executed_at",
+        "expires_at",
+        "reviewed_at",
+    ] {
+        object.remove(volatile);
+    }
+    assert_eq!(
+        body,
+        json!({
+            "approval_id": id,
+            "database": f.cluster,
+            "status": "failed",
+            "previewed": true,
+            "review_note": "ok",
+            "executed_rows": null,
+            "error_code": "approved_above_limit",
+            "error": "The write was not run: it changes more rows than this database's row limit now allows. The request is used up.",
+            "fix": {
+                "action": "ask_owner",
+                "hint": "The write did not run, and the request is used up: it changes more rows than this database's row limit now allows. Tell your owner. Propose the write again only if they say the limit was raised, or propose a smaller change."
+            }
+        }),
+        "{v}"
+    );
+    assert_eq!(
+        note_and_n(&target, &table, 1).await.0,
+        "first",
+        "nothing ran"
+    );
+    // The request is used up, also once the limit is raised again.
+    policy.max_affected_rows = 1000;
+    f.policy(&policy).await;
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/execute"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(
+        v["error"]["message"], "Approval is expired, not approved or already consumed",
+        "{v}"
+    );
+    // A new proposal of the same write is accepted.
+    let (failed, v) = tool(&f, &token, "propose_write", propose).await;
+    assert!(!failed, "{v}");
+    assert_ne!(v["approval_id"], json!(id), "{v}");
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}

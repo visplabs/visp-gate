@@ -66,11 +66,20 @@ pub async fn history_items(
     }) {
         return Err(ApiError::validation("Invalid history status"));
     }
+    let kinds = page.kind.as_deref().map(history_kinds).transpose()?;
+    // A member sees their own queries, and an approved write of someone else
+    // that they ran only while they administer its cluster, as an
+    // administrator of the cluster or of its project: the rule for a request
+    // that is not one's own in the approvals list.
     let rows:Vec<Value>=sqlx::query_scalar(
-"SELECT to_jsonb(h)-'cluster_ref' FROM query_history h WHERE ($1 OR h.user_id=$2) AND ($3::uuid IS
+"SELECT to_jsonb(h)-'cluster_ref' FROM query_history h WHERE ($1 OR h.user_id=$2 OR (h.executed_by=$2
+         AND EXISTS(SELECT 1 FROM clusters c JOIN grants g ON g.user_id=$2 AND g.level='admin'
+           AND (g.expires_at IS NULL OR g.expires_at>now())
+           AND ((g.scope='cluster' AND g.scope_id=c.id) OR (g.scope='project' AND g.scope_id=c.project_id))
+         WHERE c.id=h.cluster_id))) AND ($3::uuid IS
          NULL OR h.cluster_id=$3) AND ($4::uuid IS NULL OR h.user_id=$4) AND ($5::text IS NULL OR h.status=$5)
-         AND ($6::timestamptz IS NULL OR (h.created_at,h.id)<($6,$7)) ORDER BY h.created_at DESC,h.id DESC
-         LIMIT $8",
+         AND ($6::timestamptz IS NULL OR (h.created_at,h.id)<($6,$7)) AND ($9::text[] IS NULL OR h.kind=ANY($9))
+         ORDER BY h.created_at DESC,h.id DESC LIMIT $8",
 )
         .bind(user.org_role=="admin")
 .bind(user.id)
@@ -80,8 +89,19 @@ pub async fn history_items(
 .bind(cursor.as_ref().map(|c|c.created_at))
 .bind(cursor.as_ref().map(|c|c.id))
 .bind(limit+1)
+.bind(kinds)
 .fetch_all(&state.db).await?;
     db::page(rows, limit)
+}
+/// The `kind` filter of history: one or more of `query`, `dry_run` and
+/// `approved_write`, separated by commas.
+fn history_kinds(list: &str) -> Result<Vec<String>, ApiError> {
+    list.split(',')
+        .map(|kind| match kind {
+            "query" | "dry_run" | "approved_write" => Ok(kind.to_owned()),
+            _ => Err(ApiError::validation("Invalid history kind")),
+        })
+        .collect()
 }
 /// History list endpoint.
 pub async fn history(

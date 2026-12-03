@@ -868,6 +868,7 @@ async fn execute_inner(
         state,
         requester: original,
         executor: user.clone(),
+        agent: agent_name.and(agent_id),
         cluster,
         sql,
         id,
@@ -883,6 +884,8 @@ struct Execution {
     state: AppState,
     requester: User,
     executor: User,
+    /// The agent whose request this is.
+    agent: Option<Uuid>,
     cluster: Uuid,
     sql: String,
     id: Uuid,
@@ -896,6 +899,7 @@ impl Execution {
             state,
             requester,
             executor,
+            agent,
             cluster,
             sql,
             id,
@@ -922,6 +926,12 @@ impl Execution {
             ip,
             timeout_ms,
             expected,
+            vda_core::query::Executor {
+                approval_id: id,
+                user_id: executor.id,
+                email: executor.email.clone(),
+                agent_id: agent,
+            },
         )
         .await;
         let mut tx = state.db.begin().await?;
@@ -1243,15 +1253,19 @@ const OPEN_REQUESTS_LISTED: i64 = 20;
 const FAILED_CHANGED: &str = "The data changed after the approval, so the write was not run.";
 const FAILED_UNKNOWN: &str = "Nobody knows whether the write ran. Your owner can see more.";
 const FAILED_OTHER: &str = "The write failed when it ran. Your owner can see why.";
+const FAILED_ABOVE_LIMIT: &str = "The write was not run: it changes more rows than this database's row limit now allows. The request is used up.";
 /// What an agent is told about a failed write, from the code stored for
-/// people: one of three codes, a fixed sentence and a fix. The data changed
-/// (ask again), nobody knows whether it ran (stop), and any other failure,
-/// or none stored (ask the owner). A failed write is never told to retry, to
-/// pick another database or to rewrite its SQL.
+/// people: one of four codes, a fixed sentence and a fix. The data changed
+/// (ask again), nobody knows whether it ran (stop), the database's row
+/// limit is now below the approved count (ask the owner; ask again only if the
+/// limit was raised), and any other failure, or none stored (ask the
+/// owner). A failed write is never told to retry, to pick another database
+/// or to rewrite its SQL.
 fn failure(stored: Option<&str>) -> (&'static str, &'static str, vda_core::teach::Fix) {
     let (code, text) = match stored {
         Some("effect_changed") => ("effect_changed", FAILED_CHANGED),
         Some("outcome_unknown") => ("outcome_unknown", FAILED_UNKNOWN),
+        Some("approved_above_limit") => ("approved_above_limit", FAILED_ABOVE_LIMIT),
         _ => ("write_failed", FAILED_OTHER),
     };
     let fix = vda_core::teach::for_error(&ApiError::new(StatusCode::CONFLICT, code, text));
@@ -1259,7 +1273,7 @@ fn failure(stored: Option<&str>) -> (&'static str, &'static str, vda_core::teach
 }
 /// What an agent may know about its request: the state, whether a person
 /// has previewed it, the reviewer's note, and after it ran the count of
-/// changed rows. When it failed: one of three codes, a fixed sentence and a
+/// changed rows. When it failed: one of four codes, a fixed sentence and a
 /// fix. Never rows, never counts before a person approved it.
 pub(crate) async fn status_for_agent(
     state: &AppState,
@@ -1287,7 +1301,7 @@ pub(crate) async fn status_for_agent(
             "No request of this agent has this id",
         )
     })?;
-    // The stored code is for people; the agent reads one of three.
+    // The stored code is for people; the agent reads one of four.
     if view.get("status").and_then(Value::as_str) == Some("failed") {
         let (code, text, fix) = failure(stored.as_deref());
         if let Some(object) = view.as_object_mut() {
@@ -1317,10 +1331,15 @@ mod tests {
     use super::{canonical, failure, read_check_task};
 
     #[test]
-    fn an_agent_reads_one_of_three_outcomes_of_a_failed_write() {
+    fn an_agent_reads_one_of_four_outcomes_of_a_failed_write() {
         for (stored, code, action) in [
             (Some("effect_changed"), "effect_changed", "propose_write"),
             (Some("outcome_unknown"), "outcome_unknown", "stop"),
+            (
+                Some("approved_above_limit"),
+                "approved_above_limit",
+                "ask_owner",
+            ),
             (Some("upstream"), "write_failed", "ask_owner"),
             (Some("busy"), "write_failed", "ask_owner"),
             (None, "write_failed", "ask_owner"),
@@ -1333,6 +1352,13 @@ mod tests {
         assert!(failure(Some("outcome_unknown"))
             .1
             .starts_with("Nobody knows"));
+        // The sentence and the fix agree: the write did not run, the
+        // request is used up, and only a raised limit makes asking again
+        // worth it.
+        let (_, text, fix) = failure(Some("approved_above_limit"));
+        assert!(text.starts_with("The write was not run"), "{text}");
+        assert!(fix.hint.contains("only if"), "{}", fix.hint);
+        assert!(!fix.hint.contains("failed when it ran"), "{}", fix.hint);
     }
 
     #[test]
