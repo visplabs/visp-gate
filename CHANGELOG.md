@@ -7,6 +7,26 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+### Security
+
+- `EXPLAIN ANALYZE` of a write ran the write without the affected-row limit,
+  and History counted 0 rows: PostgreSQL reports `EXPLAIN` for it. With
+  `max_affected_rows` 1 it changed three rows in the console, and an
+  approval request showed "0 rows" in its preview and then changed them all.
+  The guard now denies `EXPLAIN ANALYZE` of any statement that changes data
+  or the schema, on PostgreSQL and MySQL, for people and agents (issue
+  `explain_analyze_write`); on PostgreSQL `EXPLAIN` without `ANALYZE` still
+  shows the plan. On MySQL the plan of a write is not available through the
+  gateway, as before: MySQL refuses to explain a write in the read-only
+  transaction that reads run in. A write nested in another statement was
+  counted by the outer statement's rows and is denied too
+  (`data_modifying_cte`): in `WITH` under a `SELECT` or next to the
+  statement's own write, in a subquery, or in the query of a
+  `CREATE TABLE … AS` (which reported 0 rows while its `WITH` deleted
+  three), a view, an `INSERT` or a `MERGE`. A `WITH` of reads before a
+  write has its own warning, `write_after_with`. A request stored earlier
+  with one of them fails when it is run.
+
 ### Fixed
 
 - In History, the two buttons in an expanded row ("Link to query" and "Open

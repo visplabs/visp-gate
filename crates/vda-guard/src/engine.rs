@@ -4,7 +4,7 @@ use crate::{
     FixAction, GuardPolicy, Issue, Risk, Severity, StatementAnalysis, StatementKind, Suggestion,
     Verdict,
 };
-use sqlparser::ast::Statement;
+use sqlparser::ast::{SetExpr, Statement};
 
 const MAX_QUERY_BYTES: usize = 1024 * 1024;
 
@@ -157,7 +157,7 @@ fn statement_analysis(
 ) -> (StatementAnalysis, Verdict) {
     let facts = walk::collect(statement, dialect);
     let mut issues = facts.issues.clone();
-    let kind = effective_kind(statement, &facts, &mut issues);
+    let kind = effective_kind(statement, dialect, &facts, &mut issues);
     let has_limit = original_limit(statement);
     let mut detail = StatementAnalysis {
         kind,
@@ -193,8 +193,33 @@ fn statement_analysis(
     (detail, verdict)
 }
 
+/// Why EXPLAIN ANALYZE of a write is refused. PostgreSQL runs the write and
+/// reports `EXPLAIN` for it, never the rows it changed, so the affected-row
+/// limit could not stop it and history could not count it. Whether MySQL
+/// runs it depends on the server; the gateway would see no count either.
+const EXPLAIN_ANALYZE_WRITE_PG: &str = "EXPLAIN ANALYZE runs the statement, and this one changes data or the schema: the rows it changes cannot be counted, so the affected-row limit cannot apply. Use EXPLAIN without ANALYZE to see the plan, or run or request the change itself and read its preview.";
+const EXPLAIN_ANALYZE_WRITE_MYSQL: &str = "EXPLAIN ANALYZE of a statement that changes data or the schema is not accepted: the rows it changes cannot be counted, so the affected-row limit cannot apply. On MySQL the plan of a write is not available through the gateway. Run or request the change itself.";
+/// Why a write that is not the statement itself is refused: the database
+/// reports the rows of the outermost statement only.
+const UNCOUNTED_WRITE: &str = "This statement makes a write inside another statement (in WITH, a subquery, or the query of a CREATE, INSERT or MERGE), and the database does not count its rows, so the affected-row limit cannot apply to it. Send each change as its own INSERT, UPDATE or DELETE.";
+/// The warning for a counted write after a WITH of reads.
+const WRITE_AFTER_WITH: &str = "This write comes after a WITH of reads. It runs and is counted as one statement, but an approval request cannot preview or bind it: to request it, write it without WITH.";
+
+/// The statement's own write, if it is one: an INSERT, UPDATE, DELETE or
+/// MERGE as the outermost statement, or as the body of a WITH.
+fn own_write(statement: &Statement, base: StatementKind) -> bool {
+    match statement {
+        Statement::Query(query) => matches!(
+            query.body.as_ref(),
+            SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_)
+        ),
+        _ => classify::is_write(base),
+    }
+}
+
 fn effective_kind(
     statement: &Statement,
+    dialect: Dialect,
     facts: &walk::Facts,
     issues: &mut Vec<Issue>,
 ) -> StatementKind {
@@ -204,9 +229,16 @@ fn effective_kind(
     } = statement
     {
         if classify::explain_executes(statement) {
-            let kind = effective_kind(inner, facts, issues);
-            if classify::is_write(kind) || kind == StatementKind::Ddl {
-                issues.push(Issue::new(Severity::Warning, "explain_analyze_write", "EXPLAIN ANALYZE executes the enclosed write. It requires the same access, safety checks, and approval as executing the write directly."));
+            let kind = effective_kind(inner, dialect, facts, issues);
+            if classify::is_write(kind) || kind == StatementKind::Ddl || !facts.writes.is_empty() {
+                issues.push(Issue::new(
+                    Severity::Block,
+                    "explain_analyze_write",
+                    match dialect {
+                        Dialect::MySql => EXPLAIN_ANALYZE_WRITE_MYSQL,
+                        _ => EXPLAIN_ANALYZE_WRITE_PG,
+                    },
+                ));
                 return kind;
             }
             issues.push(Issue::new(Severity::Warning, "explain_analyze_executes", "EXPLAIN ANALYZE executes the query and can consume production resources. Use EXPLAIN without ANALYZE when only a plan is needed."));
@@ -219,9 +251,26 @@ fn effective_kind(
         }
         return base;
     }
-    if matches!(statement, Statement::Query(_)) {
-        if !facts.writes.is_empty() {
-            issues.push(Issue::new(Severity::Warning, "data_modifying_cte", "This query contains a data-modifying CTE or nested write. Read-only access and SELECT row limits do not make the write safe."));
+    // The database counts the rows of the outermost statement only. So the
+    // one write a statement may make is its own; a write anywhere else (in
+    // WITH under a SELECT, in a subquery, in the query of a CREATE TABLE AS,
+    // a view, an INSERT, a MERGE, a COPY or a cursor) changes rows that
+    // nobody counts. The walk finds writes wherever they are nested.
+    let own = own_write(statement, base);
+    if facts.writes.len() > usize::from(own) {
+        issues.push(Issue::new(
+            Severity::Block,
+            "data_modifying_cte",
+            UNCOUNTED_WRITE,
+        ));
+    }
+    if let Statement::Query(query) = statement {
+        if own && facts.writes.len() == 1 && query.with.is_some() {
+            issues.push(Issue::new(
+                Severity::Warning,
+                "write_after_with",
+                WRITE_AFTER_WITH,
+            ));
         }
         if facts.select_into {
             issues.push(Issue::new(Severity::Warning, "select_into", "SELECT INTO creates a destination table. It is a schema change requiring Admin access and approval."));

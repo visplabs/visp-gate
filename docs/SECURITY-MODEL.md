@@ -51,7 +51,13 @@ left over. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 ## SQL guard
 
 The guard walks the full AST, so writes hidden in CTEs, subqueries, set
-operations or `EXPLAIN ANALYZE` are classified as writes. It blocks dangerous
+operations or `EXPLAIN ANALYZE` are classified as writes. The database
+reports the rows of the outermost statement only, so the one write a
+statement may make is its own (`INSERT`, `UPDATE`, `DELETE` or `MERGE`, after
+a `WITH` of reads at most): a write nested anywhere else, in `WITH`, a
+subquery or the query of a `CREATE TABLE … AS`, view, `INSERT` or `MERGE`, is
+denied, and so is `EXPLAIN ANALYZE` of a write, since the affected-row limit
+could not stop them. It blocks dangerous
 functions (sleeps, file access, locks, `dblink`, …), sensitive catalogs,
 row-locking reads without the right access, writes without a `WHERE` clause,
 and configured blocked tables. On MySQL it also denies executable comments

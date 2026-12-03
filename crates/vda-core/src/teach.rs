@@ -90,7 +90,22 @@ fn lesson(code: &str) -> Option<Lesson> {
             "The SQL text is too long. Send a shorter statement.",
             "The SQL text is too long. Shorten the statement.",
         ),
-        "explain_analyze_write" | "explain_analyze_executes" | "data_modifying_cte" => (
+        "explain_analyze_write" => (
+            "rewrite_sql",
+            "EXPLAIN ANALYZE of a write is not accepted. On PostgreSQL, EXPLAIN without ANALYZE shows the plan; on MySQL the plan of a write is not available here. To make the change, propose the write itself with propose_write.",
+            "EXPLAIN ANALYZE of a write is not accepted: the rows it changes cannot be counted or limited. On PostgreSQL, EXPLAIN without ANALYZE shows the plan; on MySQL the plan of a write is not available here. Run or request the write itself.",
+        ),
+        "data_modifying_cte" => (
+            "rewrite_sql",
+            "A write inside another statement (in WITH, a subquery, or a CREATE … AS) changes rows that cannot be counted or limited. Send each change as its own INSERT, UPDATE or DELETE.",
+            "A write inside another statement (in WITH, a subquery, or a CREATE … AS) changes rows that cannot be counted or limited. Send each change as its own INSERT, UPDATE or DELETE.",
+        ),
+        "write_after_with" => (
+            "rewrite_sql",
+            "A write after WITH cannot be previewed or approved. Write the change without WITH, as one INSERT, UPDATE or DELETE.",
+            "A write after WITH cannot be previewed or approved. Write the change without WITH, as one INSERT, UPDATE or DELETE.",
+        ),
+        "explain_analyze_executes" => (
             "rewrite_sql",
             "This statement would change data while it looks like a read. Use a plain SELECT, or EXPLAIN without ANALYZE.",
             "This statement would change data while it looks like a read. Use a plain SELECT, or EXPLAIN without ANALYZE.",
@@ -786,7 +801,7 @@ mod tests {
     }
 
     /// Every issue code the guard and the masking check can give.
-    const ISSUE_CODES: [&str; 27] = [
+    const ISSUE_CODES: [&str; 28] = [
         "parse_error",
         "empty_query",
         "multiple_statements",
@@ -806,6 +821,7 @@ mod tests {
         "explain_analyze_write",
         "explain_analyze_executes",
         "data_modifying_cte",
+        "write_after_with",
         "write_without_where",
         "tautological_where",
         "unbounded_insert_select",

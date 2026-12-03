@@ -5004,6 +5004,20 @@ async fn the_attacks_found_on_safe_writes_stay_closed() {
         format!("vda_seq_{suffix}"),
         format!("vda_fn_{suffix}"),
     );
+    // Everything this test makes, should it stop part way.
+    let mut leftovers = Cleanup::new(
+        &target_url,
+        vec![
+            format!("DROP VIEW IF EXISTS vda_view_{suffix}"),
+            format!("DROP VIEW IF EXISTS vda_calls_{suffix}"),
+            format!("DROP TABLE IF EXISTS {table} CASCADE"),
+            format!("DROP TABLE IF EXISTS {link}"),
+            format!("DROP FUNCTION IF EXISTS {func}() CASCADE"),
+            format!("DROP FUNCTION IF EXISTS \"vda.dot_{suffix}\"()"),
+            format!("DROP TYPE IF EXISTS vda_ty_{suffix} CASCADE"),
+            format!("DROP SEQUENCE IF EXISTS {seq}"),
+        ],
+    );
     for sql in [
         format!("CREATE TABLE {link}(tid integer)"),
         format!("INSERT INTO {link} VALUES (1)"),
@@ -5051,14 +5065,14 @@ async fn the_attacks_found_on_safe_writes_stay_closed() {
         .execute(&target)
         .await
         .unwrap();
-    // A write hidden in WITH is refused.
+    // A write hidden in WITH is refused: the guard cannot count its rows.
     let (s, v) = request_write(
         &f,
         &format!("WITH d AS (DELETE FROM {table} WHERE id=5 RETURNING id) UPDATE {table} SET note='x' WHERE id=1"),
     )
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
-    assert_eq!(v["error"]["code"], "unsupported_write", "{v}");
+    assert_eq!(v["error"]["code"], "query_denied", "{v}");
     // A row that joins the target set after the check is not written.
     let (s, v) = request_write(
         &f,
@@ -5400,6 +5414,7 @@ async fn the_attacks_found_on_safe_writes_stay_closed() {
     ] {
         sqlx::query(&sql).execute(&target).await.unwrap();
     }
+    leftovers.disarm();
     target.close().await;
     f.close().await;
 }
@@ -9654,6 +9669,324 @@ async fn an_upgrade_that_meets_a_long_transaction_on_history_fails_cleanly() {
         .unwrap();
     cleanup.disarm();
     root.close().await;
+}
+
+/// The count of rows and their sum of `n`: what a write would change.
+async fn shape_of(target: &sqlx::PgPool, table: &str) -> (i64, i64) {
+    sqlx::query_as(&format!(
+        "SELECT count(*)::int8,coalesce(sum(n),0)::int8 FROM {table}"
+    ))
+    .fetch_one(target)
+    .await
+    .unwrap()
+}
+fn denied_for(v: &Value, code: &str) -> bool {
+    v["error"]["code"] == "query_denied"
+        && v["error"]["details"]["issues"]
+            .as_array()
+            .is_some_and(|issues| issues.iter().any(|issue| issue["code"] == code))
+}
+
+/// EXPLAIN ANALYZE of a write runs the write, and PostgreSQL reports
+/// `EXPLAIN` for it, not the rows it changed: the affected-row limit did not
+/// stop it and history counted none. A write in WITH under a SELECT, or next
+/// to the statement's own write, is not counted either. Each is refused on
+/// every path, for people and agents, with approval required or not, and a
+/// request stored before the fix does not run. Plain EXPLAIN of a write still
+/// shows the plan.
+#[tokio::test]
+async fn writes_whose_rows_cannot_be_counted_never_run() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(
+        &target_url,
+        vec![
+            format!("DROP TABLE IF EXISTS {table}_copy"),
+            format!("DROP TABLE IF EXISTS {table}"),
+        ],
+    );
+    let t = &table;
+    let explain = [
+        format!("EXPLAIN ANALYZE UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+        format!("EXPLAIN (ANALYZE) UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+        format!("EXPLAIN (ANALYZE true, FORMAT JSON) UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+        format!("EXPLAIN ANALYSE UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+        format!("EXPLAIN ANALYZE VERBOSE UPDATE {t} SET n=n+1 WHERE id IN (1,2,3) RETURNING id"),
+        format!("explain (analyze, buffers) update {t} set n=n+1 where id in (1,2,3)"),
+        format!("EXPLAIN (ANALYZE off) UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+        format!("EXPLAIN ANALYZE INSERT INTO {t}(id) VALUES (100),(101),(102)"),
+        format!("EXPLAIN ANALYZE DELETE FROM {t} WHERE id IN (1,2,3)"),
+        format!("EXPLAIN ANALYZE WITH x AS (UPDATE {t} SET n=n+1 WHERE id IN (1,2,3) RETURNING id) SELECT * FROM x"),
+        format!("EXPLAIN ANALYZE CREATE TABLE {t}_copy AS SELECT id FROM {t}"),
+    ];
+    let hidden = [
+        format!("WITH x AS (UPDATE {t} SET n=n+1 WHERE id IN (1,2,3) RETURNING id) SELECT count(*) FROM x"),
+        format!("WITH x AS (DELETE FROM {t} WHERE id IN (1,2,3) RETURNING id) SELECT 1"),
+        format!("WITH x AS (DELETE FROM {t} WHERE id IN (1,2,3) RETURNING id) INSERT INTO {t}(id) SELECT id+100 FROM x LIMIT 1"),
+        format!("WITH x AS (UPDATE {t} SET n=n+1 WHERE id IN (1,2,3) RETURNING id) UPDATE {t} SET n=n+10 WHERE id=4"),
+        // The database reports the rows of the new table, none here.
+        format!("CREATE TABLE {t}_copy AS WITH d AS (DELETE FROM {t} WHERE id IN (1,2,3) RETURNING id) SELECT 1 AS one LIMIT 0"),
+    ];
+    let cases: Vec<(&String, &str)> = explain
+        .iter()
+        .map(|sql| (sql, "explain_analyze_write"))
+        .chain(hidden.iter().map(|sql| (sql, "data_modifying_cte")))
+        .collect();
+    let before = shape_of(&target, t).await;
+    for approval in [false, true] {
+        let mut policy = Policy::for_environment("development");
+        policy.require_approval_for_writes = approval;
+        policy.max_affected_rows = 1;
+        policy.allow_ddl = true;
+        f.policy(&policy).await;
+        for (sql, code) in &cases {
+            let (s, v) = console(&f, &f.admin_cookie, sql, None).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+            assert!(denied_for(&v, code), "{sql}: {v}");
+            assert_eq!(
+                history_of(&f, sql).await.last().map(|row| row.1.clone()),
+                Some("blocked".into()),
+                "{sql}"
+            );
+            let (s, v) = request_write(&f, sql).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+            assert!(denied_for(&v, code), "{sql}: {v}");
+        }
+        assert_eq!(shape_of(&target, t).await, before, "approval={approval}");
+    }
+    let copy: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+        .bind(format!("{t}_copy"))
+        .fetch_one(&target)
+        .await
+        .unwrap();
+    assert_eq!(copy, None, "CREATE TABLE AS did not run");
+    // The plan of a write is still shown, and nothing runs.
+    for sql in [
+        format!("EXPLAIN UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+        format!("EXPLAIN (ANALYZE false) UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+        format!(
+            "EXPLAIN WITH x AS (DELETE FROM {t} WHERE id IN (1,2,3) RETURNING id) SELECT * FROM x"
+        ),
+    ] {
+        let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+    }
+    assert_eq!(shape_of(&target, t).await, before);
+    // An agent is told why, and what to do instead. Each statement is sent
+    // by an agent of its own, so refusals do not add up to a pause.
+    for (tool_name, sql, action, hint) in [
+        (
+            "run_query",
+            &explain[0],
+            "rewrite_sql",
+            "EXPLAIN without ANALYZE shows the plan",
+        ),
+        (
+            "propose_write",
+            &explain[0],
+            "rewrite_sql",
+            "propose the write itself with propose_write",
+        ),
+        (
+            "run_query",
+            &hidden[0],
+            "rewrite_sql",
+            "Send each change as its own",
+        ),
+        (
+            "propose_write",
+            &hidden[2],
+            "rewrite_sql",
+            "Send each change as its own",
+        ),
+    ] {
+        let agent = new_agent(
+            &f,
+            &f.grantor_cookie,
+            &format!("Counter {}", Uuid::new_v4().simple()),
+            "write",
+        )
+        .await;
+        let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+        let (failed, v) = tool(
+            &f,
+            &token,
+            tool_name,
+            json!({"task":"Count the notes","database":f.cluster,"sql":sql}),
+        )
+        .await;
+        assert!(failed, "{tool_name} {sql}: {v}");
+        assert_eq!(v["error"]["code"], "query_denied", "{tool_name} {sql}: {v}");
+        assert_eq!(v["error"]["fix"]["action"], action, "{v}");
+        assert!(
+            v["error"]["fix"]["hint"].as_str().unwrap().contains(hint),
+            "{tool_name} {sql}: {v}"
+        );
+        let (_, v) = tool(
+            &f,
+            &token,
+            "check_sql",
+            json!({"task":"Count the notes","database":f.cluster,"sql":sql}),
+        )
+        .await;
+        assert_eq!(v["verdict"], "deny", "{v}");
+    }
+    assert_eq!(shape_of(&target, t).await, before);
+    // A request stored before this check, already approved, does not run.
+    for (sql, code) in [
+        (&explain[0], "explain_analyze_write"),
+        (&hidden[0], "data_modifying_cte"),
+        (&hidden[1], "data_modifying_cte"),
+        (&hidden[4], "data_modifying_cte"),
+    ] {
+        let stored = f.approval(sql, "approved").await;
+        let (s, v) = f
+            .request(
+                "POST",
+                &format!("/approvals/{stored}/execute"),
+                &f.grantor_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+        assert!(denied_for(&v, code), "{sql}: {v}");
+        let (_, v) = f
+            .request(
+                "GET",
+                &format!("/approvals/{stored}"),
+                &f.admin_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(v["status"], "failed", "{sql}: {v}");
+    }
+    assert_eq!(shape_of(&target, t).await, before);
+    let copy: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+        .bind(format!("{t}_copy"))
+        .fetch_one(&target)
+        .await
+        .unwrap();
+    assert_eq!(copy, None, "CREATE TABLE AS did not run");
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// On MySQL EXPLAIN ANALYZE of a write is refused too: the gateway cannot
+/// know whether the server runs it (MySQL 8.4 did not change rows here), and
+/// it would not see a count. A plain write over the limit is still refused
+/// by the limit.
+#[tokio::test]
+async fn mysql_explain_analyze_of_a_write_is_refused() {
+    let Ok(mysql_url) = std::env::var("VISP_GATE_TEST_MYSQL_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_MYSQL_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let mysql = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(&mysql_url)
+        .await
+        .unwrap();
+    let t = format!("vda_explain_{}", Uuid::new_v4().simple());
+    let mut leftovers = Cleanup::new(&mysql_url, vec![format!("DROP TABLE IF EXISTS {t}")]);
+    for sql in [
+        format!("CREATE TABLE {t}(id INT PRIMARY KEY, note TEXT, n INT NOT NULL DEFAULT 0)"),
+        format!("INSERT INTO {t}(id,note) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')"),
+    ] {
+        sqlx::query(&sql).execute(&mysql).await.unwrap();
+    }
+    let at = url::Url::parse(&mysql_url).unwrap();
+    sqlx::query(
+        "UPDATE clusters SET engine='mysql',host=$2,port=$3,database=$4,username=$5,password_enc=$6
+         WHERE id=$1",
+    )
+    .bind(f.cluster)
+    .bind(at.host_str().unwrap())
+    .bind(i32::from(at.port().unwrap_or(3306)))
+    .bind(at.path().trim_start_matches('/'))
+    .bind(at.username())
+    .bind(
+        Crypto::new(&[4; 32])
+            .encrypt(f.cluster, at.password().unwrap_or(""))
+            .unwrap(),
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let state = || {
+        let mysql = mysql.clone();
+        let t = t.clone();
+        async move {
+            sqlx::query_as::<_, (i64, i64)>(&format!(
+                "SELECT CAST(count(*) AS SIGNED),CAST(coalesce(sum(n),0) AS SIGNED) FROM {t}"
+            ))
+            .fetch_one(&mysql)
+            .await
+            .unwrap()
+        }
+    };
+    let before = state().await;
+    for approval in [false, true] {
+        let mut policy = Policy::for_environment("development");
+        policy.require_approval_for_writes = approval;
+        policy.max_affected_rows = 1;
+        f.policy(&policy).await;
+        for sql in [
+            format!("EXPLAIN ANALYZE UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+            format!("EXPLAIN ANALYZE UPDATE {t} a JOIN {t} b ON a.id=b.id SET a.n=a.n+1 WHERE a.id IN (1,2,3)"),
+            format!("EXPLAIN ANALYZE DELETE a FROM {t} a JOIN {t} b ON a.id=b.id WHERE a.id IN (1,2,3)"),
+            format!("EXPLAIN ANALYZE INSERT INTO {t}(id) VALUES (100),(101),(102)"),
+        ] {
+            let (s, v) = console(&f, &f.admin_cookie, &sql, None).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+            assert!(denied_for(&v, "explain_analyze_write"), "{sql}: {v}");
+            // It does not send a MySQL caller to a plan it cannot get.
+            assert!(
+                v.to_string()
+                    .contains("On MySQL the plan of a write is not available"),
+                "{sql}: {v}"
+            );
+            let (s, v) = request_write(&f, &sql).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+            assert!(denied_for(&v, "explain_analyze_write"), "{sql}: {v}");
+        }
+    }
+    let mut policy = Policy::for_environment("development");
+    policy.require_approval_for_writes = false;
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    let (s, v) = console(
+        &f,
+        &f.admin_cookie,
+        &format!("UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        "Affected row limit exceeded; transaction rolled back"
+    );
+    assert_eq!(state().await, before);
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
 }
 
 /// An agent whose approved write was refused because the database's row
