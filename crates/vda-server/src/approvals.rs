@@ -552,6 +552,14 @@ pub async fn preview(
                     .assigned
                     .as_ref()
                     .map(|assigned| assigned.iter().map(|(name, _)| name.clone()).collect());
+                // The check creates a temporary view over `select` (parse
+                // analysis, no planning, no execution of the statement) and
+                // reads the catalog, in a transaction that is rolled back. A
+                // cast of a column is not evaluated then, but code that a
+                // database administrator attached to a type is: a domain's
+                // CHECK runs when a literal is coerced, and can read rows. So
+                // on a cluster whose policy masks any column, every database
+                // error of the check is hidden (`query::database_functions`).
                 vda_core::query::database_functions(
                     &state.core,
                     cluster,

@@ -532,6 +532,36 @@ database, username, password, tls_mode, replica_host?, replica_port?, tags?}` �
   `query_id` (client-generated UUID) lets the client cancel before the response arrives.
   Errors: `query_denied` 422 (`details: Analysis`), `approval_required` 409 (`details: Analysis`),
   `cost_exceeded` 422 (`details: {cost, max_cost}`), `busy` 429, `upstream` 502 (`message` = DB error).
+  The DB error is the database's primary message only, never its detail, hint or
+  position. When the query touches a table that a masked-column pattern may cover
+  (a bare pattern such as `email` covers every table), the message is shown only
+  when the database refused the statement while preparing it, and the code is a
+  name or syntax error on this list: PostgreSQL `42601`, `42P01`, `42703`, `42883`,
+  `42725`, `42702`, `42803`, `42P20`, `42P10`, `42804`, `42846`, `42704`, `42P18`,
+  `42712`, `42701`, `42501`, `42809`, `428C9`, `3F000`; MySQL `1064`, `1054`, `1146`, `1049`,
+  `1052`, `1066`, `1109`, `1305`, `1582`, `1111`, `1222`, `1248`, `1241`, `3579`,
+  `1176`, `1735`, `1273`. The
+  gateway prepares every statement before it runs it: PostgreSQL parses it,
+  resolves its names and types and expands views (Parse and Describe); MySQL parses
+  it and resolves its names (`COM_STMT_PREPARE`). Neither plans the statement or,
+  by itself, reads a table row (PostgreSQL may read the type catalog to describe the
+  result), so a message from that step is built from the statement's own text and
+  catalog names and types: an unknown or ambiguous name, a type mismatch, a syntax
+  error. Catalog names can include the column names, the column count and the
+  row-type name of a blocked table, when a view or a function the caller may use
+  exposes that table's row type; the catalog shows the same names (see the threat
+  model, I4). One exception on PostgreSQL: code that a database administrator
+  attached to a type (a domain's `CHECK`, a base type's input function) runs while
+  preparing when the statement coerces a literal to that type (`'{1}'::a_domain[]`);
+  if that code reads rows, its error is shown, and can hold a value. An
+  error raised while the statement runs is never shown, whatever its code, because
+  it can quote a value: a failed cast, a duplicate key, or a value cast to
+  `regclass` or `regoper` that comes back as a "name". Neither is an error without a
+  code, nor one whose code is not on the list. These are replaced, in the answer
+  and in history, by "Query failed. The database's message is hidden because it
+  could contain values from masked columns. Errors about names and syntax are
+  shown, so this one is most likely about values: check type conversions,
+  comparisons and constraints." The code stays `upstream`.
 - `POST /queries/:query_id/cancel` → `204` (own queries; admins any).
 - `GET /history?cluster_id=&user_id=&status=&limit=&cursor=` → `{items: HistoryEntry[], next_cursor}`.
   Members see only their own; org admins see all. `limit` must be 1–200.
@@ -1091,7 +1121,16 @@ clusters: [{id, name, engine, provider, region, environment, level, enforced_by}
   locking clause (FOR UPDATE or FOR SHARE) and run it again." An argument that a tool
   does not take is `validation` with at most the first 64 characters of its name. When a statement has several
   blocking issues, the hardest stop decides the fix. A failure inside the gateway (5xx
-  other than `upstream`) has a generic message. Error codes are those of the query API,
+  other than `upstream`) has a generic message. An `upstream` error from the database
+  carries the database's message when the database refused the statement while
+  preparing it, or the fixed sentence that replaces it when it could hold a masked
+  value (see `POST /clusters/:id/query`); both have the fix `rewrite_sql`,
+  and the hidden one says that the error is most likely about values (casts,
+  comparisons, inserted values), not names. A refused privilege (PostgreSQL `42501`,
+  MySQL `1142`, `1143`, `1044`) is told by its code, also when its message is hidden:
+  its fix says the database does not let the agent read a table or column, and to
+  name the columns it needs and leave out the protected ones. Error codes are those
+  of the query API,
   plus:
   - `table_not_found` (404): `describe_table` found no such table.
   - `database_setup_drift` (409): the cluster's agent login allows more than the policy. The

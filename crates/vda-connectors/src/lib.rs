@@ -205,6 +205,42 @@ pub struct SchemaTree {
     pub schemas: Vec<SchemaInfo>,
 }
 
+/// What the database said about a statement it refused: its primary message
+/// only. The detail, hint and position of a PostgreSQL error are never kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseError {
+    /// The SQLSTATE on PostgreSQL, the error number on MySQL; `None` when the
+    /// failure did not come with one (a decoding error, for example).
+    pub code: Option<String>,
+    pub message: String,
+    /// Whether the database refused the statement while preparing it: while
+    /// parsing it and resolving its names, which by itself reads no table
+    /// row. Such a message is about the statement's text and the catalog,
+    /// unless code a database administrator attached to a type ran then (a
+    /// domain's CHECK on a literal) and read rows. One raised while running
+    /// can quote a value read from a row.
+    pub while_preparing: bool,
+}
+impl std::fmt::Display for DatabaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl From<String> for DatabaseError {
+    fn from(message: String) -> Self {
+        Self {
+            code: None,
+            message,
+            while_preparing: false,
+        }
+    }
+}
+impl From<&str> for DatabaseError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 /// Stable connector failures consumed by the server query pipeline.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectorError {
@@ -213,7 +249,7 @@ pub enum ConnectorError {
     Connect(String),
     /// Query or decoding failure reported by the database.
     #[error("database error: {0}")]
-    Database(String),
+    Database(DatabaseError),
     /// Server or client execution deadline exceeded.
     #[error("query timed out")]
     Timeout,

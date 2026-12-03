@@ -387,13 +387,7 @@ async fn read(
     limits: &ExecLimits,
 ) -> Result<QueryResult, ConnectorError> {
     let mut results = Results::new(limits);
-    results.columns(decode::columns(
-        connection
-            .describe(sql)
-            .await
-            .map_err(cancel::error)?
-            .columns(),
-    ));
+    results.columns(decode::columns(prepare(connection, sql).await?.columns()));
     let mut stream = sqlx::query(sql).persistent(false).fetch(&mut *connection);
     while let Some(row) = stream.try_next().await.map_err(cancel::error)? {
         if results.needs_columns() {
@@ -405,11 +399,40 @@ async fn read(
     }
     Ok(results.finish(None))
 }
+/// COM_STMT_PREPARE: MySQL parses the statement and resolves its names, and
+/// reads no table row by itself; an error from it is one raised while preparing. The
+/// connection is settled first (COM_PING, after SQLx has read whatever an
+/// earlier statement left unread), and an error on the way is one raised
+/// while running, so a pending error of another statement is never labelled
+/// as this one's.
+///
+/// No path here prepares after a read that stopped early: a MySQL read
+/// runs only in `execute`, which discards its connection when the read is
+/// truncated (pinned by the test `mysql_a_truncated_read_discards_its_connection`).
+/// The settle step is kept as defence, should that ever change.
+async fn prepare(
+    connection: &mut MySqlConnection,
+    sql: &str,
+) -> Result<sqlx::Describe<sqlx::MySql>, ConnectorError> {
+    sqlx::Connection::ping(&mut *connection)
+        .await
+        .map_err(cancel::error)?;
+    connection
+        .describe(sql)
+        .await
+        .map_err(cancel::prepare_error)
+}
 async fn write(
     connection: &mut MySqlConnection,
     sql: &str,
     cap: u64,
 ) -> Result<QueryResult, ConnectorError> {
+    // Prepared first, as a read is, so that an error about the statement's
+    // text and names is told apart from one raised while it runs. The write
+    // itself also goes through the prepared protocol (SQLx sends a query with
+    // arguments, even none, as COM_STMT_PREPARE and COM_STMT_EXECUTE), so a
+    // statement that protocol does not take (1295) is refused here.
+    prepare(connection, sql).await?;
     let affected = sqlx::query(sql)
         .persistent(false)
         .execute(connection)

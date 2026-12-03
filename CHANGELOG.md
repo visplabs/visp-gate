@@ -13,6 +13,18 @@ change the API and storage schema; migrations run automatically at startup.
   in console") line up with a gap between them, and the expanded SQL uses the
   full width of its cell. A long error message in an expanded row wraps
   inside its cell instead of running across the other columns.
+- A database error is no longer replaced by "details hidden because the query
+  touches masked data" whenever a masked pattern has no table (such as
+  `email`). The gateway now prepares every statement before it runs it. A
+  name or syntax error the database raises while preparing (an unknown
+  column or table, a type mismatch, a typo) is shown as the database says
+  it, to people and agents: preparing reads no table row by itself. Any error
+  raised while the statement runs on a possibly masked table is still
+  hidden, because it can quote a stored value (a failed cast, a duplicate
+  key, a value cast to `regclass`). The new sentence says why it is hidden
+  and what the error is most likely about, and the agent's fix says the
+  same, except for a refused privilege, which still gets its own fix. The
+  error code stays `upstream`.
 
 ## [0.2.3] - 2026-12-01
 

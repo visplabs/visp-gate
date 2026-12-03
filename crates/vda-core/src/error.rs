@@ -12,6 +12,63 @@ pub struct ApiError {
     pub message: String,
     pub details: Value,
     pub kind: ErrorKind,
+    /// For a database error, the SQLSTATE (PostgreSQL) or error number
+    /// (MySQL) it came with, and whether it was raised while the statement
+    /// was prepared. It decides whether the message may be shown (see
+    /// `crate::diagnostics`) and is never sent to a caller.
+    pub database_code: Option<DatabaseCode>,
+}
+/// A database error code: a PostgreSQL SQLSTATE or a MySQL error number,
+/// one to five characters of `0-9` and `A-Z`, and whether the database
+/// raised it while preparing the statement. It is packed into four bytes
+/// so that every `Result<_, ApiError>` stays small.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DatabaseCode(std::num::NonZeroU32);
+impl DatabaseCode {
+    const DIGITS: &'static [u8; 36] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    /// The bit that marks an error raised while preparing. A packed code is
+    /// below 37^5, far under it.
+    const PREPARING: u32 = 1 << 31;
+    /// `None` for any other text: such an error is treated as having no code.
+    pub fn new(code: &str, while_preparing: bool) -> Option<Self> {
+        if code.len() > 5 {
+            return None;
+        }
+        // Base 37, each character as 1..=36, so no code packs to zero.
+        let mut packed = 0u32;
+        for byte in code.bytes() {
+            let digit = Self::DIGITS.iter().position(|d| *d == byte)?;
+            packed = packed * 37 + u32::try_from(digit).ok()? + 1;
+        }
+        if while_preparing {
+            packed |= Self::PREPARING;
+        }
+        std::num::NonZeroU32::new(packed)
+            .filter(|_| !code.is_empty())
+            .map(Self)
+    }
+    /// Whether the database raised it while preparing the statement, which
+    /// by itself reads no table row (see `crate::diagnostics`).
+    pub fn while_preparing(self) -> bool {
+        self.0.get() & Self::PREPARING != 0
+    }
+    /// The code as the database gave it.
+    pub fn text(self) -> String {
+        let mut packed = self.0.get() & !Self::PREPARING;
+        let mut text = Vec::with_capacity(5);
+        while packed > 0 {
+            let digit = usize::try_from(packed % 37).unwrap_or_default();
+            text.push(
+                Self::DIGITS
+                    .get(digit.wrapping_sub(1))
+                    .copied()
+                    .unwrap_or(b'?'),
+            );
+            packed /= 37;
+        }
+        text.reverse();
+        String::from_utf8(text).unwrap_or_default()
+    }
 }
 /// Typed origin used for cancellation and masked-diagnostic handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +86,7 @@ impl ApiError {
             message: message.into(),
             details: Value::Null,
             kind: ErrorKind::Other,
+            database_code: None,
         }
     }
     /// Attach contract-specific structured details.
@@ -128,8 +186,15 @@ impl From<vda_connectors::ConnectorError> for ApiError {
             vda_connectors::ConnectorError::Database(_) => ErrorKind::Database,
             _ => ErrorKind::Other,
         };
+        let mut database_code = None;
         let message: String = match error {
-            vda_connectors::ConnectorError::Database(message) => message,
+            vda_connectors::ConnectorError::Database(database) => {
+                database_code = database
+                    .code
+                    .as_deref()
+                    .and_then(|code| DatabaseCode::new(code, database.while_preparing));
+                database.message
+            }
             vda_connectors::ConnectorError::Cancelled => "Query cancelled".into(),
             vda_connectors::ConnectorError::Timeout => "Query timed out".into(),
             vda_connectors::ConnectorError::TooManyAffectedRows { .. } => {
@@ -139,6 +204,7 @@ impl From<vda_connectors::ConnectorError> for ApiError {
         };
         let mut public = Self::new(StatusCode::BAD_GATEWAY, "upstream", message);
         public.kind = kind;
+        public.database_code = database_code;
         public
     }
 }

@@ -284,10 +284,23 @@ pub async fn database_functions(
     }
     let policy = crate::records::policy(&core.db, cluster_id).await?;
     let pools = core.pools.get(core, &cluster, &policy).await?;
-    Ok(pools
+    // The check makes a temporary view of `select`. That coerces literals as
+    // a prepare does, so code a database administrator attached to a type (a
+    // domain's CHECK) runs, and can read rows. Its errors are not a prepare
+    // of the caller's statement and are rarely of use: on a cluster whose
+    // policy masks any column they are all hidden, whatever their code.
+    let masked = !policy.masked_columns.is_empty();
+    pools
         .primary
         .database_functions(select, target, &policy.limits(), CancellationToken::new())
-        .await?)
+        .await
+        .map_err(|error| {
+            let mut error = ApiError::from(error);
+            if masked {
+                crate::diagnostics::hide(&mut error);
+            }
+            error
+        })
 }
 
 /// Use the claim's timeout ceiling even if policy changes while approval work starts.
@@ -475,14 +488,13 @@ async fn run_inner(
             )
             .await
             .unwrap_or_else(|_| Err(vda_connectors::ConnectorError::Timeout.into()));
+            // A database message can quote a stored value. When the query
+            // touches masked data, only a name or syntax error raised while
+            // the statement was prepared, which by itself reads no table row, is
+            // shown.
             if crate::masking::touches_masked(&analysis, &policy.masked_columns) {
                 if let Err(error) = &mut result {
-                    if error.kind == crate::error::ErrorKind::Database {
-                        error.message =
-                            "Query failed (details hidden because the query touches masked data)"
-                                .into();
-                        error.details = Value::Null;
-                    }
+                    crate::diagnostics::guard(error, dialect(&c));
                 }
             }
             let status = match &result {

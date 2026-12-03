@@ -71,8 +71,25 @@ restricted views. It applies to returned column names (including
 table-qualified patterns when the query references the table), so aliases and
 computed expressions can still bypass it. Queries touching potentially masked
 tables can't serialize rows through JSON functions, row constructors or
-whole-row references, and their upstream error messages are hidden in responses
-and history. The same rules cover `RETURNING` on writes, including inside
+whole-row references. Their database error messages are hidden in responses
+and history unless the database refused the statement while preparing it
+(parsing it and resolving its names, which by itself reads no table row) with a name or
+syntax error on an allow-list (see `crates/vda-core/src/diagnostics.rs`). An
+error raised while the statement runs is always hidden there, whatever its
+code: a value cast to `regclass` or `regoper` comes back as a "name" in a
+name error. Only the primary message is ever kept, never the detail, which
+holds a unique violation's key, nor the hint, which can suggest a column.
+A shown message is built from the statement's text and catalog names and
+types. Through a view or a function that exposes a blocked table's row
+type, these can include that table's column names, column count and type
+name, which the catalog shows anyway. A statement that reads masked data
+only inside a function defined in the database names no masked table, so
+this rule does not apply to it: its errors are shown as the database gives
+them. Such code can also run while preparing: a domain's `CHECK` or a
+base type's input function runs when a literal is coerced to that type
+(`'{1}'::a_domain[]`), and an error from it is shown. Give such functions
+and types to no one who may not read the data.
+The same rules cover `RETURNING` on writes, including inside
 data-modifying CTEs: renamed or derived masked columns and whole-row returns
 are denied.
 

@@ -456,12 +456,33 @@ pub(crate) async fn bound_write(
     })
     .await
 }
+/// Prepare the statement before it runs: PostgreSQL parses it, resolves its
+/// names and types and rewrites views (Parse and Describe), and plans
+/// nothing and by itself reads no table row. Code that a database
+/// administrator attached to a type (a domain's CHECK, a base type's input
+/// function) runs here when the statement coerces a literal to that type
+/// (`'{1}'::a_domain[]`); if it reads rows, its error is labelled as raised
+/// while preparing too (see `vda_core::diagnostics`). To describe a result column of a type
+/// that is not built in, SQLx also runs fixed queries on the type catalog
+/// (`pg_type`, `pg_enum`, `pg_attribute`, `pg_range`) with OIDs bound; their
+/// errors count as raised while preparing too, and can only be about the
+/// catalog. Every statement that `read` and `write` run passes here first,
+/// so an error from here is one raised while preparing.
+///
+/// The connection is settled first. A read that stopped at its budget left
+/// the rest of its response unread, and SQLx reads it before the next
+/// message: a later row's error (one raised while running, which can quote
+/// a value) would otherwise come back as this prepare's error. A Sync and
+/// its ReadyForQuery leave nothing pending; an error on the way is mapped as
+/// one raised while running. Only then is anything labelled as raised while
+/// preparing.
 async fn describe(connection: &mut PgConnection, sql: &str) -> Result<Vec<Column>, ConnectorError> {
+    connection.ping().await.map_err(cancel::error)?;
     Ok(decode::columns(
         connection
             .prepare(sql)
             .await
-            .map_err(cancel::error)?
+            .map_err(cancel::prepare_error)?
             .columns(),
     ))
 }

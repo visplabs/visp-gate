@@ -249,6 +249,212 @@ async fn health_and_explain(engine: Engine) {
     drop_table(&pool, &name).await;
     pool.close().await;
 }
+/// The phase of a refused statement: `Some((while_preparing, code))`.
+fn phase(
+    result: Result<vda_connectors::QueryResult, ConnectorError>,
+) -> Option<(bool, Option<String>)> {
+    match result {
+        Err(ConnectorError::Database(error)) => Some((error.while_preparing, error.code)),
+        _ => None,
+    }
+}
+/// A statement that names something wrong is refused while it is prepared;
+/// one that fails on a value read from a row is refused while it runs.
+async fn phases(engine: Engine) {
+    let Some(pool) = pool(engine).await else {
+        return;
+    };
+    let name = table();
+    create(&pool, &name).await;
+    write(
+        &pool,
+        &format!("INSERT INTO {name} (id, value) VALUES (1, 'alice@secret.example')"),
+        1,
+    )
+    .await
+    .unwrap();
+    let read = |sql: String| {
+        let pool = &pool;
+        async move {
+            pool.execute_read(&sql, &limits(), CancellationToken::new())
+                .await
+        }
+    };
+    let postgres = engine == Engine::Postgres;
+    let code = |pg: &str, my: &str| Some(if postgres { pg } else { my }.to_owned());
+    assert_eq!(
+        phase(read(format!("SELECT nosuch FROM {name}")).await),
+        Some((true, code("42703", "1054")))
+    );
+    assert_eq!(
+        phase(
+            write(
+                &pool,
+                &format!("UPDATE {name} SET nosuch = 1 WHERE id = 1"),
+                1
+            )
+            .await
+        ),
+        Some((true, code("42703", "1054")))
+    );
+    assert_eq!(
+        phase(read(format!("SELECT id FROM {name}_none")).await),
+        Some((true, code("42P01", "1146")))
+    );
+    // A duplicate key quotes the value; it is raised while running.
+    assert_eq!(
+        phase(
+            write(
+                &pool,
+                &format!("INSERT INTO {name} (id, value) VALUES (1, 'x')"),
+                1
+            )
+            .await
+        ),
+        Some((false, code("23505", "1062")))
+    );
+    if postgres {
+        // A value cast to a catalog type comes back as a name, while running.
+        assert_eq!(
+            phase(
+                read(format!(
+                    "SELECT id FROM {name} WHERE value::regclass IS NULL"
+                ))
+                .await
+            ),
+            Some((false, code("3F000", "")))
+        );
+        assert_eq!(
+            phase(
+                read(format!(
+                    "SELECT id FROM {name} WHERE substr(value, 1, 1)::regclass IS NULL"
+                ))
+                .await
+            ),
+            Some((false, code("42P01", "")))
+        );
+    } else {
+        // A statement the prepared protocol does not take is refused while
+        // preparing, with 1295, and never runs.
+        assert_eq!(
+            phase(write(&pool, &format!("LOCK TABLES {name} READ"), 0).await),
+            Some((true, code("", "1295")))
+        );
+        assert_eq!(
+            phase(
+                write(
+                    &pool,
+                    &format!("UPDATE {name} SET id = value WHERE id = 1"),
+                    1
+                )
+                .await
+            ),
+            Some((false, code("", "1366")))
+        );
+    }
+    drop_table(&pool, &name).await;
+    pool.close().await;
+}
+/// A read that stops early (at its row or byte budget) leaves the rest of
+/// its response unread, and a later row can fail on a value. That pending
+/// error must never come back as the next statement's error while preparing.
+#[tokio::test]
+async fn postgres_an_error_left_by_a_stopped_read_is_never_a_preparing_error() {
+    let Some(pool) = pool(Engine::Postgres).await else {
+        return;
+    };
+    let name = table();
+    create(&pool, &name).await;
+    write(
+        &pool,
+        &format!(
+            "INSERT INTO {name} (id, value) SELECT n, 'qqsecret' || n FROM generate_series(1, 12) AS n"
+        ),
+        12,
+    )
+    .await
+    .unwrap();
+    let condition = "CASE WHEN id >= 6 THEN value::regclass IS NULL ELSE true END";
+    let target = format!("SELECT * FROM {name} WHERE {condition} FOR UPDATE");
+    let written = format!("UPDATE {name} SET value = value WHERE {condition}");
+    for (cap, max_bytes) in [(100, 64), (2, 1024 * 1024)] {
+        let mut budget = limits();
+        budget.max_bytes = max_bytes;
+        let result = pool
+            .dry_run_write(
+                vda_connectors::WriteSql {
+                    write: &written,
+                    target_rows: Some(&target),
+                    target_keys: None,
+                    bound_write: None,
+                    table: Some(&name),
+                },
+                &budget,
+                cap,
+                CancellationToken::new(),
+            )
+            .await;
+        match result {
+            Err(ConnectorError::Database(error)) => {
+                assert!(
+                    !error.while_preparing,
+                    "cap {cap}, {max_bytes} bytes: {error:?}"
+                );
+                assert!(error.message.contains("qqsecret"), "{error:?}");
+            }
+            other => panic!("cap {cap}, {max_bytes} bytes: {other:?}"),
+        }
+    }
+    drop_table(&pool, &name).await;
+    pool.close().await;
+}
+/// A MySQL read that stops at its budget leaves the rest of its response
+/// unread. Its connection is never used again, so no statement (and no
+/// prepare) can meet that leftover: the next read runs on a new connection.
+#[tokio::test]
+async fn mysql_a_truncated_read_discards_its_connection() {
+    let Some(pool) = pool(Engine::Mysql).await else {
+        return;
+    };
+    let name = table();
+    create(&pool, &name).await;
+    write(
+        &pool,
+        &format!(
+            "INSERT INTO {name} (id, value) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30) SELECT i, 'x' FROM n"
+        ),
+        30,
+    )
+    .await
+    .unwrap();
+    let session = "SELECT CONNECTION_ID() AS session";
+    let before = read(&pool, session).await.rows[0][0].clone();
+    let truncated = read(
+        &pool,
+        &format!("SELECT CONNECTION_ID() AS session FROM {name}"),
+    )
+    .await;
+    assert!(truncated.truncated);
+    assert_eq!(truncated.rows[0][0], before, "the pool has one connection");
+    let after = read(&pool, session).await.rows[0][0].clone();
+    assert_ne!(
+        after, before,
+        "a truncated read's connection was used again"
+    );
+    // A read that is not truncated keeps its connection.
+    assert_eq!(read(&pool, session).await.rows[0][0], after);
+    drop_table(&pool, &name).await;
+    pool.close().await;
+}
+#[tokio::test]
+async fn postgres_errors_say_whether_they_were_raised_while_preparing() {
+    phases(Engine::Postgres).await;
+}
+#[tokio::test]
+async fn mysql_errors_say_whether_they_were_raised_while_preparing() {
+    phases(Engine::Mysql).await;
+}
+
 #[tokio::test]
 async fn postgres_truncation() {
     truncation(Engine::Postgres).await;

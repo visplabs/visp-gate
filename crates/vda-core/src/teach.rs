@@ -577,14 +577,24 @@ pub fn for_error(error: &ApiError) -> Fix {
                 "stop",
                 "The query was cancelled by a person, or your access ended while it ran. Do not run it again. Tell your owner.",
             ),
+            // A refused privilege, by its code: the database refuses a column
+            // or table while the statement runs, so the message itself is
+            // usually hidden. The fix says what to do without repeating it.
             (crate::error::ErrorKind::Database, message)
-                if message.contains("permission denied") || message.contains("masked data") =>
+                if message.contains("permission denied")
+                    || error
+                        .database_code
+                        .is_some_and(|code| refused_privilege(&code.text())) =>
             {
                 Fix::new(
                     "rewrite_sql",
                     "The database does not let you read a table or column in this query. Call describe_table, name the columns you need instead of `*`, and leave out the ones marked protected.",
                 )
             }
+            (crate::error::ErrorKind::Database, crate::diagnostics::HIDDEN) => Fix::new(
+                "rewrite_sql",
+                "The database's message is hidden because it could contain protected values. Errors about names and syntax are shown, so this one is most likely about values: check the casts, comparisons and inserted values against the column types from describe_table, then correct the SQL.",
+            ),
             (crate::error::ErrorKind::Database, _) => Fix::new(
                 "rewrite_sql",
                 "The database reported an error. Check names and types with describe_table, then correct the SQL.",
@@ -625,6 +635,13 @@ pub fn for_error(error: &ApiError) -> Fix {
             ..Fix::new("retry_later", "The gateway could not finish this call. Try once more later.")
         },
     }
+}
+
+/// Codes of a refused privilege: PostgreSQL `insufficient_privilege`; MySQL
+/// table, column and database access denied. The two kinds of code never
+/// collide: SQLSTATEs have five characters, these MySQL numbers four.
+fn refused_privilege(code: &str) -> bool {
+    matches!(code, "42501" | "1142" | "1143" | "1044")
 }
 
 #[cfg(test)]
@@ -672,6 +689,38 @@ mod tests {
         );
         database.kind = crate::error::ErrorKind::Database;
         assert_eq!(for_error(&database).action, "rewrite_sql");
+        // A hidden message says why, and what the error is most likely about.
+        let mut hidden = ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "upstream",
+            crate::diagnostics::HIDDEN,
+        );
+        hidden.kind = crate::error::ErrorKind::Database;
+        let fix = for_error(&hidden);
+        assert_eq!(fix.action, "rewrite_sql");
+        assert!(
+            fix.hint.contains("hidden") && fix.hint.contains("values"),
+            "{}",
+            fix.hint
+        );
+        let mut denied = ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "upstream",
+            "permission denied for table customers",
+        );
+        denied.kind = crate::error::ErrorKind::Database;
+        assert!(for_error(&denied).hint.contains("does not let you read"));
+        // Hidden, but refused for a privilege: the code says so.
+        for code in ["42501", "1142", "1143", "1044"] {
+            let mut refused = hidden.clone();
+            refused.database_code = crate::error::DatabaseCode::new(code, false);
+            let fix = for_error(&refused);
+            assert!(fix.hint.contains("does not let you read"), "{code}");
+            assert!(!fix.hint.contains(crate::diagnostics::HIDDEN), "{code}");
+        }
+        let mut other = hidden.clone();
+        other.database_code = crate::error::DatabaseCode::new("22P02", false);
+        assert!(for_error(&other).hint.contains("most likely about values"));
         for (message, action) in [
             ("Query timed out", "rewrite_sql"),
             ("Target database unavailable", "retry_later"),

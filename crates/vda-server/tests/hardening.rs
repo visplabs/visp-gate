@@ -23,6 +23,140 @@ use vda_server::{
     policy::Policy,
 };
 
+/// Statements that undo what a test made on a PostgreSQL or MySQL server
+/// (by the scheme of `url`): run when the guard is dropped while still
+/// armed, so that a test that fails before its own cleanup leaves no schema,
+/// database, role or table behind. Best effort and bounded: it runs on its
+/// own thread and connection, waits at most a few seconds for a lock (the
+/// failing test can leave a connection idle in a transaction), and never
+/// panics; when it does not finish, one line says what was left.
+struct Cleanup {
+    url: String,
+    statements: Vec<String>,
+}
+impl Cleanup {
+    /// How long the whole cleanup may take before the test moves on.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+    fn new(url: &str, statements: Vec<String>) -> Self {
+        Self {
+            url: url.to_owned(),
+            statements,
+        }
+    }
+    /// The test cleaned up itself.
+    fn disarm(&mut self) {
+        self.statements.clear();
+    }
+    /// Run `statements` on one connection with short lock waits; the ones
+    /// that did not run.
+    async fn run(url: &str, statements: Vec<String>) -> Vec<String> {
+        use sqlx::{Connection, Executor};
+        let mut left = Vec::new();
+        if url.starts_with("mysql:") {
+            let Ok(mut connection) = sqlx::MySqlConnection::connect(url).await else {
+                return statements;
+            };
+            let _ = connection
+                .execute("SET SESSION lock_wait_timeout = 3, innodb_lock_wait_timeout = 3")
+                .await;
+            for sql in statements {
+                if connection.execute(sql.as_str()).await.is_err() {
+                    left.push(sql);
+                }
+            }
+            let _ = connection.close().await;
+        } else {
+            let Ok(mut connection) = sqlx::PgConnection::connect(url).await else {
+                return statements;
+            };
+            let _ = connection
+                .execute("SET lock_timeout = '3s'; SET statement_timeout = '10s'")
+                .await;
+            for sql in statements {
+                if connection.execute(sql.as_str()).await.is_err() {
+                    left.push(sql);
+                }
+            }
+            let _ = connection.close().await;
+        }
+        left
+    }
+}
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if self.statements.is_empty() {
+            return;
+        }
+        let (url, statements) = (self.url.clone(), std::mem::take(&mut self.statements));
+        let all = statements.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let left = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(Self::run(&url, statements)),
+                Err(_) => statements,
+            };
+            let _ = sender.send(left);
+        });
+        match receiver.recv_timeout(Self::LIMIT) {
+            Ok(left) if left.is_empty() => {}
+            Ok(left) => eprintln!("cleanup after a failed test left: {}", left.join("; ")),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => eprintln!(
+                "cleanup after a failed test did not finish in {:?}; it may have left: {}",
+                Self::LIMIT,
+                all.join("; ")
+            ),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => eprintln!(
+                "cleanup after a failed test: its thread ended early; it may have left: {}",
+                all.join("; ")
+            ),
+        }
+    }
+}
+
+/// A cleanup that meets a lock held by a connection left idle in a
+/// transaction gives up after a few seconds and says what it left, instead
+/// of keeping a failing test from ending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cleanup_that_meets_a_lock_gives_up_and_says_what_it_left() {
+    let Ok(url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let table = format!("vda_locked_{}", Uuid::new_v4().simple());
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query(&format!("CREATE TABLE {table}(id integer)"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query(&format!("SELECT * FROM {table}"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let start = std::time::Instant::now();
+    drop(Cleanup::new(&url, vec![format!("DROP TABLE {table}")]));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+    holder.rollback().await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class WHERE relname = $1")
+        .bind(&table)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 1, "the locked table was not dropped");
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
 struct Fixture {
     db: sqlx::PgPool,
     root: sqlx::PgPool,
@@ -37,6 +171,7 @@ struct Fixture {
     project: Uuid,
     admin_cookie: String,
     grantor_cookie: String,
+    cleanup: Cleanup,
 }
 impl Fixture {
     async fn new() -> Option<Self> {
@@ -54,6 +189,7 @@ impl Fixture {
             .execute(&root)
             .await
             .unwrap();
+        let cleanup = Cleanup::new(&url, vec![format!("DROP SCHEMA {schema} CASCADE")]);
         let path = format!("SET search_path TO {schema},public");
         let db = sqlx::postgres::PgPoolOptions::new()
             .max_connections(10)
@@ -150,6 +286,7 @@ impl Fixture {
             project,
             admin_cookie,
             grantor_cookie,
+            cleanup,
         })
     }
     async fn session(db: &sqlx::PgPool, user: Uuid) -> String {
@@ -203,7 +340,7 @@ impl Fixture {
             .bind(if status=="pending" {None} else {Some(self.admin)}).execute(&self.db).await.unwrap();
         id
     }
-    async fn close(self) {
+    async fn close(mut self) {
         self.state.core.tasks.close();
         self.state.core.tasks.wait().await;
         self.state.stop.cancel();
@@ -215,6 +352,7 @@ impl Fixture {
             .execute(&self.root)
             .await
             .unwrap();
+        self.cleanup.disarm();
         self.root.close().await;
     }
 }
@@ -799,8 +937,9 @@ async fn query_intent_is_durable_unique_fail_closed_and_masks_diagnostics() {
         )
         .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
-    let hidden = "Query failed (details hidden because the query touches masked data)";
-    assert_eq!(v["error"]["message"], hidden);
+    let hidden = v["error"]["message"].as_str().unwrap().to_owned();
+    assert!(hidden.starts_with(HIDDEN_START), "{v}");
+    assert!(!hidden.contains("integer"), "{v}");
     let error: String =
         sqlx::query_scalar("SELECT error FROM query_history ORDER BY created_at DESC LIMIT 1")
             .fetch_one(&f.db)
@@ -3031,6 +3170,13 @@ async fn the_database_is_the_judge_for_agents() {
         .execute(&server)
         .await
         .unwrap();
+    let mut leftovers = Cleanup::new(
+        &target_url,
+        vec![
+            format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
+            format!("DROP ROLE IF EXISTS {role}"),
+        ],
+    );
     let (base_url, _) = target_url.rsplit_once('/').unwrap();
     let target_url = format!("{base_url}/{database}");
     let dba = sqlx::PgPool::connect(&target_url).await.unwrap();
@@ -3303,6 +3449,89 @@ async fn the_database_is_the_judge_for_agents() {
         refused_by_database >= 5,
         "only {refused_by_database} reached the database"
     );
+    // A typo or a type mismatch raised while preparing is shown on a cluster
+    // that blocks tables too.
+    for (sql, message) in [
+        (
+            format!("SELECT nosuch FROM {schema}.users"),
+            r#"column "nosuch" does not exist"#,
+        ),
+        (
+            "SELECT nosuchfn(1)".to_owned(),
+            "function nosuchfn(integer) does not exist",
+        ),
+        (
+            format!("SELECT nosuchfn(id) FROM {schema}.users"),
+            "function nosuchfn(integer) does not exist",
+        ),
+        (
+            format!("SELECT id FROM {schema}.users WHERE note = 1"),
+            "operator does not exist: text = integer",
+        ),
+    ] {
+        let error = ask(sql.clone()).await.unwrap_err();
+        assert_eq!(error.message, message, "{sql}");
+    }
+    // A message raised while preparing is built from the statement and the
+    // catalog: through a view or a function that exposes a blocked table's
+    // row type it can name that table's columns and type, as the catalog
+    // itself does (THREAT-MODEL I4). By itself it holds no value of a row;
+    // code a database administrator attached to a type is the exception
+    // (pinned in `database_errors_are_shown_only_when_raised_while_preparing`).
+    run(format!(
+        "CREATE FUNCTION {schema}.f_vault() RETURNS {schema}.vault LANGUAGE sql AS 'SELECT * FROM {schema}.vault LIMIT 1'"
+    ))
+    .await;
+    for sql in [
+        format!("SELECT * FROM {schema}.v_vault GROUP BY id"),
+        format!("SELECT lower({schema}.f_vault())"),
+        format!("SELECT id FROM {schema}.users WHERE {schema}.f_vault()"),
+        format!("SELECT {schema}.f_vault()::integer"),
+    ] {
+        let error = ask(sql.clone()).await.unwrap_err();
+        assert_eq!(error.code, "upstream", "{sql}: {}", error.message);
+        assert!(
+            !error.message.starts_with(HIDDEN_START),
+            "{sql}: {}",
+            error.message
+        );
+        assert!(
+            !canaries.iter().any(|canary| error.message.contains(canary)),
+            "{sql}: {}",
+            error.message
+        );
+    }
+    // The database refuses a column the agent login may not read while the
+    // statement runs, so its message is hidden; the agent is still told what
+    // to do about a refused column, not to check its casts.
+    for sql in [
+        format!("SELECT email FROM {schema}.users"),
+        format!("SELECT * FROM {schema}.users"),
+    ] {
+        let (failed, v) = tool(
+            &f,
+            &token,
+            "run_query",
+            json!({"task":"Read the users","database":f.cluster,"sql":sql}),
+        )
+        .await;
+        assert!(failed, "{sql}: {v}");
+        assert_eq!(v["error"]["code"], "upstream", "{sql}: {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(HIDDEN_START),
+            "{sql}: {v}"
+        );
+        assert_eq!(v["error"]["fix"]["action"], "rewrite_sql", "{v}");
+        let hint = v["error"]["fix"]["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("does not let you read") && hint.contains("describe_table"),
+            "{sql}: {hint}"
+        );
+        assert!(!v.to_string().contains("canary"), "{v}");
+    }
     // The agent login cannot change anything either, whatever the guard thinks.
     let attempt: Result<_, sqlx::Error> = async {
         let login = target_url.replacen("vda:test-password", &format!("{role}:agent-login-pw"), 1);
@@ -3695,6 +3924,7 @@ async fn the_database_is_the_judge_for_agents() {
     ] {
         sqlx::query(&sql).execute(&server).await.unwrap();
     }
+    leftovers.disarm();
     server.close().await;
 }
 
@@ -7129,5 +7359,735 @@ async fn settings_that_this_version_cannot_read_stop_notices_without_losing_any(
     assert_eq!(v["delivery"]["pending"], 2);
     assert_eq!(deliver(&f).await, 2);
     assert_eq!(receiver.hits().len(), 2);
+    f.close().await;
+}
+
+/// The start of the answer that replaces a database message that may quote
+/// a masked value.
+const HIDDEN_START: &str =
+    "Query failed. The database's message is hidden because it could contain values from masked columns.";
+
+/// Whether an error answer is the hidden one and holds none of `values`.
+fn assert_hidden(v: &Value, values: &[&str], context: &str) {
+    let message = v["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with(HIDDEN_START), "{context}: {v}");
+    let text = v.to_string();
+    for value in values {
+        assert!(!text.contains(value), "{context}: {value} in {text}");
+    }
+}
+
+/// Statements that the database refuses while running, on a value it read:
+/// a value cast to a catalog type comes back as a "name" in an error whose
+/// code is a name or syntax error. Found by review on PostgreSQL 14; each
+/// one showed a masked value before. `{c}` is the table of customers.
+fn leaking_statements(c: &str) -> Vec<String> {
+    let letters = ('a'..='z')
+        .map(|letter| format!("'{letter}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    vec![
+        format!("SELECT id FROM {c} WHERE id = 1 AND ('#' || phone)::regoper IS NULL"),
+        format!("SELECT id FROM {c} WHERE id = 1 AND ('$' || phone)::regoper IS NULL"),
+        format!("SELECT id FROM {c} WHERE id = 1 AND ('#' || phone)::regoperator IS NULL"),
+        format!(
+            r#"SELECT id FROM {c} WHERE id = 1 AND ('"line ' || phone || '".a.b.c')::regproc IS NULL"#
+        ),
+        // One query reads a whole value against an alphabet the statement wrote.
+        format!(
+            "SELECT id FROM {c} WHERE id = 1 AND (array_to_string(regexp_split_to_array(replace(email,'.','_'), ''), '.'))::regproc IS NULL AND 'names' NOT IN ({letters},'_','@')"
+        ),
+        // One character a query, against digits the statement wrote.
+        format!(
+            "SELECT id FROM {c} WHERE id = 1 AND substr(phone,1,1)::regclass IS NULL AND id NOT IN (0,1,2,3,4,5,6,7,8,9)"
+        ),
+        // Values equal to a keyword of the statement and to a type name.
+        format!("SELECT id FROM {c} WHERE id = 2 AND phone::regclass IS NULL"),
+        format!("SELECT id FROM {c} WHERE id = 2 AND email::regclass IS NULL"),
+        format!("SELECT id FROM {c} WHERE email::regclass IS NULL"),
+        format!("SELECT id FROM {c} WHERE phone::regclass IS NULL"),
+        // A failed cast quotes the value.
+        format!("SELECT email::integer FROM {c}"),
+    ]
+}
+
+/// A masked bare column name (`email`) covers every table. A statement the
+/// database refuses while preparing it (a mistyped name, a type mismatch)
+/// gets the database's own words; one refused while running, on a value it
+/// read, gets the hidden sentence, on every path.
+#[tokio::test]
+async fn database_errors_are_shown_only_when_raised_while_preparing() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let suffix = Uuid::new_v4().simple().to_string();
+    let (orders, customers) = (
+        format!("vda_orders_{suffix}"),
+        format!("vda_customers_{suffix}"),
+    );
+    let mut leftovers = Cleanup::new(
+        &target_url,
+        vec![
+            format!("DROP DOMAIN IF EXISTS vda_dleak_{suffix}"),
+            format!("DROP FUNCTION IF EXISTS vda_leakfn_{suffix}(integer)"),
+            format!("DROP TABLE IF EXISTS {orders}, {customers}"),
+        ],
+    );
+    for sql in [
+        format!("CREATE TABLE {orders}(id integer PRIMARY KEY,total numeric,note text)"),
+        format!("INSERT INTO {orders} VALUES (1,10,'first'),(2,20,'second')"),
+        format!(
+            "CREATE TABLE {customers}(id integer PRIMARY KEY,email text UNIQUE,phone text,g integer GENERATED ALWAYS AS (id * 2) STORED)"
+        ),
+        format!(
+            "INSERT INTO {customers} VALUES (1,'alice@secret.example','5550100'),(2,'integer','select')"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    let values = ["alice", "secret", "5550100", "555", "a.l.i.c.e"];
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into(), "phone".into()];
+    policy.require_approval_for_writes = false;
+    f.policy(&policy).await;
+    let query_path = format!("/clusters/{}/query", f.cluster);
+    let query = |sql: String| {
+        let path = query_path.clone();
+        let f = &f;
+        async move {
+            f.request("POST", &path, &f.admin_cookie, Some(json!({ "sql": sql })))
+                .await
+        }
+    };
+    let last_error = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT error FROM query_history ORDER BY created_at DESC LIMIT 1",
+        )
+        .fetch_one(&f.db)
+        .await
+        .unwrap()
+    };
+    // Refused while preparing: the database's own words, in the answer and
+    // in history, also on a table with masked columns.
+    let readable = [
+        (
+            format!("SELECT id, total FROM {orders} WHERE no_such_column = 1"),
+            r#"column "no_such_column" does not exist"#.to_owned(),
+        ),
+        (
+            format!("SELECT * FROM vda_none_{suffix}"),
+            format!(r#"relation "vda_none_{suffix}" does not exist"#),
+        ),
+        (
+            format!("SELECT nope FROM {customers}"),
+            r#"column "nope" does not exist"#.to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {orders} o JOIN {customers} c ON true"),
+            r#"column reference "id" is ambiguous"#.to_owned(),
+        ),
+        (
+            format!("SELECT note FROM {orders} o GROUP BY o.total"),
+            r#"column "o.note" must appear in the GROUP BY clause or be used in an aggregate function"#.to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {customers} WHERE id = phone"),
+            "operator does not exist: integer = text".to_owned(),
+        ),
+        (
+            format!("SELECT vda_none_{suffix}(id) FROM {customers}"),
+            format!("function vda_none_{suffix}(integer) does not exist"),
+        ),
+        (
+            format!("SELECT id::vda_none_{suffix} FROM {customers}"),
+            format!(r#"type "vda_none_{suffix}" does not exist"#),
+        ),
+        (
+            format!("SELECT 1 FROM vda_none_{suffix}.t"),
+            format!(r#"relation "vda_none_{suffix}.t" does not exist"#),
+        ),
+        (
+            format!("SELECT id FROM {orders} UNION SELECT id, note FROM {orders}"),
+            "each UNION query must have the same number of columns".to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {customers} WHERE id = ANY(phone)"),
+            "op ANY/ALL (array) requires array on right side".to_owned(),
+        ),
+        (
+            format!("UPDATE {customers} SET g = 1 WHERE id = 1"),
+            r#"column "g" can only be updated to DEFAULT"#.to_owned(),
+        ),
+    ];
+    for (sql, message) in &readable {
+        let (s, v) = query(sql.clone()).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_eq!(v["error"]["code"], "upstream", "{v}");
+        assert_eq!(v["error"]["message"], message.as_str(), "{sql}: {v}");
+        assert_eq!(last_error().await.as_deref(), Some(message.as_str()));
+    }
+    // Refused while running, on a value: hidden in the answer and in history.
+    for sql in leaking_statements(&customers) {
+        let (s, v) = query(sql.clone()).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_eq!(v["error"]["code"], "upstream", "{v}");
+        assert_hidden(&v, &values, &sql);
+        let stored = last_error().await.unwrap();
+        assert!(stored.starts_with(HIDDEN_START), "{sql}: {stored}");
+    }
+    // Fail closed: refused while preparing, but with a code that is not a
+    // name or syntax error (a literal that is not a number), and a unique
+    // violation, raised while running.
+    for sql in [
+        format!("SELECT 'not a number'::integer FROM {customers}"),
+        format!("INSERT INTO {customers} VALUES (3,'alice@secret.example','1')"),
+    ] {
+        let (s, v) = query(sql.clone()).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_hidden(&v, &values, &sql);
+    }
+    // A write request: its dry run reports a mistyped column, and hides a
+    // failure on a value.
+    let (s, v) = request_write(&f, &format!("UPDATE {orders} SET nosuch=1 WHERE id=1")).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        format!(r#"column "nosuch" of relation "{orders}" does not exist"#),
+        "{v}"
+    );
+    let (s, v) = request_write(
+        &f,
+        &format!("UPDATE {customers} SET phone = (email::integer)::text WHERE id = 1"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_hidden(&v, &values, "dry run");
+    // An agent reads the same: the database's words with a fix it can act
+    // on, or the hidden sentence.
+    let agent = new_agent(&f, &f.grantor_cookie, "Typist", "read").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    for (sql, message) in readable.iter().take(4) {
+        let (failed, v) = tool(
+            &f,
+            &token,
+            "run_query",
+            json!({"task":"Read the totals","database":f.cluster,"sql":sql}),
+        )
+        .await;
+        assert!(failed, "{v}");
+        assert_eq!(v["error"]["code"], "upstream", "{v}");
+        assert_eq!(v["error"]["message"], message.as_str(), "{v}");
+        assert_eq!(v["error"]["fix"]["action"], "rewrite_sql", "{v}");
+    }
+    for sql in leaking_statements(&customers) {
+        let (failed, v) = tool(
+            &f,
+            &token,
+            "run_query",
+            json!({"task":"Read the customers","database":f.cluster,"sql":sql}),
+        )
+        .await;
+        assert!(failed, "{v}");
+        if v["error"]["code"] == "too_many_denials" {
+            break;
+        }
+        assert_eq!(v["error"]["code"], "upstream", "{sql}: {v}");
+        assert_hidden(&v, &values, &sql);
+        assert_eq!(v["error"]["fix"]["action"], "rewrite_sql", "{v}");
+        assert!(
+            v["error"]["fix"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("values"),
+            "{v}"
+        );
+    }
+    // Nothing of a value reached history, for any of these.
+    let stored: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT error FROM query_history WHERE error IS NOT NULL")
+            .fetch_all(&f.db)
+            .await
+            .unwrap();
+    for error in stored.into_iter().flatten() {
+        for value in values {
+            assert!(!error.contains(value), "{error}");
+        }
+    }
+    // A query that touches no masked data behaves as before: every database
+    // error keeps its own words, also one raised while running, on the
+    // console, for an agent and in history. With no masked column at all,
+    // and with a mask qualified by another table.
+    for masked in [vec![], vec![format!("{customers}.email")]] {
+        let mut policy = Policy::for_environment("development");
+        policy.masked_columns = masked.clone();
+        policy.require_approval_for_writes = false;
+        f.policy(&policy).await;
+        let reads = [
+            (
+                format!("SELECT id FROM {orders} WHERE note::regclass IS NULL"),
+                r#"relation "first" does not exist"#.to_owned(),
+            ),
+            (
+                format!("SELECT 1/(id-1) FROM {orders}"),
+                "division by zero".to_owned(),
+            ),
+        ];
+        let write = (
+            format!("INSERT INTO {orders} VALUES (1, 1, 'x')"),
+            format!(r#"duplicate key value violates unique constraint "{orders}_pkey""#),
+        );
+        for (sql, message) in reads.iter().chain([&write]) {
+            let (s, v) = query(sql.clone()).await;
+            assert_eq!(s, StatusCode::BAD_GATEWAY, "{masked:?} {sql}: {v}");
+            assert_eq!(v["error"]["message"], message.as_str(), "{masked:?} {sql}");
+            assert_eq!(last_error().await.as_deref(), Some(message.as_str()));
+        }
+        for (sql, message) in &reads {
+            let (failed, v) = tool(
+                &f,
+                &token,
+                "run_query",
+                json!({"task":"Read the orders","database":f.cluster,"sql":sql}),
+            )
+            .await;
+            assert!(failed, "{v}");
+            assert_eq!(
+                v["error"]["message"],
+                message.as_str(),
+                "{masked:?} {sql}: {v}"
+            );
+            assert_eq!(last_error().await.as_deref(), Some(message.as_str()));
+        }
+    }
+    // A type that a database administrator wrote can run code while the
+    // statement is prepared: a domain's CHECK is evaluated when a literal is
+    // coerced to an array of the domain. If that code reads rows, its error
+    // is raised while preparing and is shown: the residual of THREAT-MODEL
+    // I2 about functions defined in the database. This pins the behaviour so
+    // that a change to it is a conscious one.
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into(), "phone".into()];
+    f.policy(&policy).await;
+    let (function, domain) = (
+        format!("vda_leakfn_{suffix}"),
+        format!("vda_dleak_{suffix}"),
+    );
+    for sql in [
+        format!(
+            "CREATE FUNCTION {function}(v integer) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN PERFORM (SELECT phone FROM {customers} WHERE id = 1)::regclass; RETURN true; END $$"
+        ),
+        format!("CREATE DOMAIN {domain} AS integer CHECK ({function}(VALUE))"),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    let (s, v) = query(format!(
+        "SELECT id FROM {customers} WHERE '{{1}}'::{domain}[] IS NULL"
+    ))
+    .await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(
+        v["error"]["message"], r#"relation "5550100" does not exist"#,
+        "{v}"
+    );
+    for sql in [
+        format!("DROP DOMAIN {domain}"),
+        format!("DROP FUNCTION {function}(integer)"),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    for table in [&orders, &customers] {
+        sqlx::query(&format!("DROP TABLE {table}"))
+            .execute(&target)
+            .await
+            .unwrap();
+    }
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// A dry run reads the target rows up to one more than the write may
+/// change. When more match, a later row can fail on a value; that error was
+/// left unread and came back as the next statement's error while preparing,
+/// so it was shown. It is an error while running, and hidden.
+#[tokio::test]
+async fn a_dry_run_that_stops_early_hides_the_error_of_a_later_row() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let c = format!("vda_stop_{}", Uuid::new_v4().simple());
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {c}")]);
+    for sql in [
+        format!("CREATE TABLE {c}(id integer PRIMARY KEY,email text,phone text,note text)"),
+        format!(
+            "INSERT INTO {c} SELECT n, 'u' || n || '@kx9hidden', CASE WHEN n >= 3 THEN 'qqsecret' || n ELSE '1' END, 'n'
+             FROM generate_series(1, 12) AS n"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into(), "phone".into()];
+    policy.max_affected_rows = 2;
+    f.policy(&policy).await;
+    for sql in [
+        format!(
+            "UPDATE {c} SET note = 'x' WHERE CASE WHEN id >= 6 THEN (phone)::regclass IS NULL ELSE true END"
+        ),
+        format!(
+            "UPDATE {c} SET note = 'x' WHERE CASE WHEN id >= 6 THEN (email)::regclass IS NULL ELSE true END"
+        ),
+        format!(
+            "DELETE FROM {c} WHERE CASE WHEN id >= 6 THEN ('#' || phone)::regoper IS NULL ELSE true END"
+        ),
+    ] {
+        let (s, v) = request_write(&f, &sql).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_hidden(&v, &["qqsecret", "kx9hidden"], &sql);
+        let stored: String = sqlx::query_scalar(
+            "SELECT error FROM query_history WHERE sql=$1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(&sql)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+        assert!(stored.starts_with(HIDDEN_START), "{sql}: {stored}");
+    }
+    sqlx::query(&format!("DROP TABLE {c}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// Before an agent's write is previewed, the gateway asks the database which
+/// functions the statement calls, by making a temporary view of its read.
+/// That coerces literals as a prepare does, so a domain's CHECK that a
+/// database administrator wrote runs there, and can read a row. On a cluster
+/// whose policy masks any column, every database error of that check is
+/// hidden; with no mask it is shown as before.
+#[tokio::test]
+async fn the_function_check_of_a_preview_hides_what_a_domain_check_read() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let suffix = Uuid::new_v4().simple().to_string();
+    let (c, function, domain) = (
+        format!("vda_dcheck_{suffix}"),
+        format!("vda_leakfn_{suffix}"),
+        format!("vda_dleak_{suffix}"),
+    );
+    let mut leftovers = Cleanup::new(
+        &target_url,
+        vec![
+            format!("DROP DOMAIN IF EXISTS {domain}"),
+            format!("DROP FUNCTION IF EXISTS {function}(integer)"),
+            format!("DROP TABLE IF EXISTS {c}, {c}_plain"),
+        ],
+    );
+    for sql in [
+        format!("CREATE TABLE {c}(id integer PRIMARY KEY,email text,phone text,note text)"),
+        format!("INSERT INTO {c} VALUES (1,'a@x.example','pg_class','n'),(2,'b@x.example','1','n')"),
+        format!("CREATE TABLE {c}_plain(id integer PRIMARY KEY,note text)"),
+        format!("INSERT INTO {c}_plain VALUES (1,'n')"),
+        format!(
+            "CREATE FUNCTION {function}(v integer) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN PERFORM (SELECT phone FROM {c} WHERE id = 1)::regclass; RETURN true; END $$"
+        ),
+        format!("CREATE DOMAIN {domain} AS integer CHECK ({function}(VALUE))"),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    let agent = new_agent(&f, &f.grantor_cookie, "Fixer", "write").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    let literal = format!("'{{1}}'::{domain}[] IS NOT NULL");
+    let insert = |n: u32, table: &str| {
+        format!("INSERT INTO {table}(id,note) VALUES ({n}, CASE WHEN {literal} THEN 'x' END)")
+    };
+    let on_plain = format!("UPDATE {c}_plain SET note='x' WHERE id = 1 AND {literal}");
+    let masked = |patterns: &[String]| patterns.to_vec();
+    let bare = masked(&["email".into(), "phone".into()]);
+    let qualified = masked(&[format!("{c}.phone")]);
+    for (patterns, sql, hidden) in [
+        (
+            bare.clone(),
+            format!("UPDATE {c} SET note='x' WHERE id = 2 AND {literal}"),
+            true,
+        ),
+        // The target as an INSERT writes it, which its read never names.
+        (qualified.clone(), insert(9, &c.to_uppercase()), true),
+        (qualified.clone(), insert(10, &format!("\"{c}\"")), true),
+        (
+            masked(&[format!("public.{c}.phone")]),
+            insert(11, &format!("PUBLIC.{c}")),
+            true,
+        ),
+        // A table without masked columns, on a cluster that masks some.
+        (qualified.clone(), on_plain.clone(), true),
+        // A cluster that masks nothing: the database's words, as before.
+        (vec![], on_plain.clone(), false),
+    ] {
+        let (s, v) = preview_after_proposal(&f, &token, &target, &c, patterns, &sql).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_eq!(v["error"]["code"], "upstream", "{v}");
+        if hidden {
+            assert_hidden(&v, &["5550100"], &sql);
+        } else {
+            assert_eq!(
+                v["error"]["message"], r#"relation "5550100" does not exist"#,
+                "{sql}: {v}"
+            );
+        }
+    }
+    for sql in [
+        format!("DROP DOMAIN {domain}"),
+        format!("DROP FUNCTION {function}(integer)"),
+        format!("DROP TABLE {c}, {c}_plain"),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// The agent proposes `sql` while the name the domain's CHECK reads exists;
+/// then the row changes and an administrator previews the request.
+async fn preview_after_proposal(
+    f: &Fixture,
+    token: &str,
+    target: &sqlx::PgPool,
+    c: &str,
+    masked: Vec<String>,
+    sql: &str,
+) -> (StatusCode, Value) {
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = masked;
+    f.policy(&policy).await;
+    let set_phone = |phone: &str| format!("UPDATE {c} SET phone='{phone}' WHERE id = 1");
+    sqlx::query(&set_phone("pg_class"))
+        .execute(target)
+        .await
+        .unwrap();
+    let (failed, v) = tool(
+        f,
+        token,
+        "propose_write",
+        json!({"task":"Fix a note","database":f.cluster,"sql":sql}),
+    )
+    .await;
+    assert!(!failed, "{sql}: {v}");
+    let id = v["approval_id"].as_str().unwrap().to_owned();
+    sqlx::query(&set_phone("5550100"))
+        .execute(target)
+        .await
+        .unwrap();
+    f.request(
+        "POST",
+        &format!("/approvals/{id}/preview"),
+        &f.admin_cookie,
+        None,
+    )
+    .await
+}
+
+/// The same on MySQL: a statement refused while preparing gets the
+/// database's words, on the console and for an agent; one refused while
+/// running (a duplicate key, a value that is not a number, text that is not
+/// JSON) gets the hidden sentence.
+#[tokio::test]
+async fn mysql_database_errors_are_shown_only_when_raised_while_preparing() {
+    let Ok(mysql_url) = std::env::var("VISP_GATE_TEST_MYSQL_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_MYSQL_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let mysql = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(&mysql_url)
+        .await
+        .unwrap();
+    let table = format!("vda_people_{}", Uuid::new_v4().simple());
+    let mut leftovers = Cleanup::new(
+        &mysql_url,
+        vec![format!("DROP TABLE IF EXISTS {table}, {table}_parts")],
+    );
+    for sql in [
+        format!("CREATE TABLE {table}(id INT PRIMARY KEY, email VARCHAR(100) UNIQUE, note TEXT)"),
+        format!("INSERT INTO {table} VALUES (1,'alice@secret.example','first')"),
+        format!(
+            "CREATE TABLE {table}_parts(id INT PRIMARY KEY, email VARCHAR(100)) PARTITION BY HASH(id) PARTITIONS 2"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&mysql).await.unwrap();
+    }
+    let at = url::Url::parse(&mysql_url).unwrap();
+    let database = at.path().trim_start_matches('/').to_owned();
+    sqlx::query(
+        "UPDATE clusters SET engine='mysql',host=$2,port=$3,database=$4,username=$5,password_enc=$6
+         WHERE id=$1",
+    )
+    .bind(f.cluster)
+    .bind(at.host_str().unwrap())
+    .bind(i32::from(at.port().unwrap_or(3306)))
+    .bind(&database)
+    .bind(at.username())
+    .bind(
+        Crypto::new(&[4; 32])
+            .encrypt(f.cluster, at.password().unwrap_or(""))
+            .unwrap(),
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into()];
+    policy.require_approval_for_writes = false;
+    f.policy(&policy).await;
+    let query_path = format!("/clusters/{}/query", f.cluster);
+    let query = |sql: String| {
+        let path = query_path.clone();
+        let f = &f;
+        async move {
+            f.request("POST", &path, &f.admin_cookie, Some(json!({ "sql": sql })))
+                .await
+        }
+    };
+    let readable = [
+        (
+            format!("SELECT id FROM {table} WHERE no_such_column = 1"),
+            "Unknown column 'no_such_column' in 'where clause'".to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {table}_none"),
+            format!("Table '{database}.{table}_none' doesn't exist"),
+        ),
+        (
+            format!("SELECT id FROM {table} a JOIN {table} b ON true"),
+            "Column 'id' in field list is ambiguous".to_owned(),
+        ),
+        (
+            format!("SELECT vda_none_fn(id) FROM {table}"),
+            format!("FUNCTION {database}.vda_none_fn does not exist"),
+        ),
+        (
+            format!("UPDATE {table} SET nosuch = 1 WHERE id = 1"),
+            "Unknown column 'nosuch' in 'field list'".to_owned(),
+        ),
+        (
+            format!("SELECT id, row_number() OVER w FROM {table}"),
+            "Window name 'w' is not defined.".to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {table} ORDER BY note COLLATE vda_nosuch"),
+            "Unknown collation: 'vda_nosuch'".to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {table} USE INDEX (vda_nosuch)"),
+            format!("Key 'vda_nosuch' doesn't exist in table '{table}'"),
+        ),
+        (
+            format!("SELECT id FROM {table}_parts PARTITION (vda_nosuch)"),
+            format!("Unknown partition 'vda_nosuch' in table '{table}_parts'"),
+        ),
+    ];
+    for (sql, message) in &readable {
+        let (s, v) = query(sql.clone()).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_eq!(v["error"]["message"], message.as_str(), "{sql}: {v}");
+    }
+    for sql in [
+        format!("INSERT INTO {table} VALUES (2,'alice@secret.example','second')"),
+        format!("UPDATE {table} SET id = email WHERE id = 1"),
+        format!("SELECT id FROM {table} WHERE JSON_EXTRACT(email, '$.a') IS NULL"),
+        format!("SELECT id FROM {table} WHERE id = (SELECT id FROM {table} UNION SELECT 2)"),
+    ] {
+        let (s, v) = query(sql.clone()).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_hidden(&v, &["alice", "secret"], &sql);
+    }
+    // An agent reads the database's words for a mistyped name.
+    let agent = new_agent(&f, &f.grantor_cookie, "Typist", "read").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    let (sql, message) = &readable[0];
+    let (failed, v) = tool(
+        &f,
+        &token,
+        "run_query",
+        json!({"task":"Read the people","database":f.cluster,"sql":sql}),
+    )
+    .await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["message"], message.as_str(), "{v}");
+    let (failed, v) = tool(
+        &f,
+        &token,
+        "run_query",
+        json!({"task":"Read the people","database":f.cluster,
+            "sql":format!("SELECT id FROM {table} WHERE JSON_EXTRACT(email, '$.a') IS NULL")}),
+    )
+    .await;
+    assert!(failed, "{v}");
+    assert_hidden(&v, &["alice", "secret"], "agent");
+    // A query that touches no masked data behaves as before: errors raised
+    // while running keep their own words, on the console, for an agent and
+    // in history. With no masked column, and with a mask on another table.
+    let last_error = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT error FROM query_history ORDER BY created_at DESC LIMIT 1",
+        )
+        .fetch_one(&f.db)
+        .await
+        .unwrap()
+    };
+    for masked in [vec![], vec![format!("{table}_other.email")]] {
+        let mut policy = Policy::for_environment("development");
+        policy.masked_columns = masked.clone();
+        policy.require_approval_for_writes = false;
+        f.policy(&policy).await;
+        let read = (
+            format!("SELECT id FROM {table} WHERE id = (SELECT id FROM {table} UNION SELECT 2)"),
+            "Subquery returns more than 1 row".to_owned(),
+        );
+        let write = (
+            format!("INSERT INTO {table} VALUES (1,'x','y')"),
+            format!("Duplicate entry '1' for key '{table}.PRIMARY'"),
+        );
+        for (sql, message) in [&read, &write] {
+            let (s, v) = query(sql.clone()).await;
+            assert_eq!(s, StatusCode::BAD_GATEWAY, "{masked:?} {sql}: {v}");
+            assert_eq!(v["error"]["message"], message.as_str(), "{masked:?} {sql}");
+            assert_eq!(last_error().await.as_deref(), Some(message.as_str()));
+        }
+        let (failed, v) = tool(
+            &f,
+            &token,
+            "run_query",
+            json!({"task":"Read the people","database":f.cluster,"sql":read.0}),
+        )
+        .await;
+        assert!(failed, "{v}");
+        assert_eq!(v["error"]["message"], read.1.as_str(), "{masked:?}: {v}");
+    }
+    sqlx::query(&format!("DROP TABLE {table}, {table}_parts"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
     f.close().await;
 }

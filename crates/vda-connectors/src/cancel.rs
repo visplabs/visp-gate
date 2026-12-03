@@ -1,5 +1,5 @@
 //! Cancellation and connection lifecycle safeguards.
-use crate::ConnectorError;
+use crate::{ConnectorError, DatabaseError};
 use sqlx::{pool::PoolConnection, Connection, Database};
 use std::{
     future::Future,
@@ -143,20 +143,45 @@ pub(crate) fn error(error: sqlx::Error) -> ConnectorError {
             if let Some(mysql) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
                 return database_code(&mysql.number().to_string(), mysql.message());
             }
-            ConnectorError::Database(db.message().to_owned())
+            ConnectorError::Database(DatabaseError {
+                code: db.code().map(|code| code.into_owned()),
+                message: db.message().to_owned(),
+                while_preparing: false,
+            })
         }
         sqlx::Error::Io(_) | sqlx::Error::Tls(_) | sqlx::Error::PoolClosed => {
             ConnectorError::Connect(error.to_string())
         }
-        _ => ConnectorError::Database(error.to_string()),
+        _ => ConnectorError::Database(error.to_string().into()),
+    }
+}
+/// An error from preparing a statement: parsing it and resolving its names,
+/// which by itself reads no row and runs nothing (code that a database
+/// administrator attached to a type can still run when a literal is
+/// coerced). Only the explicit prepare before a statement runs maps its
+/// errors with this.
+pub(crate) fn prepare_error(error: sqlx::Error) -> ConnectorError {
+    match self::error(error) {
+        ConnectorError::Database(database) => ConnectorError::Database(DatabaseError {
+            while_preparing: true,
+            ..database
+        }),
+        other => other,
     }
 }
 fn database_code(code: &str, message: &str) -> ConnectorError {
+    let coded = |message: String| {
+        ConnectorError::Database(DatabaseError {
+            code: Some(code.to_owned()),
+            message,
+            while_preparing: false,
+        })
+    };
     match code {
         "57014" | "3024" | "1969" => ConnectorError::Timeout,
         "1317" => ConnectorError::Cancelled,
-        "1205" => ConnectorError::Database(format!("lock wait timeout: {message}")),
-        _ => ConnectorError::Database(message.to_owned()),
+        "1205" => coded(format!("lock wait timeout: {message}")),
+        _ => coded(message.to_owned()),
     }
 }
 
@@ -176,8 +201,31 @@ mod tests {
             ConnectorError::Cancelled
         ));
         assert!(
-            matches!(database_code("1205", "wait"), ConnectorError::Database(message) if message.contains("lock wait timeout"))
+            matches!(database_code("1205", "wait"), ConnectorError::Database(error) if error.message.contains("lock wait timeout"))
         );
+        // The code travels with the message: what may be shown depends on it.
+        assert!(matches!(
+            database_code("42703", r#"column "x" does not exist"#),
+            ConnectorError::Database(DatabaseError { code: Some(code), message, while_preparing: false })
+                if code == "42703" && message == r#"column "x" does not exist"#
+        ));
+        // Only the explicit prepare step marks an error as raised while preparing.
+        assert!(matches!(
+            prepare_error(sqlx::Error::ColumnNotFound("x".into())),
+            ConnectorError::Database(DatabaseError {
+                code: None,
+                while_preparing: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            prepare_error(sqlx::Error::PoolTimedOut),
+            ConnectorError::PoolExhausted
+        ));
+        assert!(matches!(
+            error(sqlx::Error::ColumnNotFound("x".into())),
+            ConnectorError::Database(DatabaseError { code: None, .. })
+        ));
         assert!(matches!(
             error(sqlx::Error::PoolTimedOut),
             ConnectorError::PoolExhausted
