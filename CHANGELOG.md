@@ -7,6 +7,22 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+### Security
+
+- `EXPLAIN ANALYZE` of a write ran the write without the affected-row limit:
+  PostgreSQL does not report the changed rows for it, so the gateway
+  counted 0. A write nested in another statement (in `WITH`, a subquery, or
+  the query of a `CREATE TABLE … AS`) escaped the limit the same way, and an
+  approval request could preview "0 rows" and then change more. Both are now
+  denied for people and agents, on PostgreSQL and MySQL (issues
+  `explain_analyze_write` and `data_modifying_cte`).
+- Who was affected: people with write access on PostgreSQL. Agents could not
+  run these statements, and MySQL changed no rows.
+- What changes: statements with two writes (for example
+  `WITH d AS (DELETE … RETURNING …) INSERT …`) are denied; a stored request
+  holding such a statement fails with `422 query_denied` when run; a `WITH`
+  of reads before a write now warns as `write_after_with`. No migration.
+
 ## [0.2.3] - 2026-12-01
 
 ### Added

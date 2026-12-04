@@ -159,38 +159,54 @@ fn classification_and_permissions() {
     ));
 }
 
+/// A write hidden in a read is classed as a write. One whose changed rows the
+/// database does not count (EXPLAIN ANALYZE of a write, a write in WITH
+/// under a SELECT) is refused at every level: the affected-row limit could
+/// not apply to it.
 #[test]
 fn whole_ast_writes_and_explain() {
-    for (sql, kind, code) in [
+    for (sql, kind, code, verdict) in [
         (
             "WITH gone AS (DELETE FROM x WHERE id=2 RETURNING *) SELECT * FROM gone",
             StatementKind::Delete,
             "data_modifying_cte",
+            Verdict::Deny,
         ),
         (
             "WITH changed AS (UPDATE x SET y=2 WHERE id=1 RETURNING *) SELECT * FROM changed",
             StatementKind::Update,
             "data_modifying_cte",
+            Verdict::Deny,
         ),
         (
             "WITH added AS (INSERT INTO x VALUES (1) RETURNING *) SELECT * FROM added",
             StatementKind::Insert,
             "data_modifying_cte",
+            Verdict::Deny,
         ),
         (
             "EXPLAIN ANALYZE DELETE FROM x WHERE id=2",
             StatementKind::Delete,
             "explain_analyze_write",
+            Verdict::Deny,
         ),
         (
             "EXPLAIN (ANALYZE TRUE) UPDATE x SET y=2 WHERE id=1",
             StatementKind::Update,
             "explain_analyze_write",
+            Verdict::Deny,
         ),
         (
             "SELECT * INTO new_table FROM x",
             StatementKind::Ddl,
             "select_into",
+            Verdict::RequiresApproval,
+        ),
+        (
+            "WITH ids AS (SELECT id FROM y) UPDATE x SET y=2 WHERE id IN (SELECT id FROM ids)",
+            StatementKind::Update,
+            "write_after_with",
+            Verdict::RequiresApproval,
         ),
     ] {
         let a = check(sql, Dialect::Postgres, AccessLevel::Admin);
@@ -201,7 +217,7 @@ fn whole_ast_writes_and_explain() {
         );
         assert!(issue(&a, code), "{sql}: {a:?}");
         assert!(!a.is_read_only());
-        assert_eq!(a.verdict, Verdict::RequiresApproval);
+        assert_eq!(a.verdict, verdict, "{sql}: {a:?}");
         assert_eq!(
             check(sql, Dialect::Postgres, AccessLevel::Read).verdict,
             Verdict::Deny
@@ -1361,4 +1377,93 @@ fn several_acceptable_statements_offer_the_first_one_as_the_fix() {
         assert_eq!(analysis.verdict, Verdict::Deny, "{sql}");
         assert!(analysis.suggestions.is_empty(), "{sql}");
     }
+}
+
+/// A statement may make one write: its own, as the outermost INSERT,
+/// UPDATE, DELETE or MERGE, after a WITH of reads at most. The database
+/// counts that write's rows and no other: a write anywhere else (in WITH
+/// under a SELECT, in a subquery, in the source of an INSERT, a MERGE, a
+/// CREATE TABLE AS, a SELECT INTO, a view, a COPY or a cursor) changes rows
+/// that nobody counts, so the affected-row limit could not apply to it. One
+/// row for every kind of statement that can hold a query, in each dialect
+/// that parses it.
+#[test]
+fn only_a_statements_own_write_is_allowed() {
+    use Verdict::{Allow, Deny, RequiresApproval};
+    const PG: Dialect = Dialect::Postgres;
+    const MY: Dialect = Dialect::MySql;
+    const DMC: Option<&str> = Some("data_modifying_cte");
+    const W: &str = "DELETE FROM y WHERE id = 1 RETURNING id";
+    let cases: Vec<(Dialect, String, Verdict, Option<&str>)> = vec![
+        // Query: a write in WITH under a SELECT, or in a subquery.
+        (PG, format!("WITH d AS ({W}) SELECT id FROM d"), Deny, DMC),
+        (PG, format!("SELECT * FROM (WITH d AS ({W}) SELECT id FROM d) s"), Deny, DMC),
+        (PG, format!("WITH d AS ({W}) SELECT id FROM d UNION ALL SELECT 2"), Deny, DMC),
+        // Query whose body is the write: counted after a WITH of reads.
+        (PG, "WITH r AS (SELECT id FROM y) UPDATE x SET a = 1 WHERE id IN (SELECT id FROM r)".into(), RequiresApproval, Some("write_after_with")),
+        (MY, "WITH r AS (SELECT id FROM y) UPDATE x SET a = 1 WHERE id IN (SELECT id FROM r)".into(), RequiresApproval, Some("write_after_with")),
+        (PG, format!("WITH d AS ({W}) UPDATE x SET a = 1 WHERE id IN (SELECT id FROM d)"), Deny, DMC),
+        (PG, format!("WITH d AS ({W}) INSERT INTO x SELECT id FROM d"), Deny, DMC),
+        // INSERT and its source.
+        (PG, "INSERT INTO x SELECT id FROM y WHERE id = 1".into(), RequiresApproval, None),
+        (MY, "INSERT INTO x SELECT id FROM y WHERE id = 1".into(), RequiresApproval, None),
+        (PG, format!("INSERT INTO x WITH d AS ({W}) SELECT id FROM d"), Deny, DMC),
+        (PG, format!("INSERT INTO x SELECT id FROM (WITH d AS ({W}) SELECT id FROM d) s"), Deny, DMC),
+        // UPDATE and DELETE with a write in a subquery.
+        (PG, format!("UPDATE x SET a = 1 FROM (WITH d AS ({W}) SELECT id FROM d) s WHERE x.id = s.id"), Deny, DMC),
+        (PG, format!("DELETE FROM x WHERE id IN (WITH d AS ({W}) SELECT id FROM d)"), Deny, DMC),
+        // MERGE and its source.
+        (PG, "MERGE INTO x USING y ON x.id = y.id WHEN MATCHED THEN UPDATE SET a = 1".into(), RequiresApproval, None),
+        (PG, format!("MERGE INTO x USING (WITH d AS ({W}) SELECT id FROM d) s ON x.id = s.id WHEN MATCHED THEN DELETE"), Deny, DMC),
+        // CREATE TABLE AS and SELECT INTO.
+        (PG, "CREATE TABLE x2 AS SELECT id FROM x".into(), RequiresApproval, None),
+        (MY, "CREATE TABLE x2 AS SELECT id FROM x".into(), RequiresApproval, None),
+        (PG, "CREATE TABLE x2 AS WITH d AS (DELETE FROM x WHERE id IN (1, 2, 3) RETURNING id) SELECT 1 AS one LIMIT 0".into(), Deny, DMC),
+        (PG, format!("CREATE TABLE x2 AS SELECT * FROM (WITH d AS ({W}) SELECT id FROM d) s"), Deny, DMC),
+        (PG, "SELECT id INTO x2 FROM x".into(), RequiresApproval, Some("select_into")),
+        (PG, format!("WITH d AS ({W}) SELECT id INTO x2 FROM d"), Deny, DMC),
+        // Views.
+        (PG, "CREATE VIEW v AS SELECT id FROM x".into(), RequiresApproval, None),
+        (MY, "CREATE VIEW v AS SELECT id FROM x".into(), RequiresApproval, None),
+        (PG, format!("CREATE VIEW v AS WITH d AS ({W}) SELECT id FROM d"), Deny, DMC),
+        (PG, format!("CREATE MATERIALIZED VIEW v AS WITH d AS ({W}) SELECT id FROM d"), Deny, DMC),
+        (MY, "ALTER VIEW v AS SELECT id FROM x".into(), RequiresApproval, None),
+        // Statements that never run through the gateway, whatever they hold.
+        (PG, "COPY (SELECT id FROM x) TO STDOUT".into(), Deny, Some("statement_not_allowed")),
+        (PG, format!("COPY (WITH d AS ({W}) SELECT id FROM d) TO STDOUT"), Deny, DMC),
+        (PG, format!("DECLARE c CURSOR FOR WITH d AS ({W}) SELECT id FROM d"), Deny, DMC),
+        (PG, "PREPARE p AS DELETE FROM x WHERE id = 1".into(), Deny, DMC),
+        (PG, "EXECUTE p".into(), Deny, Some("statement_not_allowed")),
+        (PG, "REFRESH MATERIALIZED VIEW v".into(), Deny, Some("parse_error")),
+        (MY, "LOAD DATA INFILE 'f' INTO TABLE x".into(), Deny, Some("parse_error")),
+        (PG, "UNLOAD ('SELECT 1') TO 's3://b/k'".into(), Deny, Some("statement_not_allowed")),
+        (PG, "CACHE TABLE c AS SELECT 1".into(), Deny, Some("statement_not_allowed")),
+        (PG, "EXPORT DATA OPTIONS (uri = 'gs://b/*') AS SELECT 1".into(), Deny, Some("statement_not_allowed")),
+        (PG, "BEGIN; DELETE FROM x WHERE id = 1; COMMIT".into(), Deny, Some("multiple_statements")),
+        (MY, "CREATE PROCEDURE p() BEGIN DELETE FROM x WHERE id = 1; END".into(), Deny, Some("parse_error")),
+        // EXPLAIN: ANALYZE runs what it explains; without it, nothing runs.
+        (PG, "EXPLAIN ANALYZE CREATE TABLE x2 AS SELECT id FROM x".into(), Deny, Some("explain_analyze_write")),
+        (PG, "EXPLAIN CREATE TABLE x2 AS WITH d AS (DELETE FROM x WHERE id IN (1, 2, 3) RETURNING id) SELECT 1 AS one LIMIT 0".into(), Allow, None),
+        (PG, format!("EXPLAIN WITH d AS ({W}) SELECT id FROM d"), Allow, None),
+    ];
+    let mut wrong = vec![];
+    for (dialect, sql, verdict, code) in &cases {
+        let a = check(sql, *dialect, AccessLevel::Admin);
+        if a.verdict != *verdict || code.is_some_and(|code| !issue(&a, code)) {
+            wrong.push(format!(
+                "{dialect:?} {sql}\n  expected {verdict:?} {code:?}, got {:?} {:?}",
+                a.verdict,
+                a.issues.iter().map(|i| i.code.as_str()).collect::<Vec<_>>()
+            ));
+        }
+        // Whatever a reader sends, a statement with a write is not allowed.
+        if *verdict != Allow {
+            assert_eq!(
+                check(sql, *dialect, AccessLevel::Read).verdict,
+                Deny,
+                "{sql}"
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -107,14 +107,16 @@ async fn open(
             "Only a statement that changes data needs an approval",
         ));
     }
-    // A write hidden in WITH is not counted or bound: refuse it.
+    // A write after a WITH of reads is counted, but cannot be previewed or
+    // bound: refuse it. (The guard has denied a write inside WITH above: its
+    // rows are not counted.)
     if analysis
         .issues
         .iter()
-        .any(|issue| issue.code == "data_modifying_cte")
+        .any(|issue| issue.code == "write_after_with")
     {
         return Err(unsupported_write(
-            "A write inside WITH cannot be previewed or bound. Send each change as its own statement.",
+            "A write after WITH cannot be previewed or bound. Write the change without WITH.",
         ));
     }
     // An agent's proposal holds its turn (see `limits`). A turn that was
