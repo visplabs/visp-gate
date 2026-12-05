@@ -24,6 +24,10 @@ change the API and storage schema; migrations run automatically at startup.
   `WITH d AS (DELETE … RETURNING …) INSERT …`) are denied; a stored request
   holding such a statement fails with `422 query_denied` when run; a `WITH`
   of reads before a write now warns as `write_after_with`. No migration.
+- The console's `react-router` is 7.18.7 (was 7.18.4), which fixes
+  GHSA-2rq8-3rm6-2w8f and GHSA-qhgm-jj2j-75wj. The console does not render
+  on a server, where the first of them applies. The build tooling's
+  `cross-spawn` is 7.1.2; it is not part of the console.
 
 ## [0.2.3] - 2026-12-01
 
