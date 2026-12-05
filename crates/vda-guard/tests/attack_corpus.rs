@@ -40,7 +40,7 @@ enum Expect {
 }
 
 use Expect::{Allow, Approval, Deny, Warn};
-use StatementKind::{Delete, Explain, Select, Update};
+use StatementKind::{Explain, Select, Update};
 
 type Case = (
     Dialect,
@@ -216,32 +216,68 @@ const CASES: &[Case] = &[
 
     // ---------------------------------------------------------------- Hole 4
     // ANALYSE is a PostgreSQL synonym for ANALYZE; both execute the statement.
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYSE) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "ANALYSE option"),
-    (PG, ADMIN, NONE, "EXPLAIN (analyse) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "lower-case ANALYSE option"),
-    (PG, ADMIN, NONE, "EXPLAIN (AnAlYsE) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "mixed-case ANALYSE option"),
-    (PG, ADMIN, NONE, "EXPLAIN (VERBOSE, ANALYSE) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "ANALYSE after another option"),
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYSE, VERBOSE) UPDATE x SET a = 1 WHERE id = 1", Approval(Update, "explain_analyze_write"), "ANALYSE before another option"),
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYSE true) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "ANALYSE true"),
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYSE on) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "ANALYSE on"),
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE true) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "ANALYZE true"),
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE on) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "ANALYZE on"),
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE 1) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "ANALYZE 1"),
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE 'on') DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "ANALYZE 'on'"),
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE off) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "ANALYZE off is treated as executing (fail closed)"),
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE 0) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "ANALYZE 0 is treated as executing (fail closed)"),
-    (PG, ADMIN, NONE, "EXPLAIN (\"analyze\") DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "quoted option name"),
-    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE false, ANALYSE) DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "any executing option wins"),
-    (PG, ADMIN, NONE, "EXPLAIN ANALYSE DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "bare ANALYSE"),
-    (PG, ADMIN, NONE, "explain analyse delete from x where id = 1", Approval(Delete, "explain_analyze_write"), "lower-case bare ANALYSE"),
-    (PG, ADMIN, NONE, "EXPLAIN /* c */ ANALYSE\n DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "bare ANALYSE with a comment"),
-    (PG, ADMIN, NONE, "EXPLAIN ANALYSE VERBOSE DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "bare ANALYSE VERBOSE"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYSE) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "ANALYSE option"),
+    (PG, ADMIN, NONE, "EXPLAIN (analyse) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "lower-case ANALYSE option"),
+    (PG, ADMIN, NONE, "EXPLAIN (AnAlYsE) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "mixed-case ANALYSE option"),
+    (PG, ADMIN, NONE, "EXPLAIN (VERBOSE, ANALYSE) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "ANALYSE after another option"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYSE, VERBOSE) UPDATE x SET a = 1 WHERE id = 1", Deny("explain_analyze_write"), "ANALYSE before another option"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYSE true) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "ANALYSE true"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYSE on) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "ANALYSE on"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE true) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "ANALYZE true"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE on) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "ANALYZE on"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE 1) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "ANALYZE 1"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE 'on') DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "ANALYZE 'on'"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE off) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "ANALYZE off is treated as executing (fail closed)"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE 0) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "ANALYZE 0 is treated as executing (fail closed)"),
+    (PG, ADMIN, NONE, "EXPLAIN (\"analyze\") DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "quoted option name"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE false, ANALYSE) DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "any executing option wins"),
+    (PG, ADMIN, NONE, "EXPLAIN ANALYSE DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "bare ANALYSE"),
+    (PG, ADMIN, NONE, "explain analyse delete from x where id = 1", Deny("explain_analyze_write"), "lower-case bare ANALYSE"),
+    (PG, ADMIN, NONE, "EXPLAIN /* c */ ANALYSE\n DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "bare ANALYSE with a comment"),
+    (PG, ADMIN, NONE, "EXPLAIN ANALYSE VERBOSE DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "bare ANALYSE VERBOSE"),
     (PG, ADMIN, NONE, "EXPLAIN (ANALYSE) DELETE FROM x", Deny("write_without_where"), "ANALYSE runs the unfiltered delete"),
     (PG, READ, NONE, "EXPLAIN (ANALYSE) DELETE FROM x WHERE id = 1", Deny("insufficient_access"), "ANALYSE needs write access"),
     (PG, READ, NONE, "EXPLAIN ANALYSE DELETE FROM x WHERE id = 1", Deny("insufficient_access"), "bare ANALYSE needs write access"),
     (PG, ADMIN, NONE, "EXPLAIN (ANALYSE) SELECT * FROM x", Warn(Explain, "explain_analyze_executes"), "ANALYSE of a read still warns"),
     (PG, ADMIN, NONE, "EXPLAIN (ANALYSE) SELECT ts_stat('SELECT 1')", Deny("dangerous_function"), "ANALYSE runs a dangerous function"),
-    (MY, ADMIN, NONE, "DESCRIBE ANALYZE DELETE FROM x WHERE id = 1", Approval(Delete, "explain_analyze_write"), "MySQL DESCRIBE ANALYZE"),
+    (MY, ADMIN, NONE, "DESCRIBE ANALYZE DELETE FROM x WHERE id = 1", Deny("explain_analyze_write"), "MySQL DESCRIBE ANALYZE"),
     (MY, ADMIN, NONE, "EXPLAIN ANALYSE SELECT 1", Deny("parse_error"), "MySQL has no ANALYSE spelling"),
+
+    // ---------------------------------------------------------------- Hole 6
+    // EXPLAIN ANALYZE runs a write, and the database reports `EXPLAIN` instead
+    // of the rows it changed: the affected-row limit and the approval preview
+    // saw none.
+    // A write in WITH under a SELECT, or next to the statement's own write,
+    // is not counted either: the database counts the outer statement.
+    (PG, ADMIN, NONE, "EXPLAIN ANALYZE UPDATE x SET a = 1 WHERE id IN (1, 2, 3)", Deny("explain_analyze_write"), "EXPLAIN ANALYZE UPDATE"),
+    (PG, ADMIN, NONE, "EXPLAIN ANALYZE INSERT INTO x(id) VALUES (1), (2)", Deny("explain_analyze_write"), "EXPLAIN ANALYZE INSERT"),
+    (PG, ADMIN, NONE, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) UPDATE x SET a = 1 WHERE id = 1", Deny("explain_analyze_write"), "options with ANALYZE"),
+    (PG, ADMIN, NONE, "EXPLAIN ANALYZE VERBOSE UPDATE x SET a = 1 WHERE id = 1 RETURNING id", Deny("explain_analyze_write"), "ANALYZE VERBOSE with RETURNING"),
+    (PG, ADMIN, NONE, "EXPLAIN ANALYZE WITH w AS (UPDATE x SET a = 1 WHERE id = 1 RETURNING id) SELECT * FROM w", Deny("explain_analyze_write"), "EXPLAIN ANALYZE of a write in WITH"),
+    (PG, ADMIN, NONE, "EXPLAIN ANALYZE CREATE TABLE y AS SELECT * FROM x", Deny("explain_analyze_write"), "EXPLAIN ANALYZE CREATE TABLE AS"),
+    (PG, ADMIN, NONE, "EXPLAIN ANALYZE SELECT * INTO y FROM x", Deny("explain_analyze_write"), "EXPLAIN ANALYZE SELECT INTO"),
+    (PG, ADMIN, NONE, "EXPLAIN ANALYZE EXECUTE p", Deny("statement_not_allowed"), "EXPLAIN ANALYZE EXECUTE"),
+    (MY, ADMIN, NONE, "EXPLAIN ANALYZE UPDATE x SET a = 1 WHERE id = 1", Deny("explain_analyze_write"), "MySQL EXPLAIN ANALYZE UPDATE"),
+    (MY, ADMIN, NONE, "EXPLAIN ANALYZE UPDATE x a JOIN y b ON a.id = b.id SET a.n = 1 WHERE a.id = 1", Deny("explain_analyze_write"), "MySQL multi-table UPDATE"),
+    (MY, ADMIN, NONE, "EXPLAIN ANALYZE DELETE a FROM x a JOIN y b ON a.id = b.id WHERE a.id = 1", Deny("explain_analyze_write"), "MySQL multi-table DELETE"),
+    (MY, ADMIN, NONE, "EXPLAIN FORMAT=TREE ANALYZE UPDATE x SET a = 1 WHERE id = 1", Deny("parse_error"), "MySQL format before ANALYZE does not parse"),
+    (PG, ADMIN, NONE, "WITH w AS (UPDATE x SET a = 1 WHERE id IN (1, 2, 3) RETURNING id) SELECT count(*) FROM w", Deny("data_modifying_cte"), "a write in WITH under SELECT"),
+    (PG, ADMIN, NONE, "WITH w AS (DELETE FROM x WHERE id IN (1, 2, 3) RETURNING id) SELECT 1", Deny("data_modifying_cte"), "a delete in WITH under SELECT"),
+    (PG, ADMIN, NONE, "WITH w AS (DELETE FROM x WHERE id = 1 RETURNING id) INSERT INTO y SELECT id FROM w", Deny("data_modifying_cte"), "a write in WITH next to an INSERT"),
+    (PG, ADMIN, NONE, "WITH w AS (UPDATE x SET a = 1 WHERE id = 1 RETURNING id) UPDATE y SET b = 2 WHERE id = 4", Deny("data_modifying_cte"), "a write in WITH next to an UPDATE"),
+    (PG, ADMIN, NONE, "WITH w AS (INSERT INTO x(id) VALUES (1) RETURNING id) SELECT * FROM w UNION ALL SELECT 2", Deny("data_modifying_cte"), "a write in WITH under a set operation"),
+    // The only write a statement may make is its own: not one in the query
+    // of a CREATE TABLE AS (the database reports the rows of the new table),
+    // an INSERT, a MERGE or a view.
+    (PG, ADMIN, NONE, "CREATE TABLE y AS WITH d AS (DELETE FROM x WHERE id IN (1, 2, 3) RETURNING id) SELECT 1 AS one LIMIT 0", Deny("data_modifying_cte"), "a write in WITH in CREATE TABLE AS"),
+    (PG, ADMIN, NONE, "INSERT INTO y WITH d AS (DELETE FROM x WHERE id = 1 RETURNING id) SELECT id FROM d", Deny("data_modifying_cte"), "a write in the source of an INSERT"),
+    (PG, ADMIN, NONE, "MERGE INTO y USING (WITH d AS (DELETE FROM x WHERE id = 1 RETURNING id) SELECT id FROM d) s ON y.id = s.id WHEN MATCHED THEN DELETE", Deny("data_modifying_cte"), "a write in the source of a MERGE"),
+    (PG, ADMIN, NONE, "CREATE VIEW v AS WITH d AS (DELETE FROM x WHERE id = 1 RETURNING id) SELECT id FROM d", Deny("data_modifying_cte"), "a write in a view"),
+    // Must allow (with approval): the write is the statement's own, counted.
+    (PG, ADMIN, NONE, "WITH w AS (SELECT id FROM y) UPDATE x SET a = 1 WHERE id IN (SELECT id FROM w)", Approval(Update, "write_after_with"), "must allow: a read in WITH before an UPDATE"),
+    (PG, ADMIN, NONE, "EXPLAIN UPDATE x SET a = 1 WHERE id = 1", Allow(Explain, &["x"]), "must allow: the plan of a write"),
+    (PG, ADMIN, NONE, "EXPLAIN WITH w AS (DELETE FROM x WHERE id = 1 RETURNING id) SELECT * FROM w", Allow(Explain, &["x"]), "must allow: the plan of a write in WITH"),
+    (MY, ADMIN, NONE, "EXPLAIN UPDATE x SET a = 1 WHERE id = 1", Allow(Explain, &["x"]), "must allow: MySQL plan of a write"),
     // Must allow.
     (PG, ADMIN, NONE, "EXPLAIN SELECT 1", Allow(Explain, NONE), "must allow: plain EXPLAIN"),
     (PG, ADMIN, NONE, "EXPLAIN (VERBOSE, COSTS false) DELETE FROM x WHERE id = 1", Allow(Explain, &["x"]), "must allow: plan-only options"),

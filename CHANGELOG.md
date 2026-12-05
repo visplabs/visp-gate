@@ -7,6 +7,28 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-06
+
+### Security
+
+- `EXPLAIN ANALYZE` of a write ran the write without the affected-row limit:
+  PostgreSQL does not report the changed rows for it, so the gateway
+  counted 0. A write nested in another statement (in `WITH`, a subquery, or
+  the query of a `CREATE TABLE … AS`) escaped the limit the same way, and an
+  approval request could preview "0 rows" and then change more. Both are now
+  denied for people and agents, on PostgreSQL and MySQL (issues
+  `explain_analyze_write` and `data_modifying_cte`).
+- Who was affected: people with write access on PostgreSQL. Agents could not
+  run these statements, and MySQL changed no rows.
+- What changes: statements with two writes (for example
+  `WITH d AS (DELETE … RETURNING …) INSERT …`) are denied; a stored request
+  holding such a statement fails with `422 query_denied` when run; a `WITH`
+  of reads before a write now warns as `write_after_with`. No migration.
+- The console's `react-router` is 7.18.7 (was 7.18.4), which fixes
+  GHSA-2rq8-3rm6-2w8f and GHSA-qhgm-jj2j-75wj. The console does not render
+  on a server, where the first of them applies. The build tooling's
+  `cross-spawn` is 7.1.2; it is not part of the console.
+
 ## [0.2.3] - 2026-12-01
 
 ### Added
@@ -260,7 +282,8 @@ First public release.
 - A single Rust binary with the React console embedded, a PostgreSQL metadata
   store, a distroless Docker image and a Helm chart.
 
-[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/visplabs/visp-gate/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/visplabs/visp-gate/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/visplabs/visp-gate/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/visplabs/visp-gate/compare/v0.2.0...v0.2.1

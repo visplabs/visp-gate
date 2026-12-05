@@ -20,7 +20,7 @@ name: visp-gate-demo
 # recipe below, and a later start needs no network. (In a checkout, after a
 # change to the recipe: `up --build`.)
 x-tools: &tools
-  image: visp-gate-demo-tools:0.2.3
+  image: visp-gate-demo-tools:0.2.4
 
 services:
   # Makes the master key at the first start and keeps it in the `state`
@@ -95,7 +95,7 @@ services:
 
   gateway:
     # The released image.
-    image: ghcr.io/visplabs/visp-gate:0.2.3
+    image: ghcr.io/visplabs/visp-gate:0.2.4
     pull_policy: missing
     # If the image cannot be pulled, Compose builds the gateway from this
     # checkout; `up --build` always builds it from this checkout. The file

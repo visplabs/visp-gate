@@ -108,7 +108,7 @@ interface Policy {
   max_concurrent_queries: number; // per node, default 4
   allow_writes: boolean; // default false in production
   require_approval_for_writes: boolean; // default true
-  max_affected_rows: number; // default 1000
+  max_affected_rows: number; // default 1000; the rows the statement reports: not cascades or triggers (see "Writes whose rows cannot be counted")
   allow_ddl: boolean; // default false
   route_reads_to_replica: boolean; // default true
   masked_columns: string[]; // patterns: "email", "users.ssn", "*.password*"
@@ -465,6 +465,51 @@ database, username, password, tls_mode, replica_host?, replica_port?, tags?}` �
 
 ### Queries
 
+**Writes whose rows cannot be counted.** The affected-row limit, the preview of an
+approval request and a write's `affected_rows` count the rows that the database
+reports for the outermost statement. So the one write a statement may make is its own:
+an `INSERT`, `UPDATE`, `DELETE` or `MERGE` as the outermost statement, after a `WITH`
+of reads at most. The guard denies everything else that writes, for everyone, at every
+access level and whether approval is required or not; a request stored earlier with
+such a statement fails when it is run:
+
+- A write anywhere inside another statement: in `WITH` under a `SELECT`, next to the
+  statement's own write (`WITH d AS (DELETE … RETURNING id) INSERT …`), in a subquery,
+  or in the query of a `CREATE TABLE … AS`, a `SELECT … INTO`, a view, an `INSERT`, a
+  `MERGE`, a `COPY` or a cursor. The database counts the outer statement only: a
+  `CREATE TABLE … AS` reports the rows of the new table. Issue `data_modifying_cte`.
+- `EXPLAIN ANALYZE` (also `EXPLAIN (ANALYZE …)`, `ANALYSE`, any option value but a
+  literal `false`) of a statement that changes data or the schema. PostgreSQL runs the
+  write and reports `EXPLAIN`. Whether MySQL runs it depends on the server (MySQL 8.4
+  changed no rows in our tests); the gateway would see no count either way. Issue
+  `explain_analyze_write`.
+
+`EXPLAIN` without `ANALYZE` of a write runs nothing. On PostgreSQL it shows the plan. On
+MySQL the plan of a write is not available through the gateway: reads run in a read-only
+transaction, and MySQL refuses to explain a write there (502 `upstream`, "Cannot execute
+statement in a READ ONLY transaction"). A `WITH` of reads before an `INSERT`, `UPDATE`
+or `DELETE` is counted and allowed, with the warning `write_after_with`; an approval
+request cannot preview it (see `POST /approvals`).
+
+From `run_query` an agent gets `query_denied`, and `check_sql` answers `deny` with the
+same fix. When this rule is the only one that stops the statement, the fix is
+`rewrite_sql`: on PostgreSQL, `EXPLAIN` without `ANALYZE` for the plan, or propose the
+write itself; or send each change as its own statement. When another rule stops the
+statement too (the agent's access level, writes or schema changes turned off for the
+database, a blocked table), the hardest stop decides the fix, as for any refusal: `stop`
+before `ask_owner` before `rewrite_sql` (see [Agent door](#agent-door-bearer-token-no-session)).
+For example, `EXPLAIN ANALYZE DELETE …` is `stop` when the database's writes are off, and
+`ask_owner` for an agent with read access when they are on. `propose_write` refuses an
+agent with read access earlier, before the statement is checked, with
+`insufficient_access` and the fix `ask_owner`.
+
+The count is what the database reports for the statement itself. Rows that triggers,
+rules or functions change, and rows that a foreign key's `ON DELETE`/`ON UPDATE`
+`CASCADE` or `SET NULL` action changes in other tables, are not counted, on PostgreSQL
+and MySQL: `DELETE FROM parent WHERE id = 1` counts one row however many child rows the
+cascade deletes. A statement whose effect is not a row count (`TRUNCATE`, other schema
+changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes every row.
+
 - `POST /clusters/:id/analyze` `{sql}` → `Checked` (read): every field of `Analysis`, and
   `preflight`. Cheap; UI calls it debounced while typing. `preflight` is what the console's
   pre-flight bar shows next to the Run button:
@@ -542,7 +587,8 @@ database, username, password, tls_mode, replica_host?, replica_port?, tags?}` �
 ### Approvals
 
 - `POST /approvals` `{cluster_id, sql, reason}` → `Approval` (write level; re-analyzed server-side; 422 if `deny`;
-  400 for a read-only statement; 422 `unsupported_write` for a write inside `WITH`). The
+  400 for a read-only statement; 422 `unsupported_write` for a write after a `WITH` of
+  reads, which cannot be previewed or bound). The
   write is first tried in a dry run (see below); a write that fails in the dry run is
   refused with the same error and is not stored.
 - `GET /approvals?status=&cluster_id=&mine=true&limit=50&cursor=` → `{items: Approval[], next_cursor: string | null}`.
@@ -956,8 +1002,10 @@ clusters: [{id, name, engine, provider, region, environment, level, enforced_by}
   that can read the database but not write it gets `403 insufficient_access` (fix
   `ask_owner`); a database it cannot reach at all is `403 forbidden` or `404 not_found`
   (fix `choose_database`), as for the other tools. On PostgreSQL it takes one plain
-  `INSERT`, `UPDATE` or `DELETE`; `WITH`, `ONLY`, `ON CONFLICT`, `RETURNING`, parameters,
-  joins in the target and tuple assignments (`SET (a, b) = …`) are `422 unsupported_write`.
+  `INSERT`, `UPDATE` or `DELETE`; a `WITH` of reads before it, `ONLY`, `ON CONFLICT`,
+  `RETURNING`, parameters, joins in the target and tuple assignments (`SET (a, b) = …`)
+  are `422 unsupported_write`. A write inside `WITH` or inside another statement is
+  `422 query_denied` (see "Writes whose rows cannot be counted").
 
   Nothing of an agent's write runs before a person looks at it. First, a read that
   touches everything the statement reads and computes runs as the agent's own read. For
