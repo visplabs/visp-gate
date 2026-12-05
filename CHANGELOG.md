@@ -293,6 +293,10 @@ change the API and storage schema; migrations run automatically at startup.
   shutdown drain no longer fails on a slow machine: it checks that each
   queued event is written or logged; another checks that on a healthy
   database every queued event is written.
+- A health check that took less than a millisecond reads "<1 ms", not
+  "0 ms" (the gateway counts whole milliseconds), on the Health tab, the
+  cluster list, the overview and a connection test; a check that was not
+  measured shows no latency.
 
 ## [0.2.3] - 2026-12-01
 

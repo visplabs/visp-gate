@@ -25,7 +25,7 @@ import {
   type ButtonHTMLAttributes,
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { message } from '../../lib/utils';
+import { latencyText, message } from '../../lib/utils';
 /** Shared actions; icon-only actions use the same ghost and tooltip treatment. */
 export function Button({
   variant = 'secondary',
@@ -778,13 +778,12 @@ export function HealthBadge({
   status: string;
   latency?: number | null;
 }) {
+  const measured = latencyText(latency);
   return (
     <span className={`health ${status}`}>
       <i />
       {status}
-      {latency != null && (
-        <span className="muted">{Math.round(latency)} ms</span>
-      )}
+      {measured && <span className="muted">{measured}</span>}
     </span>
   );
 }

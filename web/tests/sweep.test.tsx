@@ -782,3 +782,32 @@ describe('D21: a failed fetch in words', () => {
     expect(message(new TypeError('x is undefined'))).toBe('x is undefined');
   });
 });
+
+import { HealthBadge } from '../src/components/ui';
+import { latencyText } from '../src/lib/utils';
+
+describe('D31: a measured check never reads "0 ms"', () => {
+  it('says "<1 ms" under a millisecond, whole milliseconds otherwise', () => {
+    expect(latencyText(0)).toBe('<1 ms');
+    expect(latencyText(0.4)).toBe('<1 ms');
+    expect(latencyText(0.999)).toBe('<1 ms');
+    expect(latencyText(1)).toBe('1 ms');
+    expect(latencyText(1.4)).toBe('1 ms');
+    expect(latencyText(186)).toBe('186 ms');
+    expect(latencyText(12_345)).toBe('12,345 ms');
+  });
+  it('says nothing for a check that was not measured', () => {
+    expect(latencyText(null)).toBeNull();
+    expect(latencyText(undefined)).toBeNull();
+    expect(latencyText(Number.NaN)).toBeNull();
+    expect(latencyText(-1)).toBeNull();
+  });
+  it('the health badge shows it, or no latency at all', () => {
+    expect(
+      renderToStaticMarkup(<HealthBadge status="healthy" latency={0} />),
+    ).toContain('&lt;1 ms');
+    expect(
+      renderToStaticMarkup(<HealthBadge status="down" latency={null} />),
+    ).not.toContain('ms');
+  });
+});

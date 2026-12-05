@@ -5125,3 +5125,50 @@ test('V13: on a phone a long SQL line wraps', async ({ page }) => {
   for (const right of lines)
     expect(right).toBeLessThanOrEqual(box.x + box.width + 1);
 });
+
+test('D31: a check measured under a millisecond reads "<1 ms" on the Health tab', async ({
+  page,
+}) => {
+  // The gateway counts whole milliseconds: a fast check comes back as 0.
+  await page.route('**/src/api/mock.ts*', async (route) => {
+    const response = await route.fetch();
+    const text = (await response.text()).replace(
+      'export function createMockTransport(',
+      'function createOriginalMockTransport(',
+    );
+    await route.fulfill({
+      response,
+      body:
+        text +
+        `\nexport function createMockTransport(options) {
+  const original = createOriginalMockTransport(options);
+  return async (path, init) => {
+    const value = await original(path, init);
+    if (/^\\/clusters\\/[^/]+\\/health/.test(path) && value?.current)
+      return { ...value, current: { ...value.current, latency_ms: 0 } };
+    return value;
+  };
+}`,
+    });
+  });
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=health`);
+  const status = page.locator('.health-summary .health');
+  await expect(status).toContainText('<1 ms');
+  await expect(status).not.toContainText(/\b0 ms/);
+});
+
+test('D31: a check that was not measured shows no latency', async ({
+  page,
+}) => {
+  await signIn(page);
+  // checkout-production is down: its last check has no latency.
+  const clusters = await api<{
+    items: { id: string; health: { status: string } }[];
+  }>(page, '/clusters?limit=200');
+  const down = clusters.items.find((c) => c.health.status === 'down')!;
+  await go(page, `/clusters/${down.id}?tab=health`);
+  const status = page.locator('.health-summary .health');
+  await expect(status).toContainText('down');
+  await expect(status).not.toContainText('ms');
+});

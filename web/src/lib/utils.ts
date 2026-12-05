@@ -45,6 +45,14 @@ export const formatTime = (value: string | null) => {
     ? 'Invalid Date'
     : timeFormat(readPreferences().timezone === 'utc').format(date);
 };
+/** How long a check took: "<1 ms" when it was measured and took less than
+ * a millisecond (the gateway counts whole milliseconds, so it sends 0),
+ * "186 ms" otherwise; `null` when it was not measured, so no latency is
+ * shown at all. */
+export function latencyText(ms: number | null | undefined): string | null {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return null;
+  return ms < 1 ? '<1 ms' : `${Math.round(ms).toLocaleString('en-US')} ms`;
+}
 /** "1 grant", "3 grants": a number with its noun in the right form. */
 export function counted(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
