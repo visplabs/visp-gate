@@ -667,6 +667,7 @@ async fn pipeline(
                     "upstream",
                     "Query cost could not be determined",
                 )
+                .details(json!({"reason": "cost_unknown"}))
             })?;
             if cost > max_cost {
                 return Err(ApiError::new(

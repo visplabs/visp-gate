@@ -10229,6 +10229,362 @@ async fn mysql_schema_changes_are_refused_before_they_are_requested() {
     f.close().await;
 }
 
+/// A statement on `t` that looks at 5^12 rows, one by one: it runs far
+/// longer than 100 ms on PostgreSQL and MySQL.
+fn slow_count(t: &str) -> String {
+    let names = (0..12).map(|n| format!("t{n}")).collect::<Vec<_>>();
+    let tables = names
+        .iter()
+        .map(|name| format!("{t} {name}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sum = names
+        .iter()
+        .map(|name| format!("{name}.id"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    format!("SELECT count(*) FROM {tables} WHERE {sum} < 0")
+}
+/// Run `sql` from the console as the cluster's administrator, cancel it
+/// once the gateway has it, and return the answer.
+async fn cancelled_run(f: &Fixture, sql: &str) -> (StatusCode, Value) {
+    let query_id = Uuid::new_v4();
+    let path = format!("/clusters/{}/query", f.cluster);
+    let run = f.request(
+        "POST",
+        &path,
+        &f.grantor_cookie,
+        Some(json!({ "sql": sql, "query_id": query_id })),
+    );
+    let cancel = async {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !f.state.core.active.contains_key(&query_id) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the query never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let (s, v) = f
+            .request(
+                "POST",
+                &format!("/queries/{query_id}/cancel"),
+                &f.grantor_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    };
+    tokio::join!(run, cancel).0
+}
+/// Point the fixture's cluster at a port where nothing listens.
+async fn unreachable(f: &Fixture) {
+    sqlx::query("UPDATE clusters SET port=9, updated_at=now() WHERE id=$1")
+        .bind(f.cluster)
+        .execute(&f.db)
+        .await
+        .unwrap();
+}
+/// The answer is 502 `upstream` with `details.reason` set to `reason`, and
+/// nothing else in `details`.
+fn upstream_because(s: StatusCode, v: &Value, reason: &str, context: &str) {
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{context}: {v}");
+    assert_eq!(v["error"]["code"], "upstream", "{context}: {v}");
+    assert_eq!(
+        v["error"]["details"],
+        json!({ "reason": reason }),
+        "{context}: {v}"
+    );
+}
+
+/// A client tells the failures of a statement apart by `details.reason` of
+/// the 502 `upstream` answer, not by its message: each reason that can
+/// happen on PostgreSQL, through the gateway. (`cost_unknown` cannot:
+/// PostgreSQL always estimates a cost; see the MySQL test.)
+#[tokio::test]
+async fn every_upstream_failure_says_why_on_postgres() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let t = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {t}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into()];
+    policy.require_approval_for_writes = false;
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    // The database's own message, and the same reason for a request whose
+    // dry run fails.
+    let sql = format!("SELECT nosuch FROM {t}");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "database", &sql);
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("nosuch"),
+        "{v}"
+    );
+    let sql = format!("UPDATE {t} SET nosuch = 1 WHERE id = 1");
+    let (s, v) = request_write(&f, &sql).await;
+    upstream_because(s, &v, "database", &sql);
+    // The database's message, hidden: it could hold a masked value.
+    let sql = format!("SELECT email::integer FROM {t}");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "hidden", &sql);
+    assert_hidden(&v, &["secret"], &sql);
+    // More rows than the policy lets a write change.
+    let sql = format!("UPDATE {t} SET n = n + 1 WHERE id IN (1, 2, 3)");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "affected_row_limit", &sql);
+    // Cancelled by a person.
+    let (s, v) = cancelled_run(&f, &slow_count(&t)).await;
+    upstream_because(s, &v, "cancelled", "cancel");
+    // Past the statement time limit.
+    policy.statement_timeout_ms = 100;
+    policy.lock_timeout_ms = 100;
+    f.policy(&policy).await;
+    let (s, v) = console(&f, &f.grantor_cookie, &slow_count(&t), None).await;
+    upstream_because(s, &v, "timeout", "timeout");
+    // No connection to the database (within a time limit longer than the
+    // pool's wait for a connection).
+    policy.statement_timeout_ms = 60000;
+    policy.lock_timeout_ms = 10000;
+    f.policy(&policy).await;
+    unreachable(&f).await;
+    let (s, v) = console(&f, &f.grantor_cookie, &format!("SELECT id FROM {t}"), None).await;
+    upstream_because(s, &v, "unavailable", "unreachable");
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// The same on MySQL, and `cost_unknown`: MySQL gives no cost for a
+/// statement without a table, and the policy has a cost limit.
+#[tokio::test]
+async fn every_upstream_failure_says_why_on_mysql() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let Some((mysql, t, mut leftovers)) = mysql_target(&f, "vda_reason").await else {
+        return f.close().await;
+    };
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["note".into()];
+    policy.require_approval_for_writes = false;
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    let sql = format!("SELECT nosuch FROM {t}");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "database", &sql);
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("nosuch"),
+        "{v}"
+    );
+    let sql = format!("SELECT id FROM {t} WHERE JSON_EXTRACT(note, '$.a') IS NULL");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "hidden", &sql);
+    let sql = format!("UPDATE {t} SET n = n + 1 WHERE id IN (1, 2, 3)");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "affected_row_limit", &sql);
+    // The same reason after "Approve and run".
+    policy.require_approval_for_writes = true;
+    f.policy(&policy).await;
+    let (id, _) = requested(&f, &sql).await;
+    let (s, v) = approve(&f, id, true).await;
+    upstream_because(s, &v, "affected_row_limit", "approve and run");
+    policy.require_approval_for_writes = false;
+    let (s, v) = cancelled_run(&f, &slow_count(&t)).await;
+    upstream_because(s, &v, "cancelled", "cancel");
+    policy.statement_timeout_ms = 100;
+    policy.lock_timeout_ms = 100;
+    f.policy(&policy).await;
+    let (s, v) = console(&f, &f.grantor_cookie, &slow_count(&t), None).await;
+    upstream_because(s, &v, "timeout", "timeout");
+    policy.statement_timeout_ms = 60000;
+    policy.lock_timeout_ms = 10000;
+    policy.max_cost = Some(1000.0);
+    f.policy(&policy).await;
+    let (s, v) = console(&f, &f.grantor_cookie, "SELECT 1", None).await;
+    upstream_because(s, &v, "cost_unknown", "cost");
+    assert_eq!(v["error"]["message"], "Query cost could not be determined");
+    unreachable(&f).await;
+    let (s, v) = console(&f, &f.grantor_cookie, &format!("SELECT id FROM {t}"), None).await;
+    upstream_because(s, &v, "unavailable", "unreachable");
+    assert_eq!(mysql_shape(&mysql, &t).await.1, 5);
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// Store a password for the fixture's cluster that the database refuses.
+async fn wrong_password(f: &Fixture) {
+    sqlx::query("UPDATE clusters SET password_enc=$2, updated_at=now() WHERE id=$1")
+        .bind(f.cluster)
+        .bind(
+            Crypto::new(&[4; 32])
+                .encrypt(f.cluster, "a-password-the-database-refuses")
+                .unwrap(),
+        )
+        .execute(&f.db)
+        .await
+        .unwrap();
+}
+/// The database refuses the gateway's login (a wrong stored password): the
+/// reason is `unavailable` on a plain table and on a masked one, where the
+/// message is the database's too, never hidden (a login error holds no row
+/// value); the same for the schema read; an agent is not told to change its
+/// SQL. `refused` is a piece of the database's message.
+async fn a_refused_login_says_unavailable(
+    f: &Fixture,
+    policy: &mut Policy,
+    t: &str,
+    masked: &str,
+    refused: &str,
+) {
+    wrong_password(f).await;
+    let sql = format!("SELECT id, {masked} FROM {t}");
+    let mut messages = Vec::new();
+    for masking in [vec![], vec![masked.to_owned()]] {
+        policy.masked_columns = masking;
+        f.policy(policy).await;
+        let (s, v) = console(f, &f.grantor_cookie, &sql, None).await;
+        upstream_because(s, &v, "unavailable", &sql);
+        messages.push(v["error"]["message"].clone());
+    }
+    // The same message on a masked table as on a plain one: the database's.
+    assert!(
+        messages[0].as_str().unwrap().contains(refused),
+        "{messages:?}"
+    );
+    assert_eq!(messages[0], messages[1]);
+    let (s, v) = f
+        .request(
+            "GET",
+            &format!("/clusters/{}/schema?refresh=true", f.cluster),
+            &f.grantor_cookie,
+            None,
+        )
+        .await;
+    upstream_because(s, &v, "unavailable", "schema");
+    let agent = new_agent(f, &f.grantor_cookie, "Login check", "read").await;
+    let (_, token) = new_token(f, &f.grantor_cookie, agent).await;
+    let (failed, v) = tool(
+        f,
+        &token,
+        "run_query",
+        json!({"task":"Read","database":f.cluster,"sql":format!("SELECT id, {masked} FROM {t}")}),
+    )
+    .await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "upstream", "{v}");
+    assert_eq!(v["error"]["fix"]["action"], "retry_later", "{v}");
+}
+
+/// PostgreSQL: a refused login, and a write that waits for a row another
+/// session holds until the policy's lock timeout ends it (55P03).
+#[tokio::test]
+async fn a_refused_login_and_a_lock_timeout_say_why_on_postgres() {
+    const MASKED: &str = "email";
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let t = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {t}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.require_approval_for_writes = false;
+    policy.lock_timeout_ms = 200;
+    f.policy(&policy).await;
+    let mut holder = target.begin().await.unwrap();
+    sqlx::query(&format!("SELECT id FROM {t} WHERE id = 1 FOR UPDATE"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let sql = format!("UPDATE {t} SET n = n + 1 WHERE id = 1");
+    let plain = console(&f, &f.grantor_cookie, &sql, None).await;
+    // On a table with a masked column the message is hidden, and the reason
+    // with it (a follow-up may tell this one apart).
+    policy.masked_columns = vec![MASKED.into()];
+    f.policy(&policy).await;
+    let masked = console(&f, &f.grantor_cookie, &sql, None).await;
+    // Let go of the row before asserting, so a failure leaves nothing locked
+    // and the table can be dropped.
+    holder.rollback().await.unwrap();
+    upstream_because(plain.0, &plain.1, "lock_timeout", &sql);
+    upstream_because(masked.0, &masked.1, "hidden", &sql);
+    a_refused_login_says_unavailable(
+        &f,
+        &mut policy,
+        &t,
+        MASKED,
+        "password authentication failed",
+    )
+    .await;
+    // A request's dry run takes its connection on the write path.
+    let sql = format!("UPDATE {t} SET n = n + 1 WHERE id = 1");
+    let (s, v) = request_write(&f, &sql).await;
+    upstream_because(s, &v, "unavailable", &sql);
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// MySQL: the same; the lock wait ends with 1205.
+#[tokio::test]
+async fn a_refused_login_and_a_lock_timeout_say_why_on_mysql() {
+    const MASKED: &str = "note";
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let Some((mysql, t, mut leftovers)) = mysql_target(&f, "vda_login").await else {
+        return f.close().await;
+    };
+    let mut policy = Policy::for_environment("development");
+    policy.require_approval_for_writes = false;
+    policy.lock_timeout_ms = 1000;
+    f.policy(&policy).await;
+    let mut holder = mysql.begin().await.unwrap();
+    sqlx::query(&format!("SELECT id FROM {t} WHERE id = 1 FOR UPDATE"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let sql = format!("UPDATE {t} SET n = n + 1 WHERE id = 1");
+    let plain = console(&f, &f.grantor_cookie, &sql, None).await;
+    // On a table with a masked column the message is hidden, and the reason
+    // with it (a follow-up may tell this one apart).
+    policy.masked_columns = vec![MASKED.into()];
+    f.policy(&policy).await;
+    let masked = console(&f, &f.grantor_cookie, &sql, None).await;
+    // Let go of the row before asserting, so a failure leaves nothing locked
+    // and the table can be dropped.
+    holder.rollback().await.unwrap();
+    upstream_because(plain.0, &plain.1, "lock_timeout", &sql);
+    upstream_because(masked.0, &masked.1, "hidden", &sql);
+    a_refused_login_says_unavailable(&f, &mut policy, &t, MASKED, "Access denied").await;
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
 /// An agent whose approved write was refused because the database's row
 /// limit was lowered afterwards reads one outcome, and one piece of advice: the
 /// write did not run, the request is used up, and it may ask again only if

@@ -100,11 +100,12 @@ pub fn guard(error: &mut ApiError, dialect: Dialect) {
 /// Replace the message of a database error whatever its code and phase: for
 /// a statement the gateway runs on its own account (the function check of a
 /// preview) on a cluster whose policy masks any column. Errors that did not
-/// come from the database are left alone.
+/// come from the database are left alone. The details go with the message;
+/// what is left is `details.reason`, `hidden`.
 pub fn hide(error: &mut ApiError) {
     if error.kind == ErrorKind::Database {
         error.message = HIDDEN.into();
-        error.details = serde_json::Value::Null;
+        error.details = serde_json::json!({ "reason": "hidden" });
     }
 }
 
@@ -201,7 +202,7 @@ mod tests {
         guard(&mut error, PG);
         assert_eq!(
             (error.message.as_str(), &error.details),
-            (HIDDEN, &serde_json::Value::Null)
+            (HIDDEN, &serde_json::json!({"reason": "hidden"}))
         );
         assert_eq!(error.code, "upstream");
         let mut error = database(r#"column "x" does not exist"#, "42703", true);

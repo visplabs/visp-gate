@@ -13,6 +13,27 @@ Conventions
   Common codes: `unauthenticated` 401, `forbidden` 403, `not_found` 404,
   `validation` 400, `conflict` 409, `approval_required` 409, `query_denied` 422,
   `cost_exceeded` 422, `rate_limited` 429, `busy` 429, `upstream` 502, `internal` 500.
+- An `upstream` error of a statement (a query and the cost check before it, a request's
+  dry run, a preview, an approved write) has `details: {"reason": "…"}`, one of the
+  stable words below. Read it instead of the message, whose words can change. (An
+  agent's tool result has `fix` instead of `details`.)
+
+  | `reason`             | What happened                                                                                       | `message`                                                                       |
+  | -------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+  | `database`           | The database refused the statement; the message is its own. Also a driver error that is not the database's (decoding a value, the protocol) | the database's primary message, or the driver's                                 |
+  | `lock_timeout`       | The statement waited for a lock another session holds until the policy's lock timeout ended it (PostgreSQL 55P03, which also covers `NOWAIT`; MySQL 1205; MySQL's `NOWAIT`, error 3572, stays `database`). Nothing changed | the database's primary message                                                  |
+  | `hidden`             | `database` or `lock_timeout` on a statement that touches masked data, with the message hidden        | "Query failed. The database's message is hidden …"                              |
+  | `timeout`            | The statement ran past the policy's time limit or the gateway's deadline, or an administrator of the database cancelled it (`pg_cancel_backend`) | "Query timed out"                                                               |
+  | `cancelled`          | A person cancelled it, the access ended while it ran, the gateway shut down, or an administrator of a MySQL database ran `KILL QUERY` | "Query cancelled"                                                               |
+  | `affected_row_limit` | A write changed more rows than `max_affected_rows`; it was rolled back                               | "Affected row limit exceeded; transaction rolled back"                          |
+  | `unavailable`        | No connection to the database: it refused the gateway's login (for example a wrong stored password), the connection failed or did not open in time, or none was free in time. Nothing ran | when the database refused the login at once, as for a wrong password, its own message (also on masked data: it holds no row value); else "Target database unavailable" (on PostgreSQL also "too many connections", which the driver retries until the connect deadline) |
+  | `cost_unknown`       | The policy has `max_cost` and the database gave no cost estimate                                     | "Query cost could not be determined"                                            |
+
+  The reason is on the live answer only: it is not stored in history or on an approval.
+  The schema read (`GET /clusters/:id/schema`) and the agent login's script
+  (`GET /clusters/:id/agent-login/script`) have it on their 502 too. More reasons may be added; treat an unknown one as `database` without
+  a message to trust. The discovery scan's 502 ("Scan is still finishing") is not about a
+  statement and has no `reason`.
 - Paginated lists (grants, approvals, history, audit): `{"items": [...], "next_cursor": "string|null"}`;
   query `?limit=50&cursor=...`. Cursors are opaque and URL-safe, ordered by creation time
   and ID descending. Other lists return `{items: [...]}`.
@@ -596,7 +617,8 @@ database's own administration.
 - `POST /clusters/:id/query` `{sql, query_id?, task?}` → `QueryResult`.
   `query_id` (client-generated UUID) lets the client cancel before the response arrives.
   Errors: `query_denied` 422 (`details: Analysis`), `approval_required` 409 (`details: Analysis`),
-  `cost_exceeded` 422 (`details: {cost, max_cost}`), `busy` 429, `upstream` 502 (`message` = DB error).
+  `cost_exceeded` 422 (`details: {cost, max_cost}`), `busy` 429, `upstream` 502 (`message` = DB error,
+  `details.reason` says which failure it is; see the table at the top).
   The DB error is the database's primary message only, never its detail, hint or
   position. When the query touches a table that a masked-column pattern may cover
   (a bare pattern such as `email` covers every table), the message is shown only
@@ -626,7 +648,8 @@ database's own administration.
   and in history, by "Query failed. The database's message is hidden because it
   could contain values from masked columns. Errors about names and syntax are
   shown, so this one is most likely about values: check type conversions,
-  comparisons and constraints." The code stays `upstream`.
+  comparisons and constraints." The code stays `upstream`, with `details.reason`
+  `hidden`.
 - `POST /queries/:query_id/cancel` → `204` (own queries; admins any).
 - `GET /history?cluster_id=&user_id=&status=&kind=&limit=&cursor=` → `{items: HistoryEntry[], next_cursor}`.
   Members see their own queries, also after they lose access to the cluster (as

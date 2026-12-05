@@ -253,6 +253,11 @@ pub enum ConnectorError {
     /// Transport, authentication or invalid pool configuration.
     #[error("connection failed: {0}")]
     Connect(String),
+    /// The database refused the gateway's connection or login (a wrong
+    /// password, too many connections, an unknown database), with its
+    /// message. No statement ran, so the message holds no row value.
+    #[error("the database refused the connection: {0}")]
+    Refused(String),
     /// Query or decoding failure reported by the database.
     #[error("database error: {0}")]
     Database(DatabaseError),

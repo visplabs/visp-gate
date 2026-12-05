@@ -300,7 +300,7 @@ pub(crate) async fn execute(
     let start = Instant::now();
     let timeout = limits::hard_timeout(limits);
     let acquired = cancel::race(
-        async { pool.acquire().await.map_err(cancel::error) },
+        async { pool.acquire().await.map_err(cancel::connect_error) },
         &token,
         timeout,
     )
@@ -494,7 +494,8 @@ pub(crate) async fn health(
     pool: &MySqlPool,
     report: &mut HealthReport,
 ) -> Result<(), ConnectorError> {
-    let mut connection = GuardedConnection::new(pool.acquire().await.map_err(cancel::error)?);
+    let mut connection =
+        GuardedConnection::new(pool.acquire().await.map_err(cancel::connect_error)?);
     let start = Instant::now();
     sqlx::query("SELECT 1")
         .persistent(false)

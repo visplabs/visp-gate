@@ -209,22 +209,35 @@ impl From<vda_connectors::ConnectorError> for ApiError {
             _ => ErrorKind::Other,
         };
         let mut database_code = None;
-        let message: String = match error {
+        // `details.reason` says which of these it is, so that a client never
+        // has to read the message (see `reason` in API.md).
+        let (message, reason): (String, &str) = match error {
             vda_connectors::ConnectorError::Database(database) => {
                 database_code = database
                     .code
                     .as_deref()
                     .and_then(|code| DatabaseCode::new(code, database.while_preparing));
-                database.message
+                // A wait for a lock that ended at the policy's lock timeout:
+                // PostgreSQL's lock_not_available, MySQL's lock wait timeout.
+                let reason = match database.code.as_deref() {
+                    Some("55P03" | "1205") => "lock_timeout",
+                    _ => "database",
+                };
+                (database.message, reason)
             }
-            vda_connectors::ConnectorError::Cancelled => "Query cancelled".into(),
-            vda_connectors::ConnectorError::Timeout => "Query timed out".into(),
-            vda_connectors::ConnectorError::TooManyAffectedRows { .. } => {
-                "Affected row limit exceeded; transaction rolled back".into()
-            }
-            _ => "Target database unavailable".into(),
+            vda_connectors::ConnectorError::Cancelled => ("Query cancelled".into(), "cancelled"),
+            vda_connectors::ConnectorError::Timeout => ("Query timed out".into(), "timeout"),
+            // The database refused the login: its message is about the
+            // connection, never about a row, and is shown as it is.
+            vda_connectors::ConnectorError::Refused(message) => (message, "unavailable"),
+            vda_connectors::ConnectorError::TooManyAffectedRows { .. } => (
+                "Affected row limit exceeded; transaction rolled back".into(),
+                "affected_row_limit",
+            ),
+            _ => ("Target database unavailable".into(), "unavailable"),
         };
-        let mut public = Self::new(StatusCode::BAD_GATEWAY, "upstream", message);
+        let mut public = Self::new(StatusCode::BAD_GATEWAY, "upstream", message)
+            .details(json!({ "reason": reason }));
         public.kind = kind;
         public.database_code = database_code;
         public

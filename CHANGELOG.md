@@ -27,6 +27,23 @@ change the API and storage schema; migrations run automatically at startup.
   write has its own warning, `write_after_with`. A request stored earlier
   with one of them fails when it is run.
 
+### Added
+
+- A failed statement's 502 `upstream` answer says why in a stable word,
+  `details.reason`: `database`, `lock_timeout` (it waited for a lock until
+  the policy's lock timeout; MySQL's `NOWAIT` stays `database`), `hidden`
+  (the database's message is hidden because of masked data), `timeout`,
+  `cancelled`, `affected_row_limit`, `unavailable` or `cost_unknown`. A
+  client no longer has to match the message text. The code, the status and
+  the message are unchanged; `details` was null before. The reason is on
+  the live answer only, not in history or on an approval.
+- When the database refuses the gateway's login at once, as for a wrong
+  stored password, the answer is `unavailable` with the database's message,
+  also for a query on masked data. It used to be treated as an error of the
+  statement: on masked data its message was hidden behind advice to check
+  type conversions, and an agent was told to change its SQL; an agent is
+  now told to try again later.
+
 ### Fixed
 
 - A schema change on a MySQL cluster (`CREATE TABLE`, also `… AS SELECT`

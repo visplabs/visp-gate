@@ -133,6 +133,16 @@ pub(crate) async fn mysql(pool: &sqlx::MySqlPool, id: u64) {
     }
 }
 
+/// An error while a connection is taken from the pool, which may open one
+/// and log in. Nothing ran yet: whatever failed, the database is
+/// unavailable, not the statement wrong.
+pub(crate) fn connect_error(error: sqlx::Error) -> ConnectorError {
+    match error {
+        sqlx::Error::PoolTimedOut => ConnectorError::PoolExhausted,
+        sqlx::Error::Database(database) => ConnectorError::Refused(database.message().to_owned()),
+        other => ConnectorError::Connect(other.to_string()),
+    }
+}
 pub(crate) fn error(error: sqlx::Error) -> ConnectorError {
     match error {
         sqlx::Error::PoolTimedOut => ConnectorError::PoolExhausted,
