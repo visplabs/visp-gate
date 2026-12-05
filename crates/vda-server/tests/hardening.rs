@@ -9989,6 +9989,246 @@ async fn mysql_explain_analyze_of_a_write_is_refused() {
     f.close().await;
 }
 
+/// A MySQL target with a table `t` of five rows, for the cluster of `f`. The
+/// pool on that target, the table's name and a cleanup that drops every
+/// table and view whose name starts with it.
+async fn mysql_target(f: &Fixture, prefix: &str) -> Option<(sqlx::MySqlPool, String, Cleanup)> {
+    let Ok(mysql_url) = std::env::var("VISP_GATE_TEST_MYSQL_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_MYSQL_URL is not set");
+        return None;
+    };
+    let mysql = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(&mysql_url)
+        .await
+        .unwrap();
+    let t = format!("{prefix}_{}", Uuid::new_v4().simple());
+    let cleanup = Cleanup::new(
+        &mysql_url,
+        vec![
+            format!("DROP VIEW IF EXISTS {t}_v"),
+            format!("DROP TABLE IF EXISTS {t}, {t}_new, {t}_copy, {t}_like, {t}_renamed"),
+        ],
+    );
+    for sql in [
+        format!("CREATE TABLE {t}(id INT PRIMARY KEY, note TEXT, n INT NOT NULL DEFAULT 0)"),
+        format!("INSERT INTO {t}(id,note) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')"),
+    ] {
+        sqlx::query(&sql).execute(&mysql).await.unwrap();
+    }
+    let at = url::Url::parse(&mysql_url).unwrap();
+    sqlx::query(
+        "UPDATE clusters SET engine='mysql',host=$2,port=$3,database=$4,username=$5,password_enc=$6
+         WHERE id=$1",
+    )
+    .bind(f.cluster)
+    .bind(at.host_str().unwrap())
+    .bind(i32::from(at.port().unwrap_or(3306)))
+    .bind(at.path().trim_start_matches('/'))
+    .bind(at.username())
+    .bind(
+        Crypto::new(&[4; 32])
+            .encrypt(f.cluster, at.password().unwrap_or(""))
+            .unwrap(),
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    Some((mysql, t, cleanup))
+}
+/// The tables and views whose name starts with `t`, the rows of `t` and
+/// the sum of its `n`, and the databases whose name starts with `t`.
+async fn mysql_shape(mysql: &sqlx::MySqlPool, t: &str) -> (Vec<String>, i64, i64, i64) {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT CAST(table_name AS CHAR) FROM information_schema.tables
+         WHERE table_schema = DATABASE() AND table_name LIKE CONCAT(?, '%') ORDER BY 1",
+    )
+    .bind(t)
+    .fetch_all(mysql)
+    .await
+    .unwrap();
+    let (rows, sum): (i64, i64) = sqlx::query_as(&format!(
+        "SELECT CAST(count(*) AS SIGNED),CAST(coalesce(sum(n),0) AS SIGNED) FROM {t}"
+    ))
+    .fetch_one(mysql)
+    .await
+    .unwrap();
+    let databases: i64 = sqlx::query_scalar(
+        "SELECT CAST(count(*) AS SIGNED) FROM information_schema.schemata
+         WHERE schema_name LIKE CONCAT(?, '%')",
+    )
+    .bind(t)
+    .fetch_one(mysql)
+    .await
+    .unwrap();
+    (names, rows, sum, databases)
+}
+/// One statement of each kind of schema change the guard knows, on MySQL.
+fn mysql_schema_changes(t: &str) -> Vec<String> {
+    vec![
+        format!("CREATE TABLE {t}_new (id INT)"),
+        format!("CREATE TABLE {t}_copy AS SELECT id, note FROM {t}"),
+        format!("CREATE TABLE {t}_copy SELECT id FROM {t}"),
+        format!("CREATE TABLE {t}_like LIKE {t}"),
+        format!("CREATE TEMPORARY TABLE {t}_tmp (id INT)"),
+        format!("CREATE VIEW {t}_v AS SELECT id FROM {t}"),
+        format!("CREATE OR REPLACE VIEW {t}_v AS SELECT id FROM {t}"),
+        format!("ALTER VIEW {t}_v AS SELECT id, note FROM {t}"),
+        format!("DROP VIEW {t}_v"),
+        format!("ALTER TABLE {t} ADD COLUMN x INT"),
+        format!("CREATE INDEX {t}_i ON {t}(n)"),
+        format!("DROP INDEX {t}_i ON {t}"),
+        format!("CREATE DATABASE {t}_db"),
+        format!("DROP TRIGGER IF EXISTS {t}_tr"),
+        format!("TRUNCATE TABLE {t}"),
+        format!("RENAME TABLE {t} TO {t}_renamed"),
+        format!("DROP TABLE {t}"),
+    ]
+}
+
+/// MySQL commits most schema changes by itself, outside the transaction in
+/// which the gateway counts, limits and rolls back a change, so the gateway
+/// cannot run one safely; and outside that transaction its MySQL sessions are
+/// read-only. Each kind used to be accepted at `POST /approvals` and to fail
+/// at "Approve and run" with 502 "Cannot execute statement in a READ ONLY
+/// transaction". Now each is refused when it is checked, run or requested,
+/// with the reason (`mysql_schema_change`); an agent is told to stop; a
+/// request stored earlier is refused when it is run; nothing changes.
+#[tokio::test]
+async fn mysql_schema_changes_are_refused_before_they_are_requested() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let Some((mysql, t, mut leftovers)) = mysql_target(&f, "vda_ddl").await else {
+        return f.close().await;
+    };
+    let mut policy = Policy::for_environment("development");
+    policy.allow_ddl = true;
+    f.policy(&policy).await;
+    let before = mysql_shape(&mysql, &t).await;
+    assert_eq!(before, (vec![t.clone()], 5, 0, 0));
+    let statements = mysql_schema_changes(&t);
+    for sql in &statements {
+        let (s, v) = f
+            .request(
+                "POST",
+                &format!("/clusters/{}/analyze", f.cluster),
+                &f.grantor_cookie,
+                Some(json!({ "sql": sql })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["verdict"], "deny", "{sql}: {v}");
+        // No policy or access lets it run here: nobody is sent to change one.
+        assert_eq!(
+            (
+                &v["preflight"]["state"],
+                &v["preflight"]["action"],
+                &v["preflight"]["code"]
+            ),
+            (
+                &json!("blocked"),
+                &json!("edit_sql"),
+                &json!("mysql_schema_change")
+            ),
+            "{sql}: {v}"
+        );
+        let (s, v) = console(&f, &f.grantor_cookie, sql, None).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+        assert!(denied_for(&v, "mysql_schema_change"), "{sql}: {v}");
+        let (s, v) = request_write(&f, sql).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+        assert!(denied_for(&v, "mysql_schema_change"), "{sql}: {v}");
+        assert!(
+            v.to_string()
+                .contains("MySQL commits most schema changes by itself"),
+            "{sql}: {v}"
+        );
+    }
+    // With schema changes off in the policy the answer is the same: the
+    // person is not sent to change a policy that would not let it run.
+    policy.allow_ddl = false;
+    f.policy(&policy).await;
+    for sql in &statements {
+        let (s, v) = f
+            .request(
+                "POST",
+                &format!("/clusters/{}/analyze", f.cluster),
+                &f.grantor_cookie,
+                Some(json!({ "sql": sql })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["verdict"], "deny", "{sql}: {v}");
+        assert_eq!(
+            (
+                &v["preflight"]["state"],
+                &v["preflight"]["action"],
+                &v["preflight"]["code"]
+            ),
+            (
+                &json!("blocked"),
+                &json!("edit_sql"),
+                &json!("mysql_schema_change")
+            ),
+            "{sql}: {v}"
+        );
+        assert!(!v.to_string().contains("ddl_disabled"), "{sql}: {v}");
+    }
+    policy.allow_ddl = true;
+    f.policy(&policy).await;
+    // A request stored earlier, already approved, does not run.
+    for sql in [&statements[1], &statements[14]] {
+        let stored = f.approval(sql, "approved").await;
+        let (s, v) = f
+            .request(
+                "POST",
+                &format!("/approvals/{stored}/execute"),
+                &f.grantor_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+        assert!(denied_for(&v, "mysql_schema_change"), "{sql}: {v}");
+        let (_, v) = f
+            .request(
+                "GET",
+                &format!("/approvals/{stored}"),
+                &f.admin_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(v["status"], "failed", "{sql}: {v}");
+    }
+    // An agent is told that this cannot run here, and to stop.
+    let agent = new_agent(&f, &f.grantor_cookie, "Schema helper", "write").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    let (failed, v) = tool(
+        &f,
+        &token,
+        "propose_write",
+        json!({"task":"Copy the notes","database":f.cluster,"sql":statements[1]}),
+    )
+    .await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "query_denied", "{v}");
+    assert_eq!(v["error"]["fix"]["action"], "stop", "{v}");
+    assert!(
+        v["error"]["fix"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("cannot run through the gateway on MySQL"),
+        "{v}"
+    );
+    assert_eq!(mysql_shape(&mysql, &t).await, before);
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
 /// An agent whose approved write was refused because the database's row
 /// limit was lowered afterwards reads one outcome, and one piece of advice: the
 /// write did not run, the request is used up, and it may ask again only if

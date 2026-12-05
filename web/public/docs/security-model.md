@@ -31,7 +31,9 @@ left over. To report a vulnerability, see SECURITY.md.
 
 - Writes require a `write` grant, a policy with `allow_writes`, and by default a
   second person's approval. DDL requires `allow_ddl` and always requires
-  approval. Production defaults block writes and DDL entirely.
+  approval. On MySQL the gateway refuses DDL whatever the policy: MySQL commits
+  it by itself, outside the transaction that limits and rolls back a change.
+  Production defaults block writes and DDL entirely.
 - A reviewer can never approve their own request. Approvals expire after
   24 hours and are executed through an atomic single-use claim; both the
   requester's and the reviewer's grants are re-checked at execution time.
@@ -439,5 +441,7 @@ transaction ID is never sealed and shows as a row that waits for ever.
   [Agent steps, sessions and held rows](#agent-steps-sessions-and-held-rows).
 - MySQL's `max_execution_time` covers only `SELECT`; writes rely on the client
   deadline and lock timeouts. Rollback requires transactional storage (InnoDB),
-  MySQL DDL commits implicitly, and a connection lost during `COMMIT` leaves the
-  outcome uncertain.
+  and a connection lost during `COMMIT` leaves the outcome uncertain. MySQL
+  commits most DDL by itself, so the gateway refuses DDL on MySQL (issue
+  `mysql_schema_change`; DDL its parser does not know, as `parse_error`)
+  instead of running it.

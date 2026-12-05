@@ -44,14 +44,20 @@ pub(crate) fn apply(
             }
         }
         StatementKind::Ddl => {
-            if level != AccessLevel::Admin {
+            // On MySQL no access or policy lets a schema change run (the
+            // engine refused it): nobody is sent to change either.
+            let refused = analysis
+                .issues
+                .iter()
+                .any(|issue| issue.code == "mysql_schema_change");
+            if level != AccessLevel::Admin && !refused {
                 block(
                     analysis,
                     "insufficient_access",
                     "Schema changes require Admin access. Request an administrator's review.",
                 );
             }
-            if !policy.allow_ddl {
+            if !policy.allow_ddl && !refused {
                 block(analysis, "ddl_disabled", "Schema changes are disabled by this cluster's policy. Ask an administrator to review the policy.");
             }
             Verdict::RequiresApproval

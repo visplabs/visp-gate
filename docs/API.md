@@ -109,7 +109,7 @@ interface Policy {
   allow_writes: boolean; // default false in production
   require_approval_for_writes: boolean; // default true
   max_affected_rows: number; // default 1000; the rows the statement reports: not cascades or triggers (see "Writes whose rows cannot be counted")
-  allow_ddl: boolean; // default false
+  allow_ddl: boolean; // default false; never on MySQL (issue `mysql_schema_change`)
   route_reads_to_replica: boolean; // default true
   masked_columns: string[]; // patterns: "email", "users.ssn", "*.password*"
   blocked_tables: string[]; // patterns: "secrets.*", "audit_trail"
@@ -502,8 +502,31 @@ The count is what the database reports for the statement itself. Rows that trigg
 rules or functions change, and rows that a foreign key's `ON DELETE`/`ON UPDATE`
 `CASCADE` or `SET NULL` action changes in other tables, are not counted, on PostgreSQL
 and MySQL: `DELETE FROM parent WHERE id = 1` counts one row however many child rows the
-cascade deletes. A statement whose effect is not a row count (`TRUNCATE`, other schema
-changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes every row.
+cascade deletes. On PostgreSQL a statement whose effect is not a row count (`TRUNCATE`,
+other schema changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes
+every row.
+
+**Schema changes on MySQL.** The guard denies every schema change it parses on a MySQL
+cluster (`CREATE TABLE`, also `… AS SELECT`, `… LIKE` and `TEMPORARY`, `CREATE`/`ALTER`/`DROP
+VIEW`, `ALTER TABLE`, `CREATE`/`DROP INDEX`, `RENAME TABLE`, `TRUNCATE`, `DROP TABLE`,
+`CREATE`/`DROP DATABASE`, `DROP TRIGGER`), for everyone, whatever `allow_ddl` says, with
+issue `mysql_schema_change` and without advice about access or policy (no
+`insufficient_access`, `ddl_disabled` or `writes_disabled` for it). `analyze` answers 200
+with `verdict` `deny`; the console and `POST /approvals` answer 422 `query_denied`; a
+person with read access who asks for an approval gets 403 before the guard is asked, as
+for any change. Schema statements the parser does not know (among them `CREATE
+TRIGGER`, `CREATE PROCEDURE`, `CREATE EVENT`, `ALTER DATABASE`, some `ALTER TABLE` forms,
+`CREATE FULLTEXT INDEX`, `DROP TABLES`) are denied too, as `parse_error`. MySQL commits
+most schema changes by itself, outside the transaction in which the gateway counts,
+limits and rolls back a change, so they could be neither limited nor undone; a temporary
+table would end with the gateway's connection; and outside that transaction the
+gateway's MySQL sessions are read-only. Before
+this, such a request was accepted and "Approve and run" failed with 502 `upstream`
+("Cannot execute statement in a READ ONLY transaction"), or ran a temporary table that
+ended with the gateway's connection. A request stored before is refused when it is run.
+`preflight` is `blocked` / `edit_sql` with this code: no policy or access lets it run.
+An agent gets the fix `stop`. Make schema changes on MySQL with a migration tool or the
+database's own administration.
 
 - `POST /clusters/:id/analyze` `{sql}` → `Checked` (read): every field of `Analysis`, and
   `preflight`. Cheap; UI calls it debounced while typing. `preflight` is what the console's
@@ -525,7 +548,9 @@ changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes every
   reader's statement is ever `requires_approval`. `ask_admin` and `change_policy` come
   from the issues whose fix for an agent is `ask_owner` or `stop` (`insufficient_access`,
   `blocked_table`, `writes_disabled`, `ddl_disabled`); when several issues block, the
-  hardest stop decides, as for an agent.
+  hardest stop decides, as for an agent. The one exception is `mysql_schema_change`
+  (`stop` for an agent): no policy or access lets it run, so it decides before any other
+  issue, also another statement's, and a person gets `edit_sql`.
 
   A read that takes row locks (`SELECT … FOR UPDATE`) by a person with write access is
   `requires_approval` for the guard, but `POST /approvals` takes only a statement that
@@ -717,7 +742,8 @@ approved count is within it but more rows now match than it allows, the data cha
 `effect_changed`, "it now targets more rows than the policy allows to be changed".
 
 **MySQL.** There is no dry run: `supported: false`, and nothing is bound beyond the
-statement itself.
+statement itself. A schema change is refused at the request (see Schema changes on
+MySQL).
 
 **Limits of the dry run.** A dry run runs the statement on the primary before anyone
 approves it, and then rolls it back. What cannot be rolled back still happens: sequences

@@ -174,7 +174,7 @@ Built to `web/dist`, embedded into the server binary with `rust-embed`.
   - `write` — may submit DML; executed only if policy `allow_writes`, and via
     approval if `require_approval_for_writes` (default true in production).
   - `admin` — manage cluster policy and grants; DDL only if policy `allow_ddl`,
-    always via approval.
+    always via approval, and never on MySQL (MySQL commits DDL by itself).
 - Four-eyes: an approver can never approve their own request.
 - Grants can expire (just-in-time access).
 

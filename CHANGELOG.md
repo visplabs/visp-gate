@@ -29,6 +29,24 @@ change the API and storage schema; migrations run automatically at startup.
 
 ### Fixed
 
+- A schema change on a MySQL cluster (`CREATE TABLE`, also `… AS SELECT`
+  and `… LIKE`, `CREATE VIEW`, `TRUNCATE`, `ALTER TABLE`, `DROP TABLE` and
+  the others) was accepted as an approval request with `allow_ddl` on, and
+  "Approve and run" then failed with 502 "Cannot execute statement in a
+  READ ONLY transaction". MySQL commits most schema changes by itself,
+  outside the transaction in which the gateway counts, limits and rolls back
+  a change, so the gateway cannot run one safely. The guard now refuses
+  every schema change it parses on MySQL when it is checked, run or
+  requested, whatever `allow_ddl` and the person's access say, with the
+  reason (issue `mysql_schema_change`) and without sending anyone to change
+  a policy or an access that would not help; the console says to make the
+  change outside the gateway, and an agent is told to stop. Schema
+  statements the parser does not know (`CREATE TRIGGER`, `CREATE
+  PROCEDURE`, `ALTER DATABASE` and others) were and are refused as
+  `parse_error`. A request stored before is refused when it is run.
+  `CREATE TEMPORARY TABLE` on MySQL used to run (the table ended with the
+  gateway's connection); it is now refused like the others. PostgreSQL is
+  unchanged.
 - In History, the two buttons in an expanded row ("Link to query" and "Open
   in console") line up with a gap between them, and the expanded SQL uses the
   full width of its cell. A long error message in an expanded row wraps

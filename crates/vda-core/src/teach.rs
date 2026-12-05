@@ -35,6 +35,10 @@ const LOCKING_READ: &str = "This statement locks rows. Remove the locking clause
 /// with a statement that tool cannot take.
 const LOCKING_READ_AGENT: &str = "This statement locks rows, so it does not run as a read, and it changes no data, so it cannot be proposed as a write. Remove the locking clause (FOR UPDATE or FOR SHARE) and run it again.";
 
+/// What a person is told about a schema change on MySQL. No policy or access
+/// lets it run here, so nobody is sent to change one.
+const MYSQL_SCHEMA_CHANGE: &str = "Schema changes cannot run through the gateway on MySQL: MySQL commits most of them by itself, so they could be neither limited nor undone, and a temporary table would end with the gateway's connection. Make the change with your migration tool or the database's own administration.";
+
 /// What one guard or masking issue code teaches: the next step, and the
 /// words for it. An agent and a person get the same step from this one table;
 /// only the wording differs, because a person has no tools to call and an
@@ -125,6 +129,12 @@ fn lesson(code: &str) -> Option<Lesson> {
             "Your access level does not allow this statement. Ask your owner; do not retry.",
             "Your access to this database does not allow this statement.",
         ),
+        // Nothing makes it run here: no policy, no access, no rewrite.
+        "mysql_schema_change" => (
+            "stop",
+            "Schema changes cannot run through the gateway on MySQL: MySQL commits most of them by itself, so they could be neither limited nor undone, and a temporary table would end with the gateway's connection. Do not send schema changes for this database. Tell your owner if the change is needed.",
+            MYSQL_SCHEMA_CHANGE,
+        ),
         "writes_disabled" | "ddl_disabled" => (
             "stop",
             "This database does not accept this kind of change from anyone. Do not retry.",
@@ -162,14 +172,20 @@ fn deciding<'a>(
     issues: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Option<(&'a str, &'a str)> {
     // `min_by_key` keeps the first of equals, which is the guard's own order.
-    issues
-        .into_iter()
-        .min_by_key(|(code, message)| rank(for_issue(code, message).action))
+    // A schema change on MySQL decides before any other stop: whatever else
+    // is refused, and whatever a policy or access allows, it never runs.
+    issues.into_iter().min_by_key(|(code, message)| {
+        (
+            *code != "mysql_schema_change",
+            rank(for_issue(code, message).action),
+        )
+    })
 }
 
 /// Of several blocking issues, the one whose fix is the hardest stop wins:
-/// `stop`, then `ask_owner`, then the rest in the guard's order. Otherwise an
-/// agent is told to repair one thing and is then refused for another.
+/// `mysql_schema_change`, then `stop`, then `ask_owner`, then the rest in the
+/// guard's order. Otherwise an agent is told to repair one thing and is then
+/// refused for another.
 pub fn strongest<'a>(issues: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Fix> {
     deciding(issues).map(|(code, message)| for_issue(code, message))
 }
@@ -417,7 +433,10 @@ pub fn preflight(analysis: &vda_guard::Analysis, asker: Asker) -> Preflight {
                 .as_ref()
                 .map_or("rewrite_sql", |lesson| lesson.action);
             let words = lesson.as_ref().map_or(message, |lesson| lesson.person);
-            if action != "rewrite_sql" {
+            // Who can help is a person who can change the policy or the
+            // access. For a schema change on MySQL nobody can: the SQL must
+            // change.
+            if action != "rewrite_sql" && code != "mysql_schema_change" {
                 let (action, label, who) = who_can_help(action, level, schema);
                 return step(
                     "blocked",
@@ -1196,5 +1215,46 @@ mod tests {
         );
         let all = text("SELECT id FROM users LIMIT ALL", pg);
         assert!(!all.contains("lowers"), "{all}");
+    }
+
+    #[test]
+    fn a_schema_change_on_mysql_decides_the_preflight_whatever_else_is_refused() {
+        use vda_guard::AccessLevel::{Admin, Read, Write};
+        for sql in [
+            "TRUNCATE t",
+            "CREATE TABLE t2 (id INT)",
+            // A nested write: writes_disabled would otherwise come first.
+            "CREATE TABLE t2 AS WITH d AS (DELETE FROM t WHERE id = 1 RETURNING id) SELECT id FROM d",
+            // Another statement's refusal comes first in the guard's order.
+            "UPDATE t SET n = 1 WHERE id = 1; TRUNCATE t",
+        ] {
+            for level in [Read, Write, Admin] {
+                for (allow_writes, allow_ddl) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let policy = vda_guard::GuardPolicy {
+                        allow_writes,
+                        allow_ddl,
+                        ..guard_policy()
+                    };
+                    let analysis =
+                        vda_guard::analyze(sql, vda_guard::Dialect::MySql, level, &policy);
+                    let shown = preflight(&analysis, asker(level));
+                    let case = format!("{sql} {level:?} writes={allow_writes} ddl={allow_ddl}");
+                    assert_eq!((shown.state, shown.action), ("blocked", "edit_sql"), "{case}");
+                    assert_eq!(shown.code.as_deref(), Some("mysql_schema_change"), "{case}");
+                    assert_eq!(shown.hint, MYSQL_SCHEMA_CHANGE, "{case}");
+                    // An agent is told to stop, for the same reason.
+                    let blocking = analysis
+                        .issues
+                        .iter()
+                        .filter(|issue| issue.severity == vda_guard::Severity::Block)
+                        .map(|issue| (issue.code.as_str(), issue.message.as_str()));
+                    let fix = strongest(blocking).unwrap();
+                    assert_eq!(fix.action, "stop", "{case}");
+                    assert!(fix.hint.starts_with("Schema changes cannot run"), "{case}");
+                }
+            }
+        }
     }
 }
