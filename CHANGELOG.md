@@ -7,6 +7,8 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-06
+
 ### Security
 
 - `EXPLAIN ANALYZE` of a write ran the write without the affected-row limit:
@@ -276,7 +278,8 @@ First public release.
 - A single Rust binary with the React console embedded, a PostgreSQL metadata
   store, a distroless Docker image and a Helm chart.
 
-[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/visplabs/visp-gate/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/visplabs/visp-gate/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/visplabs/visp-gate/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/visplabs/visp-gate/compare/v0.2.0...v0.2.1
