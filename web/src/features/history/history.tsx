@@ -24,14 +24,10 @@ import {
   inDateRange,
   readDateRange,
 } from '../../components/ui/date-range';
-import { RelativeTime } from '../../components/ui/time';
+import { RelativeTime, useToday } from '../../components/ui/time';
 import { counted, download } from '../../lib/utils';
-import {
-  dayKey,
-  dayLabel,
-  zoneDates,
-  statementSummary,
-} from '../../lib/activity';
+import { statementSummary } from '../../lib/activity';
+import { dayKey, dayLabel, zoneDates } from '../../lib/time';
 import { SqlPreview } from '../../components/ui/sql-preview';
 import { useClearFilters } from '../../lib/filters';
 /** Who ran a row: an agent for its owner, or a person ("You" for oneself). */
@@ -106,6 +102,8 @@ export function HistoryTable({
   settled?: boolean;
 }) {
   const me = useUser()?.id;
+  // Day headings follow the clock past midnight.
+  const today = useToday();
   const [expanded, setExpanded] = useState<string | null>(linked);
   const clusterById = useMemo(
     () => new Map(clusters.map((cluster) => [cluster.id, cluster])),
@@ -207,7 +205,7 @@ export function HistoryTable({
                     dayKey(entry.created_at)) && (
                   <tr className="day-heading">
                     <th colSpan={columns} scope="colgroup">
-                      {dayLabel(entry.created_at)}
+                      {dayLabel(entry.created_at, today)}
                     </th>
                   </tr>
                 )}

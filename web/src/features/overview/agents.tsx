@@ -14,7 +14,7 @@ import {
   levelText,
 } from '../agents/facts';
 import { sessionPath } from '../agents/session-trail';
-import { InlineTime } from '../agents/sessions';
+import { RelativeTime } from '../../components/ui/time';
 
 /** How many agents the overview shows before it points to the list. */
 export const AGENT_CAP = 4;
@@ -55,7 +55,8 @@ function LastSession({ agent }: { agent: Agent }) {
           </>
         ) : (
           <>
-            Last session <InlineTime value={session.last_step_at} />
+            Last session{' '}
+            <RelativeTime value={session.last_step_at} sentence inControl />
           </>
         )}
       </span>

@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAction, useResource } from '../../lib/query';
 import { useCopy } from '../../lib/clipboard';
-import { counted, formatTime, message } from '../../lib/utils';
+import { counted, message } from '../../lib/utils';
+import { formatTime } from '../../lib/time';
 import { ApiError } from '../../api/errors';
 import {
   Button,
@@ -522,11 +523,7 @@ function DeliveryStatus({ settings }: { settings: NoticeSettings }) {
       <dl className="review-policy">
         <dt>Last delivered</dt>
         <dd>
-          {delivery.last_success_at ? (
-            <RelativeTime value={delivery.last_success_at} />
-          ) : (
-            'Never'
-          )}
+          <RelativeTime value={delivery.last_success_at} missing="Never" />
         </dd>
         <dt>Last error</dt>
         <dd>

@@ -26,10 +26,8 @@ import {
   keepFocus,
 } from '../../components/ui';
 import { useUser } from '../auth/session';
-import { ExpiryTime, RelativeTime } from '../../components/ui/time';
-import { formatTime, message } from '../../lib/utils';
-import { relativeTime } from '../../lib/time';
-import { expiryLabel } from '../../lib/sql-diff';
+import { DateTime, ExpiryTime, RelativeTime } from '../../components/ui/time';
+import { message } from '../../lib/utils';
 import { useMedia, useWidth } from '../../lib/media';
 import { RequestState } from './request-state';
 import {
@@ -500,8 +498,12 @@ function RequestRow({
       type="button"
       id={`row-${approval.id}`}
       className="ar-row"
+      // Its name: "Review", its reason, then when it was asked and when it
+      // expires (or ended), each with the exact time (DESIGN.md, "Dates
+      // and times"), which tells one row from another. The button's own id
+      // stands for its label, "Review".
       aria-label="Review"
-      aria-describedby={`request-${approval.id}`}
+      aria-labelledby={`row-${approval.id} request-${approval.id} asked-${approval.id} end-${approval.id}`}
       aria-pressed={selected}
       data-environment={cluster?.environment}
       onClick={onSelect}
@@ -514,8 +516,9 @@ function RequestRow({
       </span>
       <span className="ar-row-line ar-row-who">
         <Requester approval={approval} />
-        <span className="ar-row-age">
-          <RelativeTime value={approval.created_at} />
+        <span className="ar-row-age" id={`asked-${approval.id}`}>
+          <span className="sr-only">Asked </span>
+          <RelativeTime value={approval.created_at} inControl />
         </span>
       </span>
       <span className="ar-row-line ar-row-meta">
@@ -524,7 +527,7 @@ function RequestRow({
           {approval.cluster_name}
         </span>
         <RiskMeter risk={approval.analysis.risk} compact />
-        <RequestEnd approval={approval} />
+        <RequestEnd approval={approval} id={`end-${approval.id}`} />
       </span>
       {approval.error && (
         <span className="ar-row-line ar-row-error">{approval.error}</span>
@@ -534,58 +537,29 @@ function RequestRow({
 }
 
 /** In a list row: when it expires while it can still run, else how it ended. */
-function RequestEnd({ approval }: { approval: Approval }) {
+function RequestEnd({ approval, id }: { approval: Approval; id: string }) {
   // The state badge already says "Approved — not run yet" or "Running".
   if (awaitsAction(approval))
     return (
-      <span className="ar-row-end">
-        <ExpiryTime value={approval.expires_at} />
+      <span className="ar-row-end" id={id}>
+        <ExpiryTime value={approval.expires_at} inControl />
       </span>
     );
   if (approval.status === 'executing') return null;
   const ended = endedAt(approval);
   if (!ended) return null;
-  // "Ran just now", "Failed 3 min ago": the list refetches, so this stays fresh.
-  const when = relativeTime(ended.at, Date.now());
+  // "Ran just now", "Failed 3 min ago".
   return (
-    <time
-      className="ar-row-end"
-      dateTime={ended.at}
-      title={formatTime(ended.at)}
-    >
-      {ended.label} {when.charAt(0).toLowerCase() + when.slice(1)}
-    </time>
-  );
-}
-
-/** "asked 10 min ago", in the middle of a sentence. */
-function AskedAt({ value }: { value: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60000);
-    return () => clearInterval(timer);
-  }, []);
-  const when = relativeTime(value, now);
-  return (
-    <time dateTime={value} title={formatTime(value)}>
-      {when.charAt(0).toLowerCase() + when.slice(1)}
-    </time>
+    <span className="ar-row-end" id={id}>
+      {ended.label} <RelativeTime value={ended.at} sentence inControl />
+    </span>
   );
 }
 
 function ExpiryNotice({ expiresAt }: { expiresAt: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
   return (
-    <span
-      className="approval-expiry"
-      role="status"
-      title={formatTime(expiresAt)}
-    >
-      {expiryLabel(expiresAt, now)}
+    <span className="approval-expiry" role="status">
+      <ExpiryTime value={expiresAt} every={1000} />
     </span>
   );
 }
@@ -889,7 +863,7 @@ function Decision({
             )}
             <span className="ar-sep" aria-hidden="true" />
             <span className="muted">
-              Asked <AskedAt value={data.created_at} />
+              Asked <RelativeTime value={data.created_at} sentence />
             </span>
             <span className="ar-sep" aria-hidden="true" />
             {awaitsAction(data) ? (
@@ -897,7 +871,7 @@ function Decision({
             ) : (
               ended && (
                 <span className="approval-expiry">
-                  {ended.label} {formatTime(ended.at)}
+                  {ended.label} <DateTime value={ended.at} />
                 </span>
               )
             )}

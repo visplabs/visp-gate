@@ -18,7 +18,8 @@ import {
   SwitchRow,
 } from '../../components/ui';
 import { ApiError } from '../../api/errors';
-import { formatTime, message } from '../../lib/utils';
+import { message } from '../../lib/utils';
+import { DateTime } from '../../components/ui/time';
 import { useUser } from '../auth/session';
 import { focusSoon } from '../../lib/filters';
 export function UsersPage() {
@@ -117,8 +118,16 @@ export function UsersPage() {
                       {user.disabled ? 'Disabled' : 'Active'}
                     </Badge>
                   </td>
-                  <td>{formatTime(user.last_login_at)}</td>
-                  <td>{formatTime(user.created_at)}</td>
+                  <td>
+                    <DateTime
+                      value={user.last_login_at}
+                      year="always"
+                      missing="Never"
+                    />
+                  </td>
+                  <td>
+                    <DateTime value={user.created_at} year="always" />
+                  </td>
                   <td>
                     <RowMenu
                       label={`Actions for ${user.name}`}

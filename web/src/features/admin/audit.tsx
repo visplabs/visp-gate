@@ -27,15 +27,9 @@ import {
   inDateRange,
   readDateRange,
 } from '../../components/ui/date-range';
-import { RelativeTime } from '../../components/ui/time';
-import {
-  counted,
-  csvCell,
-  download,
-  formatTime,
-  message,
-} from '../../lib/utils';
-import { dayKey, dayLabel, zoneDates } from '../../lib/activity';
+import { DateTime, RelativeTime, useToday } from '../../components/ui/time';
+import { counted, csvCell, download, message } from '../../lib/utils';
+import { dayKey, dayLabel, zoneDates } from '../../lib/time';
 import {
   actionNames,
   actionScope,
@@ -51,6 +45,8 @@ import {
 import { ActionFilter } from './audit-action-filter';
 import { useClearFilters } from '../../lib/filters';
 export function AuditPage() {
+  // Day headings follow the clock past midnight.
+  const today = useToday();
   const [searchParams, setSearchParams] = useSearchParams();
   const actionFilter = useMemo(
     () =>
@@ -372,7 +368,7 @@ export function AuditPage() {
                         dayKey(event.created_at)) && (
                       <tr className="day-heading">
                         <th colSpan={7} scope="colgroup">
-                          {dayLabel(event.created_at)}
+                          {dayLabel(event.created_at, today)}
                         </th>
                       </tr>
                     )}
@@ -548,9 +544,7 @@ function Integrity() {
             {checkedAt && view.state !== 'pending' && (
               <>
                 {' '}
-                <time dateTime={checkedAt} title={checkedAt}>
-                  {formatTime(checkedAt)}
-                </time>
+                <DateTime value={checkedAt} />
               </>
             )}
             {' · '}

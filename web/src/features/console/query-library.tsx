@@ -14,7 +14,7 @@ import {
   Skeleton,
   Tip,
 } from '../../components/ui';
-import { formatTime } from '../../lib/utils';
+import { formatTime } from '../../lib/time';
 type Favorite = { id: string; name: string; sql: string };
 function load(key: string): Favorite[] {
   try {

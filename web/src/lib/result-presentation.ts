@@ -1,5 +1,6 @@
 import type { QueryResult } from '../api/types';
-import { cellText, formatTime } from './utils';
+import { cellText } from './utils';
+import { timeValue } from './time';
 type Column = QueryResult['columns'][number];
 export function presentCell(value: unknown, column: Column) {
   const raw = value === null ? 'NULL' : cellText(value);
@@ -11,13 +12,14 @@ export function presentCell(value: unknown, column: Column) {
       raw,
     };
   }
-  if (
+  // A time reads as it does in an approval's preview: whole, in the
+  // chosen zone; a date alone, or a value that is not a real time, as sent.
+  const time =
     /timestamp|datetime|^date$/i.test(column.type_name) &&
-    typeof value === 'string' &&
-    Number.isFinite(Date.parse(value))
-  ) {
-    return { kind: 'timestamp', text: formatTime(value), raw };
-  }
+    typeof value === 'string'
+      ? timeValue(value)
+      : null;
+  if (time) return { kind: 'timestamp', text: time, raw };
   if (
     typeof value === 'number' ||
     /^(?:int\d*|integer|smallint|bigint|numeric|decimal|real|float\d*|double.*)$/i.test(
@@ -33,7 +35,8 @@ export function presentCell(value: unknown, column: Column) {
 export function sampleWidths(result: QueryResult): number[] {
   return result.columns.map((column, index) => {
     if (/uuid/i.test(column.type_name)) return 172;
-    if (/timestamp|datetime|^date$/i.test(column.type_name)) return 216;
+    // "2026-12-05 03:08:00 GMT+5:30" whole.
+    if (/timestamp|datetime|^date$/i.test(column.type_name)) return 244;
     if (/json/i.test(column.type_name)) return 224;
     const length = Math.max(
       column.name.length + 5,

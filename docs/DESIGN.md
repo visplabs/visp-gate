@@ -256,6 +256,53 @@ view.
   range_ button) is marked and says why, and _Done_ waits. A field still
   being typed is told quietly; it is marked as wrong once it is left.
 
+## Dates and times
+
+Every date and time on the page is written by one module,
+`web/src/lib/time.ts`, and shown by the components in
+`web/src/components/ui/time.tsx`; nothing else formats a time. The
+console's words are English, so its times are too: one English locale
+(`en-US`), whatever the browser's language, in the browser's time zone, or
+in UTC when the person chooses it in Preferences. Hours are 24-hour. The
+zone is named in every full time ("GMT+5:30", "EST", "UTC"), and day
+headings, date presets and date filters use the same zone as the rows.
+
+Each kind of time has one form, the same on every page:
+
+| Kind                               | Form                                                                                                                                                                          | Where                                                                                       |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| When something happened, in a list | "Just now", "5 min ago", "3 hr ago", "2 days ago"; further than 30 days, the date ("Oct 22", "Oct 22, 2025")                                                                  | History, the audit log, Approvals, Agents, a last check                                     |
+| A moment ahead                     | "In 2 min", "In 2 hr 5 min", "In 3 days"; never "Just now"                                                                                                                    | a time more than a minute ahead of the clock (less is the two clocks differing, and is now) |
+| A countdown                        | "Expires in 45 min", "Expires in 2 hr 5 min", "Expires in 30 days", "Expired"; further than 30 days, "Expires Jan 9, 2028"                                                    | a request waiting for review                                                                |
+| A moment named in full             | "Dec 5, 03:08 GMT+5:30"                                                                                                                                                       | a receipt, a session's start, a delivery error, the chain's last check                      |
+| One that can be far away           | always with its year: "Dec 5, 2026, 03:08 GMT+5:30"                                                                                                                           | an expiry, a last sign-in, a creation                                                       |
+| A time of day under a day heading  | "03:08:15"                                                                                                                                                                    | the steps of an agent's session                                                             |
+| A day heading                      | "Today", "Yesterday", "Dec 3"; another year "Dec 3, 2025"                                                                                                                     | History, the audit log                                                                      |
+| A database value                   | "2026-12-05 03:08:00 GMT+5:30": every part, so two values never read the same; a time without a zone keeps its own clock; a date, or a value that is not a real time, as sent | the console's results, an approval's preview                                                |
+
+- **The year** is said whenever it is not this year (where the person is),
+  and always for an expiry, a last sign-in or a creation.
+- **Units** are "min", "hr" and "day"/"days", in every relative time and
+  countdown; a count of hours is never written as "720h 0m".
+- **A relative time keeps its exact time at hand** ("Dec 5, 2026, 03:08:15
+  GMT+5:30"). It is in the time's text for a screen reader, after the
+  words. On the page the time is a tab stop and shows the exact time in a
+  tooltip on focus, as on hover; the tooltip stays while the page or the
+  table scrolls to show the time, and Escape hides it. Inside a link or a
+  button, which cannot hold another control, it is part of the control's
+  words and on hover; the page that opens says it again. A database value keeps the value as
+  sent the same way.
+- **Day headings follow the clock**: a list left open past midnight moves
+  its rows from Today to Yesterday within a minute.
+- **A time that is missing or not a time** never reads "Invalid Date", a
+  count of days since 1970 or a crash. It reads "Unknown", or what the
+  field means when there is none ("Never" for a last sign-in or an
+  expiry); a zero time (1970-01-01) is not a time. A row whose time is not
+  one stays in its list, under an "Unknown date" heading, and matches no
+  date filter.
+- **A latency** is whole milliseconds ("186 ms"); a check measured under a
+  millisecond reads "<1 ms", and one that was not measured shows none.
+
 ## Contrast measurements
 
 Computed from the token values with the WCAG 2 formula (lowest first per

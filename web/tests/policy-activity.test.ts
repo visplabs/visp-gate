@@ -4,12 +4,8 @@ import {
   policySummary,
   millisecondsFromSeconds,
 } from '../src/lib/policy';
-import {
-  dayLabel,
-  sqlParts,
-  statementSummary,
-  datePreset,
-} from '../src/lib/activity';
+import { sqlParts, statementSummary } from '../src/lib/activity';
+import { dayLabel, datePreset } from '../src/lib/time';
 
 describe('policy units and environment defaults', () => {
   it('keeps subsecond limits exact and rejects unbounded values', () => {

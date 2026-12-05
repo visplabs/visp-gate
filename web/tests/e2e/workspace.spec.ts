@@ -198,7 +198,7 @@ test('mobile approval review has no horizontal page overflow and respects four-e
   await signIn(page);
   await go(page, '/approvals');
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .first()
     .click();
   // On a phone the note opens from the one-row decision bar.
@@ -237,7 +237,7 @@ test('approval actions expire promptly in both themes and viewport sizes', async
       await signIn(page);
       await go(page, '/approvals');
       await page
-        .getByRole('button', { name: 'Review', exact: true })
+        .getByRole('button', { name: /^Review / })
         .first()
         .click();
       await expect(

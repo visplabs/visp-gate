@@ -2,23 +2,13 @@ import { useId, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { CalendarDays, Check } from 'lucide-react';
 import { Button, Field, FormError } from '.';
-import { dayKey, datePreset, chosenZone, zoneDates } from '../../lib/activity';
-/** A day as the address and the date fields write it (2026-12-01): a day
- * of the calendar, with a whole year. */
-function isDay(value: string) {
-  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!parts) return false;
-  const year = Number(parts[1]),
-    month = Number(parts[2]) - 1,
-    day = Number(parts[3]);
-  const date = new Date(Date.UTC(year, month, day));
-  return (
-    year >= 1000 &&
-    date.getUTCFullYear() === year &&
-    date.getUTCMonth() === month &&
-    date.getUTCDate() === day
-  );
-}
+import {
+  dayKey,
+  datePreset,
+  chosenZone,
+  isDay,
+  zoneDates,
+} from '../../lib/time';
 /** The date range an address asks for (`from`, `to`). Anyone can write an
  * address: a value that is not a day, or a start after the end, is not
  * applied (the range is then open at both ends) and `error` says why. */
@@ -221,5 +211,7 @@ export function inDateRange(
   zone = chosenZone(),
 ): boolean {
   const day = dayKey(value, zone);
+  // A row whose time is not one is in no range, and shown without one.
+  if (day === null) return !from && !to;
   return (!from || day >= from) && (!to || day <= to);
 }

@@ -3,8 +3,9 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { EyeOff, Lock, TriangleAlert } from 'lucide-react';
 import { json, request } from '../../api/client';
 import type { Approval, Preview, RowSample } from '../../api/types';
-import { Confirm, SqlText, Tip } from '../../components/ui';
-import { timeValue } from '../../lib/time-value';
+import { Confirm, SqlText } from '../../components/ui';
+import { timeValue } from '../../lib/time';
+import { Moment } from '../../components/ui/time';
 import {
   boundText,
   changeSummary,
@@ -519,13 +520,7 @@ function Value({ value }: { value: unknown }) {
   // as sent is a focus or a hover away.
   const time = typeof value === 'string' ? timeValue(value) : null;
   if (time && typeof value === 'string')
-    return (
-      <Tip text={value}>
-        <time dateTime={value} tabIndex={0} aria-label={`${time} (${value})`}>
-          {time}
-        </time>
-      </Tip>
-    );
+    return <Moment value={value} text={time} detail={value} />;
   return <CellValue text={cellText(value)} />;
 }
 

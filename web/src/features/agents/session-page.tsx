@@ -14,8 +14,8 @@ import {
   SqlText,
   VerdictChip,
 } from '../../components/ui';
-import { ClockTime } from '../../components/ui/time';
-import { formatTime } from '../../lib/utils';
+import { ClockTime, RelativeTime } from '../../components/ui/time';
+import { formatTime } from '../../lib/time';
 import { verdictOfApproval, verdictOfStep } from '../../lib/verdict';
 import {
   historyLink,
@@ -24,7 +24,7 @@ import {
   sessionState,
   toolText,
 } from '../../lib/sessions';
-import { InlineTime, useHidden, useSessionSteps } from './sessions';
+import { useHidden, useSessionSteps } from './sessions';
 import { PauseButton } from './pause';
 import {
   approvalText,
@@ -189,7 +189,7 @@ function SessionTrail({
           </div>
           {session && (
             <p className="trail-times">
-              Last step <InlineTime value={session.last_step_at} />.{' '}
+              Last step <RelativeTime value={session.last_step_at} sentence />.{' '}
               {session.steps.toLocaleString('en')}{' '}
               {session.steps === 1 ? 'step' : 'steps'},{' '}
               {session.refusals.toLocaleString('en')} refused.

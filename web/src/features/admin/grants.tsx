@@ -14,7 +14,8 @@ import {
   Badge,
   RowMenu,
 } from '../../components/ui';
-import { counted, formatTime } from '../../lib/utils';
+import { counted } from '../../lib/utils';
+import { DateTime } from '../../components/ui/time';
 export function GrantsTable({
   items,
   onAdd,
@@ -127,7 +128,11 @@ export function GrantsTable({
                     <small>{grant.scope}</small>
                   </td>
                   <td>
-                    {grant.expires_at ? formatTime(grant.expires_at) : 'Never'}
+                    <DateTime
+                      value={grant.expires_at}
+                      year="always"
+                      missing="Never"
+                    />
                   </td>
                   <td className="muted">—</td>
                   <td>

@@ -15,7 +15,8 @@ import {
 } from '../../components/ui';
 import { SourceForm, TestResults } from './source-form';
 import { useDiscoveryPages } from './queries';
-import { formatTime } from '../../lib/utils';
+import { formatTime } from '../../lib/time';
+import { DateTime } from '../../components/ui/time';
 
 export function AwsLogo() {
   return (
@@ -56,7 +57,7 @@ function ScanSummary({ run }: { run: ScanRun | null }) {
         {run.status}
       </Badge>
       <span className="muted">
-        {formatTime(run.finished_at ?? run.started_at)}
+        <DateTime value={run.finished_at ?? run.started_at} />
       </span>
       <small>
         {run.found} found · {run.new} new · {run.gone} gone · {run.changed}{' '}
@@ -100,7 +101,9 @@ function RunHistory({
             .map((run) => (
               <section className="settings-section" key={run.id}>
                 <ScanSummary run={run} />
-                <p className="muted">Started {formatTime(run.started_at)}</p>
+                <p className="muted">
+                  Started <DateTime value={run.started_at} />
+                </p>
                 {run.errors.map((error, i) => (
                   <div className="callout warning" key={i}>
                     <span>

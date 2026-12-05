@@ -18,6 +18,7 @@ import {
   useEffect,
   useId,
   useRef,
+  useState,
   isValidElement,
   cloneElement,
   type ReactNode,
@@ -670,14 +671,53 @@ function focusQuietly(element: HTMLElement) {
   element.focus();
   quietFocus = null;
 }
-export function Tip({ text, children }: { text: string; children: ReactNode }) {
+export function Tip({
+  text,
+  children,
+  steady,
+}: {
+  text: string;
+  children: ReactNode;
+  /** Stays open while its trigger has the focus, also when the page or a
+   * table scrolls to show it (a tab stop below the fold or off to the side
+   * on a phone); Escape, leaving it or blur closes it. */
+  steady?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const dismissed = useRef(false);
+  // The trigger is the child (asChild), whatever element it is.
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const state = steady
+    ? {
+        open,
+        onOpenChange: (next: boolean) => {
+          // Radix closes a tooltip when anything around it scrolls.
+          if (
+            !next &&
+            !dismissed.current &&
+            trigger.current &&
+            trigger.current === document.activeElement
+          )
+            return;
+          setOpen(next);
+        },
+      }
+    : {};
   return (
-    <Tooltip.Root>
+    <Tooltip.Root {...state}>
       <Tooltip.Trigger
         asChild
+        ref={trigger}
         onFocus={(event) => {
+          dismissed.current = false;
           // Radix skips opening when the event is already handled.
           if (event.currentTarget === quietFocus) event.preventDefault();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            dismissed.current = true;
+            setOpen(false);
+          }
         }}
       >
         {children}

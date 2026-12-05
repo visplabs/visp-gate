@@ -99,7 +99,7 @@ export function AgentLoginPage({ cluster }: { cluster: Cluster }) {
             <span className="muted">
               {login.checked_at ? (
                 <>
-                  Checked <RelativeTime value={login.checked_at} />
+                  Checked <RelativeTime value={login.checked_at} sentence />
                 </>
               ) : (
                 'Never checked'

@@ -28,7 +28,7 @@ import { useAction } from '../../lib/query';
 import { verdictOfStep } from '../../lib/verdict';
 import { toolText } from '../../lib/sessions';
 import { sessionPath } from './session-trail';
-import { counted, formatTime, message } from '../../lib/utils';
+import { counted, message } from '../../lib/utils';
 import {
   ActorBadge,
   Button,
@@ -37,7 +37,7 @@ import {
   SegmentedControl,
   VerdictChip,
 } from '../../components/ui';
-import { RelativeTime } from '../../components/ui/time';
+import { DateTime, RelativeTime } from '../../components/ui/time';
 
 /** The name every MCP config printed by the console gives the gate. */
 export const SERVER_NAME = 'visp-gate';
@@ -585,7 +585,7 @@ export function ConnectWizard({
               <SnippetNote />
               <p className="muted connect-small">
                 Token ending <span className="mono">{token.hint}</span>, valid
-                until {formatTime(token.expires_at)}.
+                until <DateTime value={token.expires_at} year="always" />.
               </p>
               <Actions>
                 <Button type="button" onClick={() => setStep(1)}>

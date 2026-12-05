@@ -1,6 +1,7 @@
 // Plain facts about one agent, worked out from what `GET /agents` sends:
 // its tokens' states and times. Nothing here is guessed.
 import type { Agent, AgentToken } from '../../api/types';
+import { instant } from '../../lib/time';
 
 export const levelText = {
   read: 'Read only',
@@ -57,22 +58,16 @@ export function byActivity<T extends Pick<Agent, 'tokens' | 'created_at'>>(
   );
 }
 
-const DAY = 86_400_000;
-
-/** Active tokens, and in how many days the first of them stops working. */
+/** Active tokens, and when the first of them stops working. */
 export function activeTokens(
   agent: Pick<Agent, 'tokens'>,
   now = Date.now(),
-): { count: number; endsInDays?: number } {
+): { count: number; endsAt?: string } {
   const live = agent.tokens.filter(
     (token) => tokenState(token, now) === 'Active',
   );
   const soonest = live
-    .map((token) => Date.parse(token.expires_at))
-    .sort((a, b) => a - b)[0];
-  return {
-    count: live.length,
-    endsInDays:
-      soonest === undefined ? undefined : Math.ceil((soonest - now) / DAY),
-  };
+    .map((token) => token.expires_at)
+    .sort((a, b) => (instant(a) ?? 0) - (instant(b) ?? 0))[0];
+  return { count: live.length, endsAt: soonest };
 }

@@ -21,11 +21,12 @@ import {
   VerdictChip,
 } from '../../components/ui';
 import { CloudLabel } from '../../components/ui/cluster-heading';
-import { RelativeTime } from '../../components/ui/time';
-import { counted, formatTime } from '../../lib/utils';
+import { DateTime, Moment, RelativeTime } from '../../components/ui/time';
+import { timeLeft } from '../../lib/time';
+import { counted } from '../../lib/utils';
 import { useUser } from '../auth/session';
 import { usePageTitle } from '../../lib/page-title';
-import { InlineTime, SessionList } from './sessions';
+import { SessionList } from './sessions';
 import { sessionPath } from './session-trail';
 import {
   ClientSnippets,
@@ -234,6 +235,8 @@ function AgentRow({
   clusters: Map<string, Cluster>;
 }) {
   const tokens = activeTokens(agent);
+  // Within a week, how long the first token has left.
+  const left = tokens.endsAt && timeLeft(tokens.endsAt, Date.now(), 7);
   const used = lastActive(agent);
   return (
     <tr>
@@ -260,12 +263,9 @@ function AgentRow({
           <>
             {/* A paused agent's tokens are refused until it is resumed. */}
             {tokens.count} {agent.paused ? 'paused' : 'active'}
-            {tokens.endsInDays !== undefined && tokens.endsInDays <= 7 && (
+            {left && (
               <span className="agent-expiring">
-                ,{' '}
-                {tokens.endsInDays <= 1
-                  ? 'ends today'
-                  : `ends in ${tokens.endsInDays} days`}
+                , <Moment value={tokens.endsAt!} text={`ends in ${left}`} />
               </span>
             )}
           </>
@@ -470,7 +470,7 @@ function AgentView({
             <span className="muted">
               {used ? (
                 <>
-                  Last call <InlineTime value={used} />
+                  Last call <RelativeTime value={used} sentence />
                 </>
               ) : (
                 'No call yet'
@@ -729,7 +729,7 @@ function Tokens({
                         {state === 'Revoked' && token.revoked_at && (
                           <>
                             {' '}
-                            <InlineTime value={token.revoked_at} />
+                            <RelativeTime value={token.revoked_at} sentence />
                           </>
                         )}
                       </span>
@@ -737,7 +737,9 @@ function Tokens({
                     <td data-label="Made">
                       <RelativeTime value={token.created_at} />
                     </td>
-                    <td data-label="Expires">{formatTime(token.expires_at)}</td>
+                    <td data-label="Expires">
+                      <DateTime value={token.expires_at} year="always" />
+                    </td>
                     <td data-label="Last used">
                       {token.last_used_at ? (
                         <RelativeTime value={token.last_used_at} />
@@ -830,7 +832,9 @@ function TokenDialog({ path, onClose }: { path: string; onClose: () => void }) {
       {fresh ? (
         <>
           <ClientSnippets token={fresh.token} />
-          <p className="muted">Expires {formatTime(fresh.expires_at)}.</p>
+          <p className="muted">
+            Expires <DateTime value={fresh.expires_at} year="always" />.
+          </p>
           <div className="dialog-actions">
             <CopyResult state={copied} />
             <Button onClick={() => void copy(fresh.token)}>Copy token</Button>

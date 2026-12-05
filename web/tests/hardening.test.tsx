@@ -4,6 +4,7 @@ import { SafetyPanel } from '../src/features/console/safety';
 import { analyzeDemo } from '../src/api/mock-guard';
 import { defaultPolicy } from '../src/api/fixtures';
 import { MemoryRouter } from 'react-router-dom';
+import * as Tooltip from '@radix-ui/react-tooltip';
 import { HistoryTable } from '../src/features/history/history';
 import { ApprovalBadge } from '../src/features/approvals/request-state';
 import { fixtures } from '../src/api/fixtures';
@@ -84,12 +85,14 @@ describe('hardened status badges', () => {
     const entry = fixtures().history[0]!;
     const html = renderToStaticMarkup(
       <MemoryRouter>
-        <HistoryTable
-          items={[
-            { ...entry, id: 'running', status: 'running' },
-            { ...entry, id: 'unknown', status: 'unknown' },
-          ]}
-        />
+        <Tooltip.Provider>
+          <HistoryTable
+            items={[
+              { ...entry, id: 'running', status: 'running' },
+              { ...entry, id: 'unknown', status: 'unknown' },
+            ]}
+          />
+        </Tooltip.Provider>
       </MemoryRouter>,
     );
     expect(html).toContain('Running');

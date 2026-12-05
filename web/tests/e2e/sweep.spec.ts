@@ -3706,7 +3706,12 @@ for (const [width, height] of [
     expect(stops).not.toContain('Search loaded approvals');
     expect(stops).not.toContain('Approval cluster');
     expect(page.url()).toBe(address);
-    // Back in the list, the filters are there again.
+    // Back in the list, the filters are there again. (The walk may end on
+    // a time whose exact time is shown: Escape hides that first.)
+    if (await page.getByRole('tooltip').count()) {
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('tooltip')).toHaveCount(0);
+    }
     await page.keyboard.press('Escape');
     await expect(page.getByLabel('Search loaded approvals')).toBeVisible();
     await expect(page.getByLabel('Approval cluster')).toBeVisible();
@@ -3828,8 +3833,14 @@ test('D30: a time in the approval preview reads whole, with the value as sent at
     .click();
   const changes = view.getByRole('region', { name: 'What changes' });
   await expect(changes.locator('table').first()).toBeVisible();
-  // Not the raw ISO text...
-  await expect(changes).not.toContainText(/T\d{2}:\d{2}:\d{2}/);
+  // Not the raw ISO text on the page (a screen reader hears it after)...
+  await expect(changes.locator('table td').first()).toBeVisible();
+  const shown = await changes.evaluate((element) => {
+    const copy = element.cloneNode(true) as Element;
+    copy.querySelectorAll('.sr-only').forEach((hidden) => hidden.remove());
+    return copy.textContent ?? '';
+  });
+  expect(shown).not.toMatch(/T\d{2}:\d{2}:\d{2}/);
   // ...but every part of it: the year and the seconds.
   const time = changes.locator('time').first();
   await expect(time).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+/);
@@ -5171,4 +5182,300 @@ test('D31: a check that was not measured shows no latency', async ({
   const status = page.locator('.health-summary .health');
   await expect(status).toContainText('down');
   await expect(status).not.toContainText('ms');
+});
+
+/** Makes the mock answer `path` with `change(value)`: the body of a
+ * function of `value`, in the page. */
+const answerWith = (page: Page, path: string, change: string) =>
+  page.route('**/src/api/mock.ts*', async (route) => {
+    const response = await route.fetch();
+    const text = (await response.text()).replace(
+      'export function createMockTransport(',
+      'function createOriginalMockTransport(',
+    );
+    await route.fulfill({
+      response,
+      body:
+        text +
+        `\nexport function createMockTransport(options) {
+  const original = createOriginalMockTransport(options);
+  return async (path, init) => {
+    let value = await original(path, init);
+    if (path.startsWith(${JSON.stringify(path)})) { ${change} }
+    return value;
+  };
+}`,
+    });
+  });
+const historyRows = (page: Page) =>
+  page.locator('.history-table tbody > tr:not(.day-heading)');
+
+test.describe('E14 E21: times in New York, the day summer time begins', () => {
+  test.use({ timezoneId: 'America/New_York' });
+  // 05:30 UTC on 8 March 2026 is 00:30 EST, half an hour into the day
+  // whose 02:00 becomes 03:00 EDT.
+  test.beforeEach(async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-03-08T05:30:00Z') });
+  });
+  test('History: day headings and a row, in the zone where the person is', async ({
+    page,
+  }) => {
+    await signIn(page);
+    await go(page, '/history');
+    await expect(page.locator('.loaded-note')).toContainText(
+      'Dates in your time zone (GMT-5)',
+    );
+    // The newest rows are minutes old; then last evening; two are from
+    // the day before, which needs no year in the year it is.
+    await expect(page.locator('tr.day-heading')).toHaveText([
+      'Today',
+      'Yesterday',
+      'Mar 6',
+    ]);
+    // The words, then the exact time for a screen reader.
+    const time = historyRows(page).first().locator('time');
+    await expect(time).toHaveText(
+      /^Just now \(Mar 8, 2026, 00:3\d:\d\d EST\)$/,
+    );
+    await expect(time).toHaveAttribute('datetime', /^2026-03-08T05:3\d:/);
+    // An older row reads in hours; the one from two days ago in days.
+    await expect(
+      page
+        .locator('.history-table tbody > tr')
+        .filter({ has: page.locator('time') })
+        .last()
+        .locator('time'),
+    ).toHaveText(/^1 day ago \(Mar 6, 2026, 22:3\d:\d\d EST\)$/);
+  });
+  test('a relative time is reached with the keyboard and says its exact time', async ({
+    page,
+  }) => {
+    await signIn(page);
+    await go(page, '/history');
+    const row = historyRows(page).first();
+    await row.getByRole('link').first().focus();
+    // Tab along the row to its time.
+    for (let step = 0; step < 6; step++) {
+      if (await page.evaluate(() => document.activeElement?.tagName === 'TIME'))
+        break;
+      await page.keyboard.press('Tab');
+    }
+    const time = row.locator('time');
+    await expect(time).toBeFocused();
+    await expect(page.getByRole('tooltip')).toHaveText(
+      /^Mar 8, 2026, 00:3\d:\d\d EST$/,
+    );
+  });
+});
+
+test.describe('E21: on a phone, a time off to the side', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  test('keeps its exact time shown when the table scrolls to it; Escape hides it', async ({
+    page,
+  }) => {
+    await signIn(page);
+    await go(page, '/history');
+    const row = historyRows(page).first();
+    await row.getByRole('link').first().focus();
+    for (let step = 0; step < 6; step++) {
+      if (await page.evaluate(() => document.activeElement?.tagName === 'TIME'))
+        break;
+      await page.keyboard.press('Tab');
+    }
+    await expect(row.locator('time')).toBeFocused();
+    // The table scrolled sideways to show it: the tooltip stays.
+    await page.waitForTimeout(500);
+    await expect(page.getByRole('tooltip')).toHaveText(
+      /, 20\d\d, \d\d:\d\d:\d\d /,
+    );
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+  });
+});
+
+test.describe('E21: a list open across midnight moves its rows to Yesterday', () => {
+  test.use({ timezoneId: 'Asia/Colombo' });
+  test('History, two minutes before and after midnight in Colombo', async ({
+    page,
+  }) => {
+    // 18:28 UTC is 23:58 in Colombo.
+    await page.clock.install({ time: new Date('2026-12-05T18:28:00Z') });
+    await signIn(page);
+    await go(page, '/history');
+    const first = page.locator('tr.day-heading').first();
+    await expect(first).toHaveText('Today');
+    await page.clock.fastForward('03:00');
+    await expect(first).toHaveText('Yesterday');
+  });
+});
+
+test('E21: one row with a bad time does not take History down', async ({
+  page,
+}) => {
+  await answerWith(
+    page,
+    '/history',
+    `if (value?.items?.length > 3) value = { ...value, items: value.items.map((item, i) =>
+      i === 1 ? { ...item, created_at: 'not a time' }
+      : i === 2 ? { ...item, created_at: '' }
+      : i === 3 ? { ...item, created_at: new Date(Date.now() + 2 * 3600000 + 60000).toISOString() }
+      : item) };`,
+  );
+  await signIn(page);
+  await go(page, '/history');
+  await expect(historyRows(page)).toHaveCount(36);
+  await expect(page.getByRole('main')).not.toContainText(/Invalid|NaN/);
+  await expect(page.locator('tr.day-heading')).toContainText(['Unknown date']);
+  await expect(historyRows(page).nth(1).locator('td').nth(6)).toHaveText(
+    'Unknown',
+  );
+  await expect(historyRows(page).nth(2).locator('td').nth(6)).toHaveText(
+    'Unknown',
+  );
+  // A time ahead of the clock is not "Just now".
+  await expect(historyRows(page).nth(3).locator('td').nth(6)).toHaveText(
+    /^In 2 hr 1 min \(/,
+  );
+});
+
+test('E21: one event with a bad time does not take the audit log down', async ({
+  page,
+}) => {
+  await answerWith(
+    page,
+    '/audit?',
+    `if (value?.items?.length > 2) value = { ...value, items: value.items.map((item, i) =>
+      i === 1 ? { ...item, created_at: 'not a time' } : i === 2 ? { ...item, created_at: '1970-01-01T00:00:00Z' } : item) };`,
+  );
+  await signIn(page);
+  await go(page, '/audit');
+  const rows = page.locator('tbody > tr:not(.day-heading)');
+  await expect(rows.first()).toBeVisible();
+  expect(await rows.count()).toBeGreaterThan(3);
+  await expect(page.getByRole('main')).not.toContainText(
+    /Invalid|NaN|days ago/,
+  );
+  await expect(rows.nth(1).locator('td').nth(4)).toHaveText('Unknown');
+  await expect(rows.nth(2).locator('td').nth(4)).toHaveText('Unknown');
+});
+
+test('E21: Users says Unknown for a bad last sign-in, Never for none, and years', async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date('2026-12-05T12:00:00Z') });
+  await answerWith(
+    page,
+    '/users',
+    `if (value?.items?.length > 2) value = { ...value, items: value.items.map((user, i) =>
+      i === 0 ? { ...user, last_login_at: 'garbage' }
+      : i === 1 ? { ...user, last_login_at: null, created_at: '2025-03-02T10:00:00Z' }
+      : { ...user, last_login_at: '1970-01-01T00:00:00Z' }) };`,
+  );
+  await signIn(page);
+  await go(page, '/users');
+  const rows = page.locator('main tbody > tr');
+  const cell = (row: number, column: number) =>
+    rows.nth(row).locator('td').nth(column);
+  await expect(cell(0, 3)).toHaveText('Unknown');
+  await expect(cell(1, 3)).toHaveText('Never');
+  await expect(cell(2, 3)).toHaveText('Unknown');
+  // Created: always with its year, which tells this year from the last.
+  await expect(cell(0, 4)).toContainText('2026');
+  await expect(cell(1, 4)).toContainText('Mar 2, 2025,');
+  await expect(page.getByRole('main')).not.toContainText(/Invalid|1970/);
+});
+
+test.describe('E21: times inside the Approvals list rows', () => {
+  test.use({ timezoneId: 'America/New_York' });
+  test('each row says its reason, when it was asked and when it expires, with the exact times', async ({
+    page,
+  }) => {
+    // 17:00 UTC on 5 December 2026 is 12:00 EST.
+    await page.clock.install({ time: new Date('2026-12-05T17:00:00Z') });
+    await signIn(page);
+    await go(page, '/approvals');
+    const rows = page.locator('.ar-row');
+    await expect(rows.first()).toBeVisible();
+    const count = await rows.count();
+    expect(count).toBeGreaterThan(1);
+    const names = new Set<string>();
+    let expiring = 0;
+    for (let i = 0; i < count; i++) {
+      const row = rows.nth(i);
+      const reason = (await row.locator('.ar-row-reason').textContent())!;
+      const asked = row.locator('.ar-row-age time');
+      const askedWords = (await asked.evaluate(
+        (time) => time.firstChild!.textContent,
+      ))!;
+      const askedExact = (await asked.getAttribute('title'))!;
+      expect(askedExact).toMatch(/, 2026, \d\d:\d\d:\d\d EST$/);
+      // The name: the action, the reason, then when it was asked, the
+      // words and the exact time.
+      let name = `Review ${reason} Asked ${askedWords} (${askedExact})`;
+      const end = row.locator('.ar-row-end time');
+      if (await end.count()) {
+        const endWords = (await row
+          .locator('.ar-row-end')
+          .evaluate((span) =>
+            [...span.childNodes]
+              .map((node) =>
+                node.nodeName === 'TIME'
+                  ? node.firstChild!.textContent
+                  : node.textContent,
+              )
+              .join(''),
+          ))!;
+        const endExact = (await end.getAttribute('title'))!;
+        if (endWords.startsWith('Expires in ')) expiring++;
+        name += ` ${endWords} (${endExact})`;
+      }
+      await expect(row).toHaveAccessibleName(name);
+      names.add(name);
+    }
+    // Every row is told apart, and the waiting ones say when they expire.
+    expect(names.size).toBe(count);
+    expect(expiring).toBeGreaterThan(0);
+    await expect(
+      rows.filter({ hasText: 'Expires in' }).first(),
+    ).toHaveAccessibleName(
+      /^Review .+ Asked (Just now|\d+ (min|hr) ago) \(Dec 5, 2026, \d\d:\d\d:\d\d EST\) Expires in (1 day|\d+ hr( \d+ min)?) \(Dec 6, 2026, \d\d:\d\d:\d\d EST\)$/,
+    );
+    // No more tab stops: one per row, the row itself.
+    await expect(page.locator('.ar-row [tabindex]')).toHaveCount(0);
+  });
+});
+
+test('E21: an agent’s token countdown reads as an approval expiry does', async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date('2026-12-05T12:00:00Z') });
+  // The demo agent's token ends in 36 hours; another agent's in 20.
+  await answerWith(
+    page,
+    '/agents',
+    `if (Array.isArray(value?.items) && value.items.length > 1) value = { ...value, items: value.items.map((agent, i) =>
+      i > 1 ? agent : { ...agent, paused: false, tokens: (agent.tokens.length ? agent.tokens : [{ id: 'token-' + i, hint: 'abcd',
+        created_at: new Date(Date.now() - 86400000).toISOString(), last_used_at: null }]).map((token) => ({ ...token, revoked_at: null,
+        expires_at: new Date(Date.now() + (i === 0 ? 36 : 20) * 3600000).toISOString() })) }) };`,
+  );
+  await signIn(page);
+  const agents = await api<{ items: { name: string }[] }>(page, '/agents');
+  await go(page, '/agents');
+  const tokens = (name: string) =>
+    page
+      .locator('main tbody > tr')
+      .filter({ has: page.getByRole('link', { name: `Agent ${name}` }) })
+      .locator('td[data-label="Tokens"]');
+  // 36 hours is "1 day", as "Expires in 1 day" on a request; 20 hours is
+  // "20 hr", never "today".
+  await expect(tokens(agents.items[0]!.name)).toContainText(
+    /, ends in 1 day \(/,
+  );
+  await expect(tokens(agents.items[1]!.name)).toContainText(
+    /, ends in 20 hr \(/,
+  );
+  for (const text of await page
+    .locator('td[data-label="Tokens"]')
+    .allTextContents())
+    expect(text).not.toMatch(/ends today|ends in 2 days/);
 });

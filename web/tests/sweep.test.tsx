@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
+import * as Tooltip from '@radix-ui/react-tooltip';
 import { historyState } from '../src/lib/history';
 import {
   isHiddenDatabaseMessage,
@@ -66,10 +67,12 @@ describe('D02: a History row says how the run ended', () => {
   const table = (row: HistoryEntry, expanded = true) =>
     renderToStaticMarkup(
       <MemoryRouter>
-        <HistoryTable
-          items={[row]}
-          initialExpanded={expanded ? row.id : null}
-        />
+        <Tooltip.Provider>
+          <HistoryTable
+            items={[row]}
+            initialExpanded={expanded ? row.id : null}
+          />
+        </Tooltip.Provider>
       </MemoryRouter>,
     );
   it('the expanded row says Failed before the SQL and the message', () => {
@@ -696,8 +699,7 @@ describe('D15: a date range read from the address', () => {
 });
 
 import { auditTarget, type TargetNames } from '../src/lib/audit';
-import { timeValue } from '../src/lib/time-value';
-import { zoneDates } from '../src/lib/activity';
+import { timeValue, zoneDates } from '../src/lib/time';
 
 describe('D30: audit targets and time values', () => {
   const names: TargetNames = {

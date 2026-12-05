@@ -183,6 +183,7 @@ export function ClusterCollection({
                     >
                       <RelativeTime
                         value={lastQueried.get(cluster.id) ?? null}
+                        missing="—"
                       />
                     </td>
                   </tr>

@@ -256,7 +256,7 @@ function ActivityRow({
           {cluster && <EnvBadge environment={cluster.environment} />}
         </span>
         <span className="ov-activity-time">
-          <RelativeTime value={entry.created_at} />
+          <RelativeTime value={entry.created_at} inControl />
         </span>
       </Link>
     </li>

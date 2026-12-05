@@ -297,6 +297,25 @@ change the API and storage schema; migrations run automatically at startup.
   "0 ms" (the gateway counts whole milliseconds), on the Health tab, the
   cluster list, the overview and a connection test; a check that was not
   measured shows no latency.
+- One time policy: every date and time in the console is written the same
+  way on every page, in English whatever the browser's language, in the
+  browser's time zone (or UTC, from Preferences), 24-hour, with the zone
+  named. A time in a database row reads the same in the console's results
+  as in an approval's preview ("2026-12-05 03:08:00 GMT+5:30"). A full
+  time says its year when it is not this year, and always for an expiry,
+  a last sign-in or a creation, so last year's date no longer reads as
+  this year's. A relative time ("3 min ago") can be reached with the
+  keyboard, which shows its exact time, and a screen reader hears that
+  time too; it was in a mouse-only hover. A time more than a minute ahead
+  of the clock reads "In 2 hr", not "Just now"; units read "min", "hr"
+  and "days" everywhere ("Expires in 30 days", not "720h 0m"); further
+  than 30 days, the date.
+  History and the audit log left open past midnight move their rows from
+  Today to Yesterday. A missing or broken time reads "Unknown" (or
+  "Never" where there is none), never "Invalid Date" or "20789 days ago",
+  and one row with a broken time no longer replaces all of History or the
+  audit log with "Invalid time value". The Health tab says how long ago
+  its check ran, as the agent login does.
 
 ## [0.2.3] - 2026-12-01
 
