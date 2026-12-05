@@ -111,6 +111,21 @@ async fn command(connection: &mut PgConnection, sql: &str) -> Result<(), Connect
     Ok(())
 }
 
+/// Stop the statement on the server when the connection is dropped before
+/// its work finished: the future that ran it was dropped (its task aborted,
+/// its client gone). Closing the connection alone does not stop it; the
+/// server would run it until it ends or times out.
+fn cancel_on_discard(connection: &mut GuardedConnection<sqlx::Postgres>, pool: &PgPool, pid: i32) {
+    let pool = pool.clone();
+    connection.on_discard(move || {
+        // Dropping outside a runtime (e.g. during shutdown) must not panic.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                cancel::postgres(&pool, pid).await;
+            });
+        }
+    });
+}
 pub(crate) async fn execute(
     pool: &PgPool,
     sql: &str,
@@ -135,6 +150,7 @@ pub(crate) async fn execute(
             .await
             .map_err(cancel::error)?;
         pid.store(id, Ordering::Relaxed);
+        cancel_on_discard(&mut connection, pool, id);
         setup(&mut connection, limits, write_cap.is_some()).await?;
         let result = if let Some(cap) = write_cap {
             write(&mut connection, sql, None, limits, cap).await
@@ -177,6 +193,9 @@ pub(crate) async fn execute(
         if id != 0 {
             cancel::postgres(pool, id).await;
         }
+        // Sent: the drop need not send it again. Cleared only now, so a drop
+        // while the cancel was still on its way sends it instead.
+        connection.clear_discard_hook();
         // Drop closes unfinished transactions; pool capacity stays reserved until close.
     }
     result.map(|mut result| {
@@ -211,6 +230,7 @@ async fn in_write_transaction<T>(
             .await
             .map_err(cancel::error)?;
         pid.store(id, Ordering::Relaxed);
+        cancel_on_discard(&mut connection, pool, id);
         setup(&mut connection, limits, true).await?;
         match body(&mut connection).await {
             Ok(value) => {
@@ -237,6 +257,9 @@ async fn in_write_transaction<T>(
         if id != 0 {
             cancel::postgres(pool, id).await;
         }
+        // Sent: the drop need not send it again. Cleared only now, so a drop
+        // while the cancel was still on its way sends it instead.
+        connection.clear_discard_hook();
     }
     result
 }

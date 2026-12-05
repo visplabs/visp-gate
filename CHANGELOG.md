@@ -46,6 +46,17 @@ change the API and storage schema; migrations run automatically at startup.
 
 ### Fixed
 
+- On PostgreSQL a statement whose execution was dropped before it ended (for
+  example a check that runs inside a request whose client went away, or a
+  run that an outer time limit ended) went on running on the database until
+  it finished or timed out, with its locks: the gateway only closed the
+  connection, and PostgreSQL does not notice that while a statement runs.
+  MySQL already stopped such a statement. The gateway now cancels it on the
+  server (`pg_cancel_backend`) on every path that runs one: a read, a write,
+  a dry run, an approved write, the cost check and the function check. In
+  the tests it stops within about 50 ms. On both engines a statement that
+  was cancelled and then dropped while the cancel was still being sent
+  also stops now; it used to run on.
 - A schema change on a MySQL cluster (`CREATE TABLE`, also `… AS SELECT`
   and `… LIKE`, `CREATE VIEW`, `TRUNCATE`, `ALTER TABLE`, `DROP TABLE` and
   the others) was accepted as an approval request with `allow_ddl` on, and

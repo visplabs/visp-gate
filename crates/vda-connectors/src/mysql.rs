@@ -361,11 +361,13 @@ pub(crate) async fn execute(
     ) || matches!(&result, Ok(result) if result.truncated && write_cap.is_none())
     {
         connection.discard();
-        connection.clear_discard_hook();
         let backend = id.load(Ordering::Relaxed);
         if backend != 0 {
             cancel::mysql(pool, backend).await;
         }
+        // Sent: the drop need not send it again. Cleared only now, so a drop
+        // while the cancel was still on its way sends it instead.
+        connection.clear_discard_hook();
     }
     result.map(|mut result| {
         result.elapsed_ms = limits::elapsed(start);

@@ -63,8 +63,10 @@ functions, issues (with severity + stable code), risk level, overall verdict
 (MySQL: `SET SESSION TRANSACTION READ ONLY`, `max_execution_time`,
 `innodb_lock_wait_timeout`), streams rows and stops at the row/byte cap, always
 rolls back. Writes run in a transaction that is rolled back if affected rows
-exceed the cap. Cancellation kills the query server-side
-(`pg_cancel_backend` / `KILL QUERY`). Also: health probe, `EXPLAIN` cost,
+exceed the cap. Cancellation, the deadline and a dropped execution (its
+future dropped, for example its task aborted) kill the query server-side
+(`pg_cancel_backend` / `KILL QUERY`), on every path that runs a statement;
+closing the connection alone would leave it running. Also: health probe, `EXPLAIN` cost,
 schema introspection, connection test.
 
 ### crates/vda-discovery (cloud inventory)
