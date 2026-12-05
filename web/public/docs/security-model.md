@@ -324,7 +324,15 @@ through a bounded 4,096-event queue that waits at most 250 ms per event and may
 lose events in a crash; permanent failures log structured `audit_dead_letter`
 records. The queue is written in batches of up to 256 events, one statement
 each; a batch that the database refuses is written again event by event, so
-one bad event does not take the others with it. Records left `running` after
+one bad event does not take the others with it. At shutdown the queue has
+five seconds to drain; an event not written by then is logged in full as
+`audit_dead_letter` with the reason `shutdown deadline`, so it is in the
+table or in the log, never in neither. (An event of the batch that was being
+written when the five seconds ended can be in both.) That holds only while
+ERROR lines of the target `vda_core::audit` are logged (`RUST_LOG=off`, or a
+filter that leaves that target out, hides them), and only when the process is
+given the time: a SIGKILL before the HTTP drain and these five seconds end
+loses the queue with no log line, so the stop grace period must cover both. Records left `running` after
 a crash become `unknown` after the maximum statement timeout plus five minutes.
 
 ### A tamper-evident audit log

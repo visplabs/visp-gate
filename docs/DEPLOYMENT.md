@@ -363,7 +363,15 @@ a minute on each node, for all administrators together.
 
 - Shutdown is graceful: active queries are cancelled, HTTP requests and queued
   history drain, what can be sealed is sealed and the head of the audit chain
-  is logged, pools close and the scheduler lock is released.
+  is logged, pools close and the scheduler lock is released. The audit queue
+  has five seconds to drain: an event it has not written by then is logged in
+  full as `audit_dead_letter` (reason `shutdown deadline`). Keep those log
+  lines: such an event may be in the log only. They are ERROR lines of the
+  target `vda_core::audit`; a `RUST_LOG` that hides them (`off`, or a filter
+  that leaves that target out) loses such an event without a trace. Give the
+  container a stop grace period longer than the HTTP drain plus these five
+  seconds (Docker's default is 10 s): a SIGKILL before the drain ends loses
+  the queue, with no log line.
 - Each node keeps small per-cluster connection pools (up to five connections per
   endpoint). Budget target connections across replicas accordingly.
 - Concurrency limits, cancellation and login throttling are per node. Use

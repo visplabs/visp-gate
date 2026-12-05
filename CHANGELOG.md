@@ -237,6 +237,16 @@ change the API and storage schema; migrations run automatically at startup.
   empty list in a picker says why (no projects, no clusters, still
   loading), once; the avatar button has the focus ring of the other
   controls; long SQL lines wrap on a phone.
+- The documentation now says what happens to queued audit events at
+  shutdown: the queue has five seconds to drain, and an event not written by
+  then is logged in full as `audit_dead_letter` with the reason `shutdown
+  deadline`. This was already so; it was not written down. No queued event
+  is lost without that log line, as long as the log keeps ERROR lines of
+  `vda_core::audit` and the stop grace period covers the HTTP drain plus
+  those five seconds (a SIGKILL earlier loses the queue). The test of the
+  shutdown drain no longer fails on a slow machine: it checks that each
+  queued event is written or logged; another checks that on a healthy
+  database every queued event is written.
 
 ## [0.2.3] - 2026-12-01
 
