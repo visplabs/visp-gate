@@ -232,10 +232,31 @@ test('a workspace with everything done but an agent has one next step: connect o
   );
 });
 
-test('on a phone the first screen shows the next step and the agents, not only setup', async ({
+// When a review waits, Needs you comes first instead (needs-you-first.spec).
+test('on a phone, with no review waiting, the first screen shows the next step and the agents, not only setup', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/src/api/mock.ts*', async (route) => {
+    const response = await route.fetch();
+    const text = (await response.text()).replace(
+      'export function createMockTransport(',
+      'function createOriginalMockTransport(',
+    );
+    await route.fulfill({
+      response,
+      body:
+        text +
+        `\nexport function createMockTransport(options) {
+  const original = createOriginalMockTransport(options);
+  return async (path, init) => {
+    const value = await original(path, init);
+    if (path.startsWith('/approvals?')) return { items: [], next_cursor: null };
+    return value;
+  };
+}`,
+    });
+  });
   await signIn(page);
   const setup = page.getByRole('region', { name: 'Workspace setup' });
   await expect(setup.locator('li:visible')).toHaveCount(1);

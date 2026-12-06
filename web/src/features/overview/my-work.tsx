@@ -8,7 +8,7 @@ import type {
   HistoryEntry,
   Page,
 } from '../../api/types';
-import { useResource } from '../../lib/query';
+import { REVIEW_READS, useResource, useReviewRead } from '../../lib/query';
 import { useUser } from '../auth/session';
 import {
   EnvBadge,
@@ -109,10 +109,8 @@ function ReviewRow({
  * caller's own requests that still wait. */
 export function useReviews() {
   const user = useUser();
-  const mine = useResource<Page<Approval>>(
-      '/approvals?mine=true&status=pending&limit=5',
-    ),
-    inbox = useResource<Page<Approval>>('/approvals?status=pending&limit=50'),
+  const mine = useReviewRead<Page<Approval>>(REVIEW_READS.mine),
+    inbox = useReviewRead<Page<Approval>>(REVIEW_READS.inbox),
     clusters = useResource<{ items: Cluster[] }>('/clusters');
   const now = useMinuteClock();
   const waiting = useMemo(() => {
@@ -143,8 +141,15 @@ export function useReviews() {
  * fabricated totals. Reviews first, ranked by risk and expiry, then the
  * caller's own requests that still wait. With `primary`, the first review
  * is the page's one primary action. */
-export function NeedsYou({ primary = false }: { primary?: boolean }) {
-  const { mine, inbox, clusters, waiting, pending } = useReviews();
+export function NeedsYou({
+  primary = false,
+  reviews,
+}: {
+  primary?: boolean;
+  /** The page's own reads (useReviews), so the section adds no reader. */
+  reviews: ReturnType<typeof useReviews>;
+}) {
+  const { mine, inbox, clusters, waiting, pending } = reviews;
   const clusterById = useMemo(
     () => new Map(clusters.data?.items.map((c) => [c.id, c]) ?? []),
     [clusters.data],

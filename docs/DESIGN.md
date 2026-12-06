@@ -200,11 +200,26 @@ view.
 
 ## Pages
 
-- **Overview** opens with a greeting and one line of counts, then _Needs you_:
-  approvals waiting for my review, my pending requests and clusters down or
-  degraded ("You're all caught up" when empty). Then recent queries
+- **Overview** opens with a greeting and one line of counts. _Needs you_
+  holds the approvals waiting for my review and my own pending requests
+  ("Nothing needs you." when empty). Then recent queries
   (Mine/Everyone). The setup checklist is compact, dismissible and hidden once
-  complete. Once it has loaded, the page has exactly one primary action,
+  complete. Where _Needs you_ is: first, above setup, the demo card, Agents
+  and the gate's tiles, when a review waits, so its _Review_ is on the
+  first screen; otherwise in its usual place, below the tiles. Once its own
+  read is in, the page waits up to 300 ms for the reviews; if they have not
+  answered by then, it shows with _Needs you_ in its usual place, loading.
+  A first read of the reviews that fails also leaves it there.
+  After that only a read that works moves it: up when it finds the first
+  review, down when the last one has gone; a read that fails keeps its
+  place. It moves as it is: the focus stays on its control. Where the page
+  is after a move depends on the page just before the change ("in view" is
+  the part of the page below the top bar): if the focus was on a control in
+  the section and that control is still there, it is kept in view, whole
+  (when the focused review itself goes, the focus falls to the page and the
+  next rule decides); else, if the section was in view, its top is shown below the top bar (moved up, the page goes
+  to its top); else the page does not change the scroll at all. A focus
+  elsewhere on the page never scrolls it. Once it has loaded, the page has exactly one primary action,
   chosen in this order: the first review waiting, setup's next step while
   setup shows, "Connect an agent" when there is no agent, else _Open
   console_; every other action is secondary. On a phone the four buttons

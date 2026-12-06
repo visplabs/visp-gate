@@ -1,3 +1,5 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { counted } from '../../lib/utils';
 import { clusterListPath } from '../../lib/workspace';
@@ -262,16 +264,134 @@ function useActivity(enabled: boolean) {
   return history.data.items.length > 0 || approvals.data.items.length > 0;
 }
 
+/** Whether a review waits: undefined until the reads of Needs you have
+ * answered. Needs you shows the reviews only when all its reads answered. */
+function reviewWaits(
+  reviews: ReturnType<typeof useReviews>,
+): boolean | undefined {
+  const reads = [reviews.mine, reviews.inbox, reviews.clusters];
+  if (reads.some((read) => read.isPending)) return;
+  return reads.every((read) => !read.error) && reviews.waiting.length > 0;
+}
+
+/** How long the page waits for the reviews once its own read is in: then
+ * it shows in the usual order, and a review that comes later moves Needs
+ * you up once. */
+const REVIEWS_GRACE_MS = 300;
+
+/** Whether Needs you goes first: undefined until decided. It is decided
+ * when the reviews have been read, or in the usual place when they have
+ * not answered `REVIEWS_GRACE_MS` after `ready`. After that only a read
+ * that worked changes it: a failed read keeps the place. */
+function useReviewFirst(
+  reviews: ReturnType<typeof useReviews>,
+  ready: boolean,
+) {
+  const waits = reviewWaits(reviews);
+  const failed = [reviews.mine, reviews.inbox, reviews.clusters].some(
+    (read) => read.error,
+  );
+  const [first, setFirst] = useState<boolean | undefined>(undefined);
+  if (waits !== undefined && (!failed || first === undefined)) {
+    const next = !failed && waits;
+    if (next !== first) setFirst(next);
+  }
+  const undecided = first === undefined;
+  useEffect(() => {
+    if (!ready || !undecided) return;
+    const timer = setTimeout(() => setFirst(false), REVIEWS_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [ready, undecided]);
+  return first;
+}
+
+/** What is in view of the box the page scrolls in: the part below the top
+ * bar, which lies over the box. */
+function viewOf(box: Element) {
+  const { top, bottom } = box.getBoundingClientRect();
+  const bar = document.querySelector('.topbar')?.getBoundingClientRect();
+  return { top: Math.max(top, bar?.bottom ?? top), bottom };
+}
+/** Room left between what is scrolled into view and the view's edge. */
+const EDGE = 16;
+/** Scrolls `box` the least that shows `element` whole, or its top when it
+ * is taller than the view. */
+function reveal(element: Element, box: Element) {
+  const view = viewOf(box),
+    { top, bottom } = element.getBoundingClientRect();
+  if (top >= view.top && bottom <= view.bottom) return;
+  if (top < view.top || bottom - top > view.bottom - view.top - 2 * EDGE)
+    box.scrollTop += top - view.top - EDGE;
+  else box.scrollTop += bottom - view.bottom + EDGE;
+}
+/** Before a move: the control in the section that has the focus, and
+ * whether the section was in view. */
+function measure(holder: HTMLElement) {
+  const box = holder.closest('main');
+  const active = document.activeElement;
+  const focus =
+    active instanceof HTMLElement && holder.contains(active) ? active : null;
+  if (!box) return { focus, seen: false };
+  const view = viewOf(box);
+  const { top, bottom } = (
+    holder.firstElementChild ?? holder
+  ).getBoundingClientRect();
+  return { focus, seen: bottom > view.top && top < view.bottom };
+}
+
+/** Needs you is one section in one place of the component tree, shown in
+ * one of two places of the page: its DOM node moves, so nothing in it is
+ * built again (its state, the focus, the pointer stay), and the focus stays
+ * on the same control. Where the page is after a move is decided by the
+ * page as it was before the change, measured in the render, before React
+ * changes the page:
+ * - the focus was in the section: that control is kept in view;
+ * - else the section was in view: it is shown below the top bar, its top
+ *   first (moved up, the page goes to its top);
+ * - else the scroll is left alone. */
+function useMovable(first: boolean | undefined) {
+  const [holder] = useState(() => {
+    const element = document.createElement('div');
+    element.className = 'ov-holder';
+    return element;
+  });
+  const top = useRef<HTMLDivElement>(null),
+    below = useRef<HTMLDivElement>(null),
+    before = useRef<ReturnType<typeof measure>>(null);
+  const placed = holder.parentElement;
+  if (placed && placed !== (first ? top : below).current)
+    before.current = measure(holder);
+  useLayoutEffect(() => {
+    const slot = (first ? top : below).current;
+    if (!slot || holder.parentElement === slot) return;
+    const box = slot.closest('main'),
+      was = holder.parentElement && before.current;
+    before.current = null;
+    slot.append(holder);
+    if (!box || !was) return;
+    if (was.focus?.isConnected) {
+      if (document.activeElement !== was.focus)
+        was.focus.focus({ preventScroll: true });
+      reveal(was.focus, box);
+    } else if (was.seen) {
+      if (first) box.scrollTop = 0;
+      else reveal(holder.firstElementChild ?? holder, box);
+    }
+  });
+  return { holder, top, below };
+}
+
 /** The page's one primary action, once what decides it is read. */
-function useLead(admin: boolean, setup: ReturnType<typeof useSetup>) {
-  const reviews = useReviews(),
+function useLead(
+  admin: boolean,
+  setup: ReturnType<typeof useSetup>,
+  reviews: ReturnType<typeof useReviews>,
+) {
+  const waits = reviewWaits(reviews),
     agents = useResource<Page<Agent>>(AGENTS_PATH);
   const lead = (): Lead | undefined => {
-    const reads = [reviews.mine, reviews.inbox, reviews.clusters];
-    if (reads.some((read) => read.isPending)) return;
-    // Needs you shows the reviews only when all its reads answered.
-    if (reads.every((read) => !read.error) && reviews.waiting.length)
-      return 'review';
+    if (waits === undefined) return;
+    if (waits) return 'review';
     if (admin && setup.status === 'loading') return;
     if (setup.status === 'shown') return 'setup';
     if (agents.isPending) return;
@@ -286,17 +406,23 @@ export function OverviewPage() {
     user = useUser();
   const admin = user?.org_role === 'admin';
   const setup = useSetup(admin);
-  const lead = useLead(admin, setup);
+  const reviews = useReviews();
+  const lead = useLead(admin, setup, reviews);
+  // When a review waits, Needs you comes first, so its Review is on the
+  // first screen; otherwise the order is as it was. The page waits for
+  // the reviews only a moment after its own read (useReviewFirst).
+  const reviewFirst = useReviewFirst(reviews, !!query.data);
+  const needs = useMovable(reviewFirst);
   // The demo is offered to whoever sets the workspace up.
   const active = useActivity(admin);
-  if (query.isPending || query.error)
+  if (query.isPending || query.error || reviewFirst === undefined)
     return (
       <>
         <Heading primary={lead === 'console'} />
-        {query.isPending ? (
-          <Skeleton />
+        {query.error ? (
+          <ErrorPanel error={query.error} retry={() => void query.refetch()} />
         ) : (
-          <ErrorPanel error={query.error!} retry={() => void query.refetch()} />
+          <Skeleton />
         )}
       </>
     );
@@ -304,13 +430,18 @@ export function OverviewPage() {
   return (
     <div className="ov">
       <Heading primary={lead === 'console'} />
+      {createPortal(
+        <NeedsYou primary={lead === 'review'} reviews={reviews} />,
+        needs.holder,
+      )}
+      <div ref={needs.top} className="ov-main ov-first" />
       {admin && <SetupChecklist setup={setup} primary={lead === 'setup'} />}
       {active === false && <DemoCard />}
       <AgentActivity primary={lead === 'agent'} />
       <GateTiles data={data} />
       <div className="ov-columns">
         <div className="ov-main">
-          <NeedsYou primary={lead === 'review'} />
+          <div ref={needs.below} className="ov-holder" />
           <MyWork />
         </div>
         <aside className="ov-side" aria-label="Databases">

@@ -26,7 +26,12 @@ import {
   Bot,
 } from 'lucide-react';
 import type { Cluster, Project, Grant, Page } from '../api/types';
-import { useAction, useResource } from '../lib/query';
+import {
+  REVIEW_READS,
+  useAction,
+  usePrefetch,
+  useResource,
+} from '../lib/query';
 import { useUser } from '../features/auth/session';
 import { useTheme } from '../lib/theme';
 import { BrandMark } from './ui/brand';
@@ -68,6 +73,7 @@ const administration = [
   { to: '/settings', text: 'Settings', icon: Settings },
 ];
 const noClusters: Cluster[] = [];
+const reviewReads = Object.values(REVIEW_READS);
 const focusableSelector =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 export function Shell() {
@@ -88,6 +94,7 @@ export function Shell() {
   const { theme, setTheme } = useTheme();
   const projects = useResource<{ items: Project[] }>('/projects');
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
+  usePrefetch(reviewReads, location.pathname === '/overview');
   const grantDirectory = useResource<Page<Grant>>(
     '/grants?limit=1',
     user?.org_role !== 'admin',

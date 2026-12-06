@@ -83,6 +83,26 @@ change the API and storage schema; migrations run automatically at startup.
   Connect an agent screens), no wider than the text. The user menu has
   _Documentation_, a list of every document (`/help`), and the command
   palette finds a document by its title.
+- When a review waits, the overview shows _Needs you_ first, above setup,
+  the agents and the gate's tiles, so its _Review_ button is no longer
+  pushed below the first screen by setup (with a short request reason it
+  is on the first screen at every size; a very long reason is shown in
+  full and can still push it down). When nothing waits, the order is as
+  before. The overview waits for the reviews at most a moment; if they
+  answer later, the section moves up once. A read that fails never moves
+  it. When it moves with the focus on one of its controls and that control
+  is still there, the focus stays there and that control is kept in view
+  (when the focused review itself goes, the focus falls to the page);
+  else, if the section was in view, its top is shown (moved up, the page goes to its top); else the
+  overview does not change the scroll.
+- An administrator can delete a user who never signed in (an invitation
+  made by mistake): _Delete user_ in the row's menu, with a confirmation
+  that names the person. `DELETE /users/:id?permanent=true` removes the
+  account and its grants and records `user.delete` with the email; it
+  answers 409 when the person has signed in or anything records them
+  (queries, requests, reviews, audit events, agents), and such an account
+  can still only be disabled, as before. Nobody can delete their own
+  account, so the last administrator stays.
 
 ### Fixed
 

@@ -956,3 +956,19 @@ a.ov-agent-session:focus-visible {
     padding: 14px;
   }
 }
+
+/* Needs you first, when a review waits: the same column type as below, so
+   its rows lay out as they do there, and the space of a section after it.
+   Empty, the place takes no room: it changes only as the section moves in
+   or out, so the page can keep what is in view where it is. */
+.ov-first {
+  margin-bottom: var(--space-8);
+}
+.ov-first:empty {
+  display: none;
+}
+/* Needs you moves between two places without being built again: the boxes
+   that hold it, and an empty place, add no box of their own. */
+.ov-holder {
+  display: contents;
+}
