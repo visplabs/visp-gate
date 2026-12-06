@@ -1798,6 +1798,746 @@ async fn user_events_record_the_email() {
     f.close().await;
 }
 
+/// The organization never loses its last active administrator: not through
+/// two administrators who disable, demote or delete each other at the same
+/// moment, nor through any order of those requests. The one that would leave
+/// none gets 409; nothing answers 5xx.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_active_administrator_is_never_removed_by_racing_requests() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let active_admins = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM users WHERE org_role='admin' AND NOT disabled",
+        )
+        .fetch_one(&f.db)
+    };
+    // Two administrators, the only active ones; each with a session. `signed`
+    // says whether they signed in (only an account that never did can be
+    // deleted).
+    let pair = |round: usize, signed: bool| {
+        let db = f.db.clone();
+        async move {
+            sqlx::query("UPDATE users SET disabled=true WHERE org_role='admin' AND NOT disabled")
+                .execute(&db)
+                .await
+                .unwrap();
+            let mut ids = Vec::new();
+            for side in ["x", "y"] {
+                let id = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role,last_login_at) VALUES ($1,$2,'Admin',$3,'admin',CASE WHEN $4 THEN now() END)")
+                    .bind(id).bind(format!("{side}{round}@race.example")).bind("unused").bind(signed)
+                    .execute(&db).await.unwrap();
+                ids.push(id);
+            }
+            let x = Fixture::session(&db, ids[0]).await;
+            let y = Fixture::session(&db, ids[1]).await;
+            (ids[0], x, ids[1], y)
+        }
+    };
+    let disable = |id: Uuid| ("DELETE", format!("/users/{id}"), None);
+    let disable_patch = |id: Uuid| {
+        (
+            "PATCH",
+            format!("/users/{id}"),
+            Some(json!({"disabled":true})),
+        )
+    };
+    let demote = |id: Uuid| {
+        (
+            "PATCH",
+            format!("/users/{id}"),
+            Some(json!({"org_role":"member"})),
+        )
+    };
+    let delete = |id: Uuid| ("DELETE", format!("/users/{id}?permanent=true"), None);
+    type Make = fn(Uuid) -> (&'static str, String, Option<Value>);
+    let kinds: [(&str, Make, Make, bool); 7] = [
+        ("disable vs disable", disable, disable, true),
+        ("disable (PATCH) vs disable", disable_patch, disable, true),
+        ("demote vs demote", demote, demote, true),
+        ("disable vs demote", disable, demote, true),
+        ("disable vs delete", disable, delete, false),
+        ("demote vs delete", demote, delete, false),
+        ("delete vs delete", delete, delete, false),
+    ];
+    let mut outcomes = std::collections::BTreeMap::<String, usize>::new();
+    for round in 0..70 {
+        let (name, first, second, signed) = kinds[round % kinds.len()];
+        let (x, x_cookie, y, y_cookie) = pair(round, signed).await;
+        // x acts on y while y acts on x.
+        let (m1, p1, b1) = first(y);
+        let (m2, p2, b2) = second(x);
+        let ((s1, v1), (s2, v2)) = tokio::join!(
+            f.request(m1, &p1, &x_cookie, b1),
+            f.request(m2, &p2, &y_cookie, b2),
+        );
+        for (s, v) in [(s1, &v1), (s2, &v2)] {
+            assert!(!s.is_server_error(), "{name}: {s} {v}");
+        }
+        assert!(
+            active_admins().await.unwrap() >= 1,
+            "{name}, round {round}: no active administrator left ({s1} {v1}; {s2} {v2})"
+        );
+        // One of the two wins; the other is refused with the reason, or
+        // finds its session already ended by the winner (401).
+        let wins = [s1, s2].iter().filter(|s| s.is_success()).count();
+        assert_eq!(wins, 1, "{name}, round {round}: {s1} {v1}; {s2} {v2}");
+        for (s, v) in [(s1, &v1), (s2, &v2)] {
+            // A delete can also be refused because the winner's own request
+            // just gave the account history.
+            if s == StatusCode::CONFLICT {
+                let reason = v["error"]["message"].as_str().unwrap_or("");
+                assert!(
+                    reason == "The last administrator cannot be removed."
+                        || reason == "This account has history, so it can only be disabled.",
+                    "{name}: {v}"
+                );
+            }
+        }
+        *outcomes.entry(format!("{name}: {s1} / {s2}")).or_default() += 1;
+    }
+    eprintln!("outcomes: {outcomes:#?}");
+    f.close().await;
+}
+
+/// One request at a time, an administrator still disables, demotes or
+/// deletes another one as before, and the organization keeps one.
+#[tokio::test]
+async fn one_administrator_still_removes_another_one_at_a_time() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let admin = |email: &'static str, signed: bool| {
+        let db = f.db.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role,last_login_at) VALUES ($1,$2,'Admin',$3,'admin',CASE WHEN $4 THEN now() END)")
+                .bind(id).bind(email).bind("unused").bind(signed).execute(&db).await.unwrap();
+            id
+        }
+    };
+    let state = |id: Uuid| {
+        sqlx::query_as::<_, (String, bool)>("SELECT org_role,disabled FROM users WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&f.db)
+    };
+    // Each other administrator goes one way; the caller stays.
+    let a = admin("a@seq.example", true).await;
+    let b = admin("b@seq.example", true).await;
+    let c = admin("c@seq.example", false).await;
+    let d = admin("d@seq.example", true).await;
+    let (s, v) = f
+        .request("DELETE", &format!("/users/{a}"), &f.admin_cookie, None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let (s, v) = f
+        .request(
+            "PATCH",
+            &format!("/users/{b}"),
+            &f.admin_cookie,
+            Some(json!({"org_role":"member"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = f
+        .request(
+            "DELETE",
+            &format!("/users/{c}?permanent=true"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let (s, v) = f
+        .request(
+            "PATCH",
+            &format!("/users/{d}"),
+            &f.admin_cookie,
+            Some(json!({"disabled":true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(state(a).await.unwrap(), Some(("admin".into(), true)));
+    assert_eq!(state(b).await.unwrap(), Some(("member".into(), false)));
+    assert_eq!(state(c).await.unwrap(), None);
+    assert_eq!(state(d).await.unwrap(), Some(("admin".into(), true)));
+    // A disabled administrator can be demoted, enabled and disabled again,
+    // and a member promoted and demoted: none of that is the last one.
+    for body in [
+        json!({"org_role":"member"}),
+        json!({"org_role":"admin","disabled":false}),
+        json!({"disabled":true}),
+    ] {
+        let (s, v) = f
+            .request("PATCH", &format!("/users/{d}"), &f.admin_cookie, Some(body))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    // Your own account: still 400, never 409.
+    for (method, path, body) in [
+        ("DELETE", format!("/users/{}", f.admin), None),
+        (
+            "PATCH",
+            format!("/users/{}", f.admin),
+            Some(json!({"disabled":true})),
+        ),
+        (
+            "PATCH",
+            format!("/users/{}", f.admin),
+            Some(json!({"org_role":"member"})),
+        ),
+        ("DELETE", format!("/users/{}?permanent=true", f.admin), None),
+    ] {
+        let (s, v) = f.request(method, &path, &f.admin_cookie, body).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{method} {path}: {v}");
+    }
+    let admins: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE org_role='admin' AND NOT disabled")
+            .fetch_one(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(admins, 1);
+    f.close().await;
+}
+
+/// A person for the administrator race tests: `signed` says whether they
+/// ever signed in (only an account that never did can be deleted). Their
+/// password is the fixture's ("dummy-password-never-used").
+async fn person(f: &Fixture, id: Uuid, role: &str, disabled: bool, signed: bool) -> String {
+    let email = format!("{}@race.example", id.simple());
+    sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role,disabled,last_login_at) VALUES ($1,$2,'Person',$3,$4,$5,CASE WHEN $6 THEN now() END)")
+        .bind(id).bind(&email).bind(&f.state.dummy_password_hash).bind(role).bind(disabled).bind(signed)
+        .execute(&f.db).await.unwrap();
+    email
+}
+/// Ids in the order the database sorts them (both compare the 16 bytes).
+fn sorted_ids<const N: usize>() -> [Uuid; N] {
+    let mut ids = [Uuid::nil(); N];
+    for id in &mut ids {
+        *id = Uuid::new_v4();
+    }
+    ids.sort();
+    ids
+}
+async fn retire_administrators(f: &Fixture) {
+    sqlx::query("UPDATE users SET disabled=true WHERE org_role='admin' AND NOT disabled")
+        .execute(&f.db)
+        .await
+        .unwrap();
+}
+type Held = sqlx::Transaction<'static, sqlx::Postgres>;
+/// Another transaction locks rows of `id` with `sql` (as a request that
+/// changes them would). The lock is taken before the timed requests start,
+/// so they meet it in a known order; `release` lets it go after `ms`.
+async fn hold(db: &sqlx::PgPool, sql: &str, id: Uuid) -> Held {
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query(sql).bind(id).execute(&mut *tx).await.unwrap();
+    tx
+}
+async fn hold_row(db: &sqlx::PgPool, id: Uuid) -> Held {
+    hold(db, "SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", id).await
+}
+async fn release(tx: Held, ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    tx.commit().await.unwrap();
+}
+async fn after(
+    ms: u64,
+    app: &Router,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    body: Option<Value>,
+    peer: &str,
+) -> (StatusCode, Value) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    call(
+        app,
+        method,
+        &format!("/api/v1{path}"),
+        cookie,
+        body,
+        None,
+        peer,
+    )
+    .await
+}
+
+/// Review r1 of 9b9c81e, reproduction 1. T is a disabled administrator whose
+/// id sorts first. B demotes T, A enables T and A disables a member, in
+/// that order, while two other transactions hold A's row and one of T's
+/// sessions. Each request changes who may be an active administrator, so
+/// they run one after the other: none answers 5xx.
+/// The two holds make the requests meet on both designs. On head the
+/// demotion waits for T's session (it ends T's sessions) while it holds the
+/// administrators' lock, so the enable and the disable queue behind it.
+/// With 9b9c81e's ordered row locks the demotion waited for A's row, the
+/// enable (which took no lock) made T active meanwhile, and the disable
+/// then locked T before A: a deadlock, 500. Holding T's own row instead
+/// cannot show that: the enable would wait for it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enable_beside_a_demotion_and_a_disable_never_deadlocks() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    retire_administrators(&f).await;
+    let [t, a, b] = sorted_ids();
+    person(&f, t, "admin", true, true).await;
+    person(&f, a, "admin", false, true).await;
+    person(&f, b, "admin", false, true).await;
+    let ca = Fixture::session(&f.db, a).await;
+    let cb = Fixture::session(&f.db, b).await;
+    let peer = "127.0.0.1:1234";
+    let (on_t, on_member) = (format!("/users/{t}"), format!("/users/{}", f.recipient));
+    let _t = Fixture::session(&f.db, t).await;
+    let held_a = hold_row(&f.db, a).await;
+    let held_t = hold(
+        &f.db,
+        "SELECT 1 FROM sessions WHERE user_id=$1 FOR UPDATE",
+        t,
+    )
+    .await;
+    let (_, _, y, x, z) = tokio::join!(
+        release(held_a, 1500),
+        release(held_t, 1500),
+        after(
+            200,
+            &f.app,
+            "PATCH",
+            &on_t,
+            &cb,
+            Some(json!({"org_role":"member"})),
+            peer
+        ),
+        after(
+            500,
+            &f.app,
+            "PATCH",
+            &on_t,
+            &ca,
+            Some(json!({"disabled":false})),
+            peer
+        ),
+        after(
+            800,
+            &f.app,
+            "PATCH",
+            &on_member,
+            &ca,
+            Some(json!({"disabled":true})),
+            peer
+        ),
+    );
+    for (name, (s, v)) in [("demote T", &y), ("enable T", &x), ("disable a member", &z)] {
+        assert_eq!(*s, StatusCode::OK, "{name}: {s} {v}");
+    }
+    f.close().await;
+}
+
+/// Review r1 of 9b9c81e, reproduction 2, five times. An invited
+/// administrator (never signed in) signs in while A deletes the invitation,
+/// and another transaction holds the invited account's row (as any change
+/// of that person, or a sign-in's last_login_at, does). The delete waits for
+/// the row while it holds the administrators' lock; the sign-in comes while
+/// it waits. One of the two wins: the delete (204; the sign-in then finds no
+/// account or loses its session to it) or the sign-in (200; the delete then
+/// refuses: the person has signed in). Never 5xx. (With 9b9c81e's weaker
+/// lock first, then FOR UPDATE, the two could deadlock: 500.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_sign_in_beside_the_delete_of_that_invitation_never_fails() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    retire_administrators(&f).await;
+    let a = Uuid::new_v4();
+    person(&f, a, "admin", false, true).await;
+    let ca = Fixture::session(&f.db, a).await;
+    for round in 0..5u8 {
+        let invited = Uuid::new_v4();
+        let email = person(&f, invited, "admin", false, false).await;
+        let delete = format!("/users/{invited}?permanent=true");
+        let peer = format!("203.0.113.{}:1234", 90 + round);
+        let held = hold_row(&f.db, invited).await;
+        let ((), (sd, vd), (sl, vl)) = tokio::join!(
+            release(held, 1500),
+            after(300, &f.app, "DELETE", &delete, &ca, None, "127.0.0.1:1234"),
+            after(
+                600,
+                &f.app,
+                "POST",
+                "/auth/login",
+                "",
+                Some(json!({"email":email,"password":"dummy-password-never-used"})),
+                &peer
+            ),
+        );
+        assert_first_sign_in_or_delete(sd, &vd, sl, &vl);
+    }
+    f.close().await;
+}
+fn assert_first_sign_in_or_delete(sd: StatusCode, vd: &Value, sl: StatusCode, vl: &Value) {
+    let deleted = sd == StatusCode::NO_CONTENT
+        && [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::NOT_FOUND,
+            StatusCode::CONFLICT,
+        ]
+        .contains(&sl);
+    let signed_in = sl == StatusCode::OK
+        && sd == StatusCode::CONFLICT
+        && vd["error"]["message"]
+            == "This person has signed in, so the account can only be disabled.";
+    assert!(deleted || signed_in, "delete {sd} {vd}; sign-in {sl} {vl}");
+}
+
+/// Review r2 of 8317fcc: an enable takes the administrators' lock too, so
+/// the removals after it count the administrator it brings back. T is a
+/// disabled administrator whose row another transaction holds (as any
+/// change of T in flight does); A enables T, and while that waits, A and B
+/// disable each other at the same moment. The enable holds the lock while
+/// it waits, so both disables run after it and see T: both succeed and T is
+/// the one administrator left. (When the enable took no lock, the second
+/// disable counted nobody else and refused with 409.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disables_after_an_enable_count_the_administrator_it_brings_back() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    retire_administrators(&f).await;
+    let [t, a, b] = sorted_ids();
+    person(&f, t, "admin", true, true).await;
+    person(&f, a, "admin", false, true).await;
+    person(&f, b, "admin", false, true).await;
+    let ca = Fixture::session(&f.db, a).await;
+    let ca2 = Fixture::session(&f.db, a).await;
+    let cb = Fixture::session(&f.db, b).await;
+    let peer = "127.0.0.1:1234";
+    let (on_t, on_a, on_b) = (
+        format!("/users/{t}"),
+        format!("/users/{a}"),
+        format!("/users/{b}"),
+    );
+    // Open the connections the requests will use, so none waits for one.
+    let _ = tokio::join!(
+        after(0, &f.app, "GET", "/users", &ca, None, peer),
+        after(0, &f.app, "GET", "/users", &ca2, None, peer),
+        after(0, &f.app, "GET", "/users", &cb, None, peer),
+    );
+    let held = hold_row(&f.db, t).await;
+    let ((), (se, ve), (s1, v1), (s2, v2)) = tokio::join!(
+        release(held, 3000),
+        after(
+            300,
+            &f.app,
+            "PATCH",
+            &on_t,
+            &ca,
+            Some(json!({"disabled":false})),
+            peer
+        ),
+        after(1000, &f.app, "DELETE", &on_a, &cb, None, peer),
+        after(1000, &f.app, "DELETE", &on_b, &ca2, None, peer),
+    );
+    assert_eq!(se, StatusCode::OK, "enable T: {se} {ve}");
+    assert_eq!(s1, StatusCode::NO_CONTENT, "B disables A: {s1} {v1}");
+    assert_eq!(s2, StatusCode::NO_CONTENT, "A disables B: {s2} {v2}");
+    let active: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE org_role='admin' AND NOT disabled")
+            .fetch_all(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(active, [t]);
+    f.close().await;
+}
+
+/// The first sign-in of an invited administrator and the delete of that
+/// invitation at the same moment, 200 times: never 5xx, one of the two wins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_sign_ins_racing_deletes_never_fail() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let mut outcomes = std::collections::BTreeMap::<String, usize>::new();
+    for round in 0..200u32 {
+        let invited = Uuid::new_v4();
+        let email = person(&f, invited, "admin", false, false).await;
+        let peer = format!("203.0.{}.{}:1234", round / 200 + 1, round % 200 + 1);
+        let delete = format!("/users/{invited}?permanent=true");
+        // The delete starts 0 to 597 ms after the sign-in, so it meets the
+        // sign-in at every step: before, while and after it checks the
+        // password and writes the session.
+        let ((sd, vd), (sl, vl)) = tokio::join!(
+            after(
+                u64::from(round) * 3,
+                &f.app,
+                "DELETE",
+                &delete,
+                &f.admin_cookie,
+                None,
+                "127.0.0.1:1234"
+            ),
+            call(
+                &f.app,
+                "POST",
+                "/api/v1/auth/login",
+                "",
+                Some(json!({"email":email,"password":"dummy-password-never-used"})),
+                None,
+                &peer
+            ),
+        );
+        assert_first_sign_in_or_delete(sd, &vd, sl, &vl);
+        *outcomes
+            .entry(format!("delete {sd} / sign-in {sl}"))
+            .or_default() += 1;
+    }
+    eprintln!("outcomes: {outcomes:#?}");
+    f.close().await;
+}
+
+/// Fourteen callers at once, for 120 requests each kind of change that can
+/// change who is an active administrator: enable and disable one
+/// administrator, promote and demote another, delete invitations, disable
+/// members. A and B, who act, are never a target. Nothing answers 5xx.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn enables_and_promotions_mixed_with_removals_never_fail() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    retire_administrators(&f).await;
+    let [t, a, b, u] = sorted_ids();
+    person(&f, t, "admin", false, true).await;
+    person(&f, a, "admin", false, true).await;
+    person(&f, b, "admin", false, true).await;
+    person(&f, u, "member", false, true).await;
+    let mut members = Vec::new();
+    for _ in 0..4 {
+        let id = Uuid::new_v4();
+        person(&f, id, "member", false, true).await;
+        members.push(id);
+    }
+    let cookies = [
+        Fixture::session(&f.db, a).await,
+        Fixture::session(&f.db, b).await,
+    ];
+    let kinds: [(&str, usize); 7] = [
+        ("enable T", 2),
+        ("disable T", 2),
+        ("disable T by DELETE", 1),
+        ("promote U", 2),
+        ("demote U", 2),
+        ("delete an invitation", 2),
+        ("disable a member", 3),
+    ];
+    let mut workers = Vec::new();
+    for (kind, callers) in kinds {
+        for i in 0..callers {
+            let (app, db) = (f.app.clone(), f.db.clone());
+            let cookie = cookies[i % 2].clone();
+            let members = members.clone();
+            let hash = f.state.dummy_password_hash.clone();
+            workers.push(tokio::spawn(async move {
+                let mut seen = Vec::new();
+                for n in 0..12 {
+                    let (method, path, body) = match kind {
+                        "enable T" => ("PATCH", format!("/users/{t}"), Some(json!({"disabled":false}))),
+                        "disable T" => ("PATCH", format!("/users/{t}"), Some(json!({"disabled":true}))),
+                        "disable T by DELETE" => ("DELETE", format!("/users/{t}"), None),
+                        "promote U" => ("PATCH", format!("/users/{u}"), Some(json!({"org_role":"admin"}))),
+                        "demote U" => ("PATCH", format!("/users/{u}"), Some(json!({"org_role":"member"}))),
+                        "delete an invitation" => {
+                            let id = Uuid::new_v4();
+                            sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role) VALUES ($1,$2,'Invited',$3,'admin')")
+                                .bind(id).bind(format!("{}@invited.example", id.simple())).bind(&hash)
+                                .execute(&db).await.unwrap();
+                            ("DELETE", format!("/users/{id}?permanent=true"), None)
+                        }
+                        _ => ("PATCH", format!("/users/{}", members[n % members.len()]), Some(json!({"disabled":true}))),
+                    };
+                    let (s, v) = call(&app, method, &format!("/api/v1{path}"), &cookie, body, None, "127.0.0.1:1234").await;
+                    seen.push((kind, s, v));
+                }
+                seen
+            }));
+        }
+    }
+    let mut outcomes = std::collections::BTreeMap::<String, usize>::new();
+    for worker in workers {
+        for (kind, s, v) in worker.await.unwrap() {
+            assert!(!s.is_server_error(), "{kind}: {s} {v}");
+            *outcomes.entry(format!("{kind}: {s}")).or_default() += 1;
+        }
+    }
+    eprintln!("outcomes: {outcomes:#?}");
+    let active: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE org_role='admin' AND NOT disabled")
+            .fetch_one(&f.db)
+            .await
+            .unwrap();
+    assert!(active >= 2, "{active}");
+    f.close().await;
+}
+
+/// Twenty requests at once, ten times: four active administrators disable,
+/// enable, promote, demote and delete each other and others. Nothing
+/// answers 5xx, and an active administrator is always left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn twenty_mixed_requests_at_once_keep_an_administrator() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let mut outcomes = std::collections::BTreeMap::<String, usize>::new();
+    for round in 0..10 {
+        retire_administrators(&f).await;
+        let admins = sorted_ids::<4>();
+        let mut cookies = Vec::new();
+        for id in admins {
+            person(&f, id, "admin", false, true).await;
+            cookies.push(Fixture::session(&f.db, id).await);
+        }
+        let [off, member, invited] = sorted_ids();
+        person(&f, off, "admin", true, true).await;
+        person(&f, member, "member", false, true).await;
+        person(&f, invited, "admin", false, false).await;
+        let [p, q, r, s] = admins;
+        let requests: [(usize, &str, String, Option<Value>); 20] = [
+            (0, "DELETE", format!("/users/{q}"), None),
+            (1, "DELETE", format!("/users/{p}"), None),
+            (
+                2,
+                "PATCH",
+                format!("/users/{s}"),
+                Some(json!({"org_role":"member"})),
+            ),
+            (
+                3,
+                "PATCH",
+                format!("/users/{r}"),
+                Some(json!({"org_role":"member"})),
+            ),
+            (
+                0,
+                "PATCH",
+                format!("/users/{off}"),
+                Some(json!({"disabled":false})),
+            ),
+            (
+                1,
+                "PATCH",
+                format!("/users/{off}"),
+                Some(json!({"disabled":true})),
+            ),
+            (
+                2,
+                "PATCH",
+                format!("/users/{member}"),
+                Some(json!({"org_role":"admin"})),
+            ),
+            (
+                3,
+                "PATCH",
+                format!("/users/{member}"),
+                Some(json!({"org_role":"member"})),
+            ),
+            (
+                0,
+                "DELETE",
+                format!("/users/{invited}?permanent=true"),
+                None,
+            ),
+            (
+                1,
+                "PATCH",
+                format!("/users/{invited}"),
+                Some(json!({"disabled":true})),
+            ),
+            (
+                2,
+                "PATCH",
+                format!("/users/{p}"),
+                Some(json!({"disabled":true})),
+            ),
+            (
+                3,
+                "PATCH",
+                format!("/users/{q}"),
+                Some(json!({"name":"Q","org_role":"member","disabled":false})),
+            ),
+            (
+                0,
+                "PATCH",
+                format!("/users/{r}"),
+                Some(json!({"name":"R","org_role":"admin","disabled":true})),
+            ),
+            (
+                1,
+                "PATCH",
+                format!("/users/{s}"),
+                Some(json!({"disabled":true})),
+            ),
+            (2, "DELETE", format!("/users/{off}"), None),
+            (
+                3,
+                "PATCH",
+                format!("/users/{off}"),
+                Some(json!({"org_role":"member"})),
+            ),
+            (
+                0,
+                "PATCH",
+                format!("/users/{member}"),
+                Some(json!({"disabled":true})),
+            ),
+            (
+                1,
+                "PATCH",
+                format!("/users/{member}"),
+                Some(json!({"disabled":false})),
+            ),
+            (2, "DELETE", format!("/users/{invited}"), None),
+            (
+                3,
+                "PATCH",
+                format!("/users/{invited}"),
+                Some(json!({"org_role":"member"})),
+            ),
+        ];
+        let mut tasks = Vec::new();
+        for (who, method, path, body) in requests {
+            let (app, cookie) = (f.app.clone(), cookies[who].clone());
+            tasks.push(tokio::spawn(async move {
+                let (s, v) = call(
+                    &app,
+                    method,
+                    &format!("/api/v1{path}"),
+                    &cookie,
+                    body,
+                    None,
+                    "127.0.0.1:1234",
+                )
+                .await;
+                (format!("{method} {path}"), s, v)
+            }));
+        }
+        for task in tasks {
+            let (request, s, v) = task.await.unwrap();
+            assert!(!s.is_server_error(), "round {round}, {request}: {s} {v}");
+            *outcomes.entry(s.to_string()).or_default() += 1;
+        }
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM users WHERE org_role='admin' AND NOT disabled",
+        )
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+        assert!(active >= 1, "round {round}: no active administrator left");
+    }
+    eprintln!("outcomes: {outcomes:#?}");
+    f.close().await;
+}
+
 #[tokio::test]
 async fn master_key_change_reports_unreadable_credentials_and_new_password_recovers() {
     let Some(f) = Fixture::new().await else {

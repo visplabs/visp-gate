@@ -444,6 +444,12 @@ recent_queries: HistoryEntry[] (≤10), unhealthy_clusters: Cluster[]}`
 - `POST /users` `{email, name, password, org_role}` → `User` (org admin)
 - `PATCH /users/:id` `{name?, org_role?, disabled?, password?}` → `User` (org admin)
 - `DELETE /users/:id` → `204` (org admin; soft: disables + revokes sessions)
+- The organization always keeps one active org admin. Disabling, demoting or deleting
+  (below) another admin answers `409 conflict` "The last administrator cannot be
+  removed." when no other active admin would be left. One request alone never gets it
+  (the caller is an active admin, and `400 validation` refuses disabling, demoting or
+  deleting your own account); it is the answer to the second of two admins who remove
+  each other at the same moment. That request changes nothing.
 - `DELETE /users/:id?permanent=true` → `204` (org admin): removes an account that never
   signed in and that nothing records (no query history, approval request or review, audit
   event as actor, or agent), with its grants. Audited as `user.delete` with the email, name,

@@ -538,11 +538,27 @@ export function createMockTransport({
         return user;
       }
       const user = required(state.users.find((user) => user.id === id));
+      // As the server: the organization never loses its last active
+      // administrator (one request cannot reach this: the caller is one).
+      const keepAnAdministrator = () => {
+        if (
+          user.org_role === 'admin' &&
+          !user.disabled &&
+          !state.users.some(
+            (other) =>
+              other.id !== user.id &&
+              other.org_role === 'admin' &&
+              !other.disabled,
+          )
+        )
+          fail('conflict', 'The last administrator cannot be removed.', 409);
+      };
       if (method === 'DELETE' && deleteForGood(url.searchParams)) {
         // As the server: only an account that never signed in and that
         // nothing records goes; anyone else can only be disabled.
         if (user.id === actor.id)
           fail('validation', 'Cannot delete your own account');
+        keepAnAdministrator();
         const recorded =
           state.history.some(
             (entry) =>
@@ -579,10 +595,23 @@ export function createMockTransport({
         return undefined;
       }
       if (method === 'DELETE') {
+        if (user.id === actor.id)
+          fail('validation', 'Cannot disable your own account');
+        keepAnAdministrator();
         user.disabled = true;
         audit('user.disable', 'user', user.id, { email: user.email });
         return undefined;
       }
+      const removes =
+        body.disabled === true ||
+        (body.org_role !== undefined && body.org_role !== 'admin');
+      if (
+        user.id === actor.id &&
+        (body.disabled === true || body.org_role === 'member')
+      )
+        fail('validation', 'Cannot disable or demote your own account');
+      if (removes) keepAnAdministrator();
+      // Only once every check has passed: a refused change stores nothing.
       if (body.password) {
         passwords.set(user.id, String(body.password));
         delete body.password;

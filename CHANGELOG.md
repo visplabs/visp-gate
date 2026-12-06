@@ -114,6 +114,12 @@ change the API and storage schema; migrations run automatically at startup.
 
 ### Fixed
 
+- The organization can no longer lose its last active administrator. Two
+  administrators who disabled or demoted each other at the same moment
+  both succeeded, and nobody was left to manage users. Now such requests
+  run one after the other, and the second gets 409 conflict ("The last
+  administrator cannot be removed.") and changes nothing. One request on
+  its own behaves as before.
 - Settings has one main heading, "Settings", above its tabs; each tab's
   title is the next level down. Before, each tab had a main heading of its
   own, so the page's outline changed with the tab. The browser tab's title

@@ -388,6 +388,49 @@ describe('deleting a user who never signed in (E24)', () => {
       }
     }
   });
+  it('as the server, nobody disables or demotes their own account', async () => {
+    const { api, user } = await setup();
+    const patch = (body: unknown) =>
+      api(`/users/${user.id}`, { method: 'PATCH', body: JSON.stringify(body) });
+    for (const answer of [
+      api(`/users/${user.id}`, { method: 'DELETE' }),
+      patch({ disabled: true }),
+      patch({ org_role: 'member' }),
+    ])
+      await expect(answer).rejects.toMatchObject({
+        status: 400,
+        code: 'validation',
+      });
+    const { items } = await api<{ items: User[] }>('/users');
+    expect(items.find((u) => u.id === user.id)).toMatchObject({
+      org_role: 'admin',
+      disabled: false,
+    });
+    // Saving your own account unchanged still works.
+    await expect(
+      patch({ name: 'Alex Morgan', org_role: 'admin', disabled: false }),
+    ).resolves.toMatchObject({ name: 'Alex Morgan' });
+  });
+  it('as the server, a refused change to a person changes nothing', async () => {
+    const { api, user } = await setup();
+    const login = (password: string) =>
+      api('/auth/login', post({ email: user.email, password }));
+    for (const body of [
+      { disabled: true, password: 'brand-new-password-1', name: 'Changed' },
+      { org_role: 'member', password: 'brand-new-password-2', name: 'Changed' },
+    ])
+      await expect(
+        api(`/users/${user.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        }),
+      ).rejects.toMatchObject({ status: 400, code: 'validation' });
+    for (const password of ['brand-new-password-1', 'brand-new-password-2'])
+      await expect(login(password)).rejects.toMatchObject({ status: 401 });
+    await expect(login('demo-password')).resolves.toMatchObject({
+      user: { id: user.id, name: user.name },
+    });
+  });
   it('an account that signs in is no longer one that never did', async () => {
     const { api } = await setup();
     const invited = await api<User>(

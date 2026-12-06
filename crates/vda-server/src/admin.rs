@@ -130,6 +130,12 @@ pub(crate) async fn update_user(
     };
     let revoke = body.disabled == Some(true) || password.is_some() || body.org_role.is_some();
     let mut tx = state.db.begin().await?;
+    if body.disabled.is_some() || body.org_role.is_some() {
+        lock_the_administrators(&mut tx).await?;
+    }
+    if body.disabled == Some(true) || body.org_role.as_deref().is_some_and(|r| r != "admin") {
+        keep_an_administrator(&mut tx, id).await?;
+    }
     // Agent tokens end only when something is really taken away. The console
     // sends the role and the disabled flag on every save, also when unchanged.
     let before: Option<(String, bool, String)> =
@@ -203,6 +209,8 @@ pub(crate) async fn delete_user(
         return Err(ApiError::validation("Cannot disable your own account"));
     }
     let mut tx = state.db.begin().await?;
+    lock_the_administrators(&mut tx).await?;
+    keep_an_administrator(&mut tx, id).await?;
     let email: Option<String> =
         sqlx::query_scalar("UPDATE users SET disabled=true WHERE id=$1 RETURNING email")
             .bind(id)
@@ -223,6 +231,42 @@ pub(crate) async fn delete_user(
     crate::agents::stop_for_owner(&state, id);
     Ok(StatusCode::NO_CONTENT)
 }
+/// The key of the one lock that every user write able to change who is an
+/// active organization administrator takes first: a disable, an enable, a
+/// role change either way, a permanent delete. It is a transaction-scoped
+/// advisory lock (`pg_advisory_xact_lock`), released at commit or rollback;
+/// nothing else uses this key ("vispadmn" in ASCII).
+const ADMINISTRATORS_LOCK: i64 = 0x7669_7370_6164_6d6e;
+/// Take the administrators' lock, before any row: such writes then run one
+/// after the other, and each sees what the one before it committed. A write
+/// that takes it locks its target row only after it, once, with the lock it
+/// needs, so it never waits for a row while holding a weaker lock on it.
+/// Signing in does not take it.
+async fn lock_the_administrators(tx: &mut sqlx::PgConnection) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(ADMINISTRATORS_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+/// Under the administrators' lock: refuse a change to `id` that would leave
+/// no active organization administrator. The caller's own account never
+/// reaches here (400 before).
+async fn keep_an_administrator(tx: &mut sqlx::PgConnection, id: Uuid) -> Result<(), ApiError> {
+    let (target, others): (bool, i64) = sqlx::query_as(
+        "SELECT COALESCE(bool_or(id=$1),false),count(*) FILTER (WHERE id<>$1)
+         FROM users WHERE org_role='admin' AND NOT disabled",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if target && others == 0 {
+        return Err(ApiError::conflict(
+            "The last administrator cannot be removed.",
+        ));
+    }
+    Ok(())
+}
 /// Remove an account that never signed in. Anyone who signed in may have left
 /// a trace (queries, requests, reviews, audit events, agents), so that account
 /// can only be disabled. The last active administrator is never removed.
@@ -236,13 +280,15 @@ async fn remove_user(
         return Err(ApiError::validation("Cannot delete your own account"));
     }
     let mut tx = state.db.begin().await?;
+    lock_the_administrators(&mut tx).await?;
+    keep_an_administrator(&mut tx, id).await?;
     let found: Option<(String, String, String, bool, bool)> = sqlx::query_as(
         "SELECT email,name,org_role,disabled,last_login_at IS NOT NULL FROM users WHERE id=$1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    let (email, name, org_role, disabled, signed_in) = found.ok_or_else(ApiError::not_found)?;
+    let (email, name, org_role, _, signed_in) = found.ok_or_else(ApiError::not_found)?;
     if signed_in {
         return Err(ApiError::conflict(
             "This person has signed in, so the account can only be disabled.",
@@ -261,20 +307,6 @@ async fn remove_user(
         return Err(ApiError::conflict(
             "This account has history, so it can only be disabled.",
         ));
-    }
-    if org_role == "admin" && !disabled {
-        // Lock the other administrators, so two removals cannot each leave one.
-        let others: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM users WHERE org_role='admin' AND NOT disabled AND id<>$1 FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_all(&mut *tx)
-        .await?;
-        if others.is_empty() {
-            return Err(ApiError::conflict(
-                "The last administrator cannot be removed.",
-            ));
-        }
     }
     let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM grants WHERE user_id=$1")
         .bind(id)
