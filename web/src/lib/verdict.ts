@@ -71,12 +71,16 @@ export function verdictOfResult(
 /** A history row. The server marks `blocked` for `query_denied`,
  * `approval_required` and `cost_exceeded`; a write stopped for approval is
  * held, not blocked. `ok` and `running` passed the gate. `error`,
- * `cancelled` and `unknown` are how the run ended, not a gate decision. */
+ * `cancelled` and `unknown` are how the run ended, not a gate decision.
+ * An approved write marked `blocked` was stopped because the row limit was
+ * lowered after the approval: nothing ran and nothing waits, so it has no
+ * verdict (it reads "Not run"). */
 export function verdictOfHistory(
-  entry: Pick<HistoryEntry, 'status' | 'verdict'>,
+  entry: Pick<HistoryEntry, 'status' | 'verdict' | 'kind'>,
 ): GateVerdict | undefined {
   switch (entry.status) {
     case 'blocked':
+      if (entry.kind === 'approved_write') return undefined;
       return entry.verdict === 'requires_approval' ? 'held' : 'blocked';
     case 'ok':
     case 'running':

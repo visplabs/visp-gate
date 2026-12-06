@@ -1971,11 +1971,43 @@ body {
 }
 /* The agent above its owner, so the column stays as narrow as a name; the
    badge keeps its width and never runs into the next column. */
+/* A long agent name or email is cut, whole in the cell's tooltip and in
+   the expanded row: the column stays the width of a usual name. */
 .history-who {
   display: inline-grid;
-  grid-template-columns: max-content;
+  grid-template-columns: minmax(0, max-content);
   justify-items: start;
   gap: 2px;
+  max-width: 15rem;
+}
+.history-who > *,
+.history-who .actor-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* In the table the column keeps room for a name, so a narrow window does
+   not squeeze a badge to its icon. */
+.history-table td:nth-child(3) > .history-who {
+  min-width: 10rem;
+}
+.history-ran-by .history-who {
+  max-width: none;
+}
+.history-ran-by .history-who > *,
+.history-ran-by .history-who .actor-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* What a row was when it was not a plain query: an approved write or a
+   dry run. */
+.history-kind {
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+.history-rows-kind {
+  display: block;
 }
 .history-ran-by {
   display: flex;

@@ -20,6 +20,7 @@ import {
 import { ActorBadge, VerdictChip } from '../../components/ui/verdict';
 import { RelativeTime, ExpiryTime } from '../../components/ui/time';
 import { verdictOfHistory } from '../../lib/verdict';
+import { notRun } from '../../lib/history';
 import { RequestState } from '../approvals/request-state';
 import { statementSummary } from '../../lib/activity';
 import {
@@ -237,7 +238,9 @@ function ActivityRow({
           {verdict ? (
             <VerdictChip verdict={verdict} />
           ) : (
-            <span className="ov-run-status">{runStatusText(entry.status)}</span>
+            <span className="ov-run-status">
+              {notRun(entry) ? 'Not run' : runStatusText(entry.status)}
+            </span>
           )}
         </span>
         <code className="ov-activity-sql">{statementSummary(entry.sql)}</code>
@@ -248,7 +251,12 @@ function ActivityRow({
               <span className="ov-owner">for {actor.owner}</span>
             </>
           ) : (
-            <ActorBadge kind="human" name={actor.name} />
+            <>
+              <ActorBadge kind="human" name={actor.name} />
+              {actor.onBehalf && (
+                <span className="ov-owner">for {actor.onBehalf}</span>
+              )}
+            </>
           )}
         </span>
         <span className="ov-cluster">
@@ -270,7 +278,8 @@ export function MyWork() {
   const everyone = user?.org_role === 'admin' && mode === 'everyone';
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
   const history = useResource<Page<HistoryEntry>>(
-    `/history?${everyone ? '' : `user_id=${user?.id}&`}limit=5`,
+    // Queries and approved writes: a dry run changed nothing.
+    `/history?${everyone ? '' : `user_id=${user?.id}&`}kind=query,approved_write&limit=5`,
     everyone || !!user?.id,
   );
   const hasAgent = !!history.data?.items.some((entry) => entry.agent_id);

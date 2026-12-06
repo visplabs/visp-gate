@@ -438,7 +438,7 @@ describe('D07 and D16: the History export', () => {
       { g1: 'support-assistant' },
     );
     expect(csv[0]).toBe(
-      '"id","cluster","user","agent_id","agent_name","task","sql","verdict","status","error","rows","duration_ms","created_at"',
+      '"id","cluster","user","agent_id","agent_name","task","sql","verdict","status","error","rows","duration_ms","created_at","kind","executed_by_email","approval_id"',
     );
     expect(csv[1]).toContain(
       '"g1","support-assistant","Find late orders","SELECT 1","Allowed","Failed","column ""x"" does not exist"',

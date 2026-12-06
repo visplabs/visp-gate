@@ -277,6 +277,20 @@ change the API and storage schema; migrations run automatically at startup.
   "0 ms" (the gateway counts whole milliseconds), on the Health tab, the
   cluster list, the overview and a connection test; a check that was not
   measured shows no latency.
+- The web console follows the server: History marks an approved write
+  ("Approved write", rows "changed", who ran it and a link to the approval)
+  and a dry run, and its CSV export adds `kind`, `executed_by_email` and
+  `approval_id` as the last columns; a statement that waited for a lock
+  says another session holds the rows, and a refused login says the
+  database is unavailable, read from `details.reason`; an approval that the
+  lowered row limit stopped says so, and its write reads "Not run" in
+  History and on the overview, whose recent activity leaves out dry runs;
+  a MySQL cluster's policy says schema changes never run there. A run
+  under a millisecond reads "<1 ms" in
+  History, results, approvals and agent sessions. In History a long agent
+  name no longer widens the Who column, Load more and a failed Try again
+  no longer move the focus or the screen, and a Ctrl-click on "Link to
+  query" no longer stops a later link from opening its query.
 - One time policy: every date and time in the console is written the same
   way on every page, in English whatever the browser's language, in the
   browser's time zone (or UTC, from Preferences), 24-hour, with the zone

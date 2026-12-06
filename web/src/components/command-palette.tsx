@@ -52,7 +52,8 @@ export function CommandPalette({
     if (open && here !== openedAt.here) onOpenChange(false);
   }, [open, here, openedAt, onOpenChange]);
   const history = useResource<Page<HistoryEntry>>(
-    `/history?user_id=${user?.id}&limit=10`,
+    // Recent queries to open again: a dry run is not one.
+    `/history?user_id=${user?.id}&kind=query,approved_write&limit=10`,
     open,
   );
   const items = useMemo(() => {

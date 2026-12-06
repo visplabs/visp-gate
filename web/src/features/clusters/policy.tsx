@@ -229,7 +229,7 @@ function PolicyForm({
       </div>
       <p className="policy-summary">
         {/* A value that cannot be saved is not summarised ("0 rows"). */}
-        {policySummary(invalid ? baseline : draft)}
+        {policySummary(invalid ? baseline : draft, cluster.engine)}
       </p>
       {stale && (
         <div className="callout warning" role="status">
@@ -301,7 +301,9 @@ function PolicyForm({
           {toggle(
             'allow_ddl',
             POLICY_LABELS.allow_ddl,
-            'Permit changes to database structure.',
+            cluster.engine === 'mysql'
+              ? 'Schema changes never run through the gateway on MySQL, whatever this says. Use a migration tool.'
+              : 'Permit changes to database structure.',
           )}
           {numeric(
             'max_affected_rows',

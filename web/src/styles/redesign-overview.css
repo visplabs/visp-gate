@@ -363,6 +363,22 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  /* A long "for …" is cut at the column, never drawn over the cluster. */
+  overflow: hidden;
+}
+/* The "for …" gives way first, so who acted stays readable; a long agent
+ * name is cut inside its badge. */
+.ov-activity-who > .actor-badge {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+.ov-activity-who .actor-name {
+  min-width: 0;
+}
+.ov-activity-who > .ov-owner {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ov-activity-row .ov-cluster {
   grid-area: cluster;

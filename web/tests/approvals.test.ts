@@ -236,8 +236,23 @@ describe('approve and run, withdraw and receipts in the demo API', () => {
       status: 400,
       message: TEXT.readOnly,
     });
+    // A write inside WITH is refused by the guard (data_modifying_cte); a
+    // write after a WITH of reads runs, but cannot be previewed or bound.
     await expect(
       make("WITH x AS (UPDATE users SET name = 'a' WHERE id = 1) SELECT 1"),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'query_denied',
+      details: {
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: 'data_modifying_cte' }),
+        ]),
+      },
+    });
+    await expect(
+      make(
+        "WITH x AS (SELECT 1 AS id) UPDATE users SET name = 'a' WHERE id IN (SELECT id FROM x)",
+      ),
     ).rejects.toMatchObject({
       status: 422,
       code: 'unsupported_write',

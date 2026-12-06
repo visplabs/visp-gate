@@ -43,12 +43,20 @@ export function endingTone(
   }
 }
 
+/** An approved write the gateway did not run, because the row limit was
+ * lowered after the approval: nothing ran, and nothing waits. The
+ * Approvals page says "Not run" too. */
+export const notRun = (entry: Pick<HistoryEntry, 'status' | 'kind'>) =>
+  entry.kind === 'approved_write' && entry.status === 'blocked';
+
 /** The Status cell. A run that failed, was cancelled or has no known
  * outcome says so first: it must never read as a green Allowed. A query
  * that passed the gate shows Allowed with how it ended beneath; a refused
- * or held one shows the verdict once. */
+ * or held one shows the verdict once; an approved write that was not run
+ * says so ("Not run"), never Held. */
 export type HistoryState =
   | { kind: 'verdict'; verdict: GateVerdict; detail: string | null }
+  | { kind: 'not_run'; words: 'Not run' }
   | {
       kind: 'ended';
       ending: RunEnding;
@@ -56,8 +64,9 @@ export type HistoryState =
       tone: 'danger' | 'warning' | 'neutral';
     };
 export function historyState(
-  entry: Pick<HistoryEntry, 'status' | 'verdict'>,
+  entry: Pick<HistoryEntry, 'status' | 'verdict' | 'kind'>,
 ): HistoryState {
+  if (notRun(entry)) return { kind: 'not_run', words: 'Not run' };
   const verdict = verdictOfHistory(entry);
   if (verdict)
     return {
@@ -80,8 +89,9 @@ const VERDICT_WORDS: Record<HistoryEntry['verdict'], string> = {
   deny: 'Blocked',
 };
 
-/** The loaded rows as CSV, with what the gate decided, how the run ended,
- * the error, and the agent and task when an agent ran it. */
+/** The loaded rows as CSV, with what was tried, what the gate decided,
+ * how the run ended, the error, the agent and task when an agent ran it,
+ * and who ran an approved write for which request. */
 export function historyCsv(
   items: HistoryEntry[],
   agentName: (id: string) => string | undefined,
@@ -102,6 +112,9 @@ export function historyCsv(
     'rows',
     'duration_ms',
     'created_at',
+    'kind',
+    'executed_by_email',
+    'approval_id',
   ];
   const rows = items.map((entry) => [
     entry.id,
@@ -117,8 +130,35 @@ export function historyCsv(
     entry.row_count,
     entry.elapsed_ms,
     entry.created_at,
+    entry.kind ?? 'query',
+    entry.executed_by_email ?? '',
+    entry.approval_id ?? '',
   ]);
   return [header, ...rows]
     .map((row) => row.map(csvCell).join(','))
     .join('\r\n');
+}
+
+/** What a row was, when it was not a plain query: words for its badge. */
+export function kindLabel(kind: HistoryEntry['kind']): string | null {
+  switch (kind) {
+    case 'approved_write':
+      return 'Approved write';
+    case 'dry_run':
+      return 'Dry run';
+    default:
+      return null;
+  }
+}
+/** What the row count of a run means, after the number: rows an approved
+ * write changed, or a dry run would have changed; nothing for a query. */
+export function rowsLabel(kind: HistoryEntry['kind']): string | null {
+  switch (kind) {
+    case 'approved_write':
+      return 'changed';
+    case 'dry_run':
+      return 'would change';
+    default:
+      return null;
+  }
 }

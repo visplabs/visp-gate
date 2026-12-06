@@ -28,7 +28,7 @@ import {
   readDateRange,
 } from '../../components/ui/date-range';
 import { DateTime, RelativeTime, useToday } from '../../components/ui/time';
-import { counted, csvCell, download, message } from '../../lib/utils';
+import { csvCell, download, matchingOf, message } from '../../lib/utils';
 import { dayKey, dayLabel, zoneDates } from '../../lib/time';
 import {
   actionNames,
@@ -309,7 +309,7 @@ export function AuditPage() {
           ? 'Loading events…'
           : !query.data
             ? 'Count unavailable.'
-            : `${items.length} matching of ${counted(loaded.length, 'loaded event')}. Export includes these rows only.`}
+            : `${matchingOf(items.length, loaded.length, 'loaded event')}. Export includes these rows only.`}
         <span id="audit-action-help">
           {actionScope(actionFilter, {
             more: query.hasNextPage,

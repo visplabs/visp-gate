@@ -4,7 +4,28 @@ import type { Cluster, HistoryEntry, Project } from '../../api/types';
 import { Badge, EngineIcon, HealthBadge } from '../../components/ui';
 import { CloudLabel } from '../../components/ui/cluster-heading';
 import { RelativeTime } from '../../components/ui/time';
+import { useUser } from '../auth/session';
 const environments = ['production', 'staging', 'development'] as const;
+/** When the viewer last queried each cluster: their own queries and the
+ * approved writes they ran, never a dry run (an approval's preview). */
+export function lastQueried(
+  history: readonly HistoryEntry[],
+  me: string | undefined,
+): Map<string, string> {
+  const latest = new Map<string, string>();
+  for (const entry of history) {
+    if (entry.kind === 'dry_run') continue;
+    const mine =
+      entry.kind === 'approved_write'
+        ? entry.executed_by === me
+        : entry.user_id === me;
+    if (!me || !mine) continue;
+    const previous = latest.get(entry.cluster_id);
+    if (!previous || Date.parse(entry.created_at) > Date.parse(previous))
+      latest.set(entry.cluster_id, entry.created_at);
+  }
+  return latest;
+}
 /** Environment-first inventory. Rows keep real links and support arrow/Enter navigation. */
 export function ClusterCollection({
   items,
@@ -22,15 +43,8 @@ export function ClusterCollection({
     () => new Map(projects.map((project) => [project.id, project.name])),
     [projects],
   );
-  const lastQueried = useMemo(() => {
-    const latest = new Map<string, string>();
-    for (const entry of history) {
-      const previous = latest.get(entry.cluster_id);
-      if (!previous || Date.parse(entry.created_at) > Date.parse(previous))
-        latest.set(entry.cluster_id, entry.created_at);
-    }
-    return latest;
-  }, [history]);
+  const me = useUser()?.id;
+  const latest = useMemo(() => lastQueried(history, me), [history, me]);
   return environments.map((environment) => {
     const clusters = items.filter(
       (cluster) => cluster.environment === environment,
@@ -176,13 +190,13 @@ export function ClusterCollection({
                     </td>
                     <td
                       title={
-                        !lastQueried.has(cluster.id)
-                          ? 'No query in the loaded recent history'
+                        !latest.has(cluster.id)
+                          ? 'No query of yours in the recent history'
                           : undefined
                       }
                     >
                       <RelativeTime
-                        value={lastQueried.get(cluster.id) ?? null}
+                        value={latest.get(cluster.id) ?? null}
                         missing="—"
                       />
                     </td>

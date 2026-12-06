@@ -141,6 +141,12 @@ export function nextStep(
           detail: 'Nothing was written. Ask again to review the new rows.',
           verdict,
         };
+      if (approval.error_code === 'approved_above_limit')
+        return {
+          title: 'Not run: the row limit was lowered after the approval',
+          detail: 'Nothing ran. Ask again once the limit allows it.',
+          verdict,
+        };
       if (approval.error_code === 'outcome_unknown')
         return {
           title: 'Unknown whether it ran',

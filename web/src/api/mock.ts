@@ -160,8 +160,11 @@ export function createMockTransport({
     notices.observe(action);
     return record(action, target_type, target_id, details);
   };
+  /** One history row, as the gateway writes it. `run` says what kind of
+   * run it was when it is not a plain query (an approval's dry run or its
+   * approved write), and who ran it. */
   function history(
-    user: User,
+    user: Pick<User, 'id' | 'email'>,
     cluster: Cluster,
     sql: string,
     status: HistoryEntry['status'],
@@ -169,6 +172,7 @@ export function createMockTransport({
     result?: QueryResult,
     error: string | null = null,
     task: string | null = null,
+    run: Partial<HistoryEntry> = {},
   ) {
     state.history.unshift({
       id: crypto.randomUUID(),
@@ -179,12 +183,18 @@ export function createMockTransport({
       sql,
       verdict: analysis.verdict,
       status,
-      row_count: result?.row_count ?? null,
+      // A write's count is the rows it changed.
+      row_count: result?.affected_rows ?? result?.row_count ?? null,
       elapsed_ms: result?.elapsed_ms ?? null,
       error,
       created_at: now(),
       agent_id: null,
       task,
+      kind: 'query',
+      approval_id: null,
+      executed_by: null,
+      executed_by_email: null,
+      ...run,
     });
     // As the gateway writes it: the SQL is in the history, not in the audit
     // log. The event is the intent, written before the query runs.
@@ -201,7 +211,7 @@ export function createMockTransport({
     query_id: string,
   ): QueryResult {
     const policy = required(policies.get(cluster.id));
-    const analysis = analyzeDemo(sql, policy);
+    const analysis = analyzeDemo(sql, policy, cluster.engine);
     const write = analysis.verdict === 'requires_approval';
     const limit = Number(
       analysis.rewritten_sql?.match(/\blimit\s+(\d+)/i)?.[1] ?? 100,
@@ -752,7 +762,7 @@ export function createMockTransport({
         };
       }
       const sql = String(body.sql ?? '');
-      const analysis = analyzeDemo(sql, policy);
+      const analysis = analyzeDemo(sql, policy, cluster.engine);
       if (action === 'analyze')
         return {
           ...analysis,
@@ -800,7 +810,7 @@ export function createMockTransport({
             undefined,
             'Query cancelled',
           );
-          fail('upstream', 'Query cancelled', 502);
+          fail('upstream', 'Query cancelled', 502, { reason: 'cancelled' });
         }
         if (cluster.health.status === 'down') {
           history(
@@ -812,7 +822,9 @@ export function createMockTransport({
             undefined,
             'Target database unavailable',
           );
-          fail('upstream', 'Target database unavailable', 502);
+          fail('upstream', 'Target database unavailable', 502, {
+            reason: 'unavailable',
+          });
         }
         const value = result(cluster, sql, query_id);
         // What the caller said the query is for, as the gateway keeps it
@@ -824,10 +836,21 @@ export function createMockTransport({
       }
     }
     if (resource === 'history') {
+      // `kind=query,approved_write`: one kind or several.
+      const kinds = url.searchParams.get('kind')?.split(',');
+      if (
+        kinds?.some(
+          (kind) => !['query', 'dry_run', 'approved_write'].includes(kind),
+        )
+      )
+        fail('validation', 'Invalid history kind');
       return page(
         state.history.filter(
           (row) =>
-            (session?.org_role === 'admin' || row.user_id === session?.id) &&
+            (session?.org_role === 'admin' ||
+              row.user_id === session?.id ||
+              row.executed_by === session?.id) &&
+            (!kinds || kinds.includes(row.kind ?? 'query')) &&
             (!url.searchParams.get('cluster_id') ||
               row.cluster_id === url.searchParams.get('cluster_id')) &&
             (!url.searchParams.get('user_id') ||

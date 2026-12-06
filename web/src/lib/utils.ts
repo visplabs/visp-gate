@@ -7,6 +7,15 @@ export function latencyText(ms: number | null | undefined): string | null {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return null;
   return ms < 1 ? '<1 ms' : `${Math.round(ms).toLocaleString('en-US')} ms`;
 }
+/** "1,200 matching of 1,200 loaded queries": both numbers formatted. */
+export function matchingOf(
+  matching: number,
+  loaded: number,
+  one: string,
+  many?: string,
+): string {
+  return `${matching.toLocaleString('en-US')} matching of ${counted(loaded, one, many)}`;
+}
 /** "1 grant", "3 grants": a number with its noun in the right form. */
 export function counted(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;

@@ -32,9 +32,9 @@ export type QueryFailure = {
  * The fixed messages the gateway sends with `upstream` (HTTP 502). All text
  * matching of gateway messages lives here. Keep it in step with
  * `From<ConnectorError> for ApiError` in crates/vda-core/src/error.rs and
- * the hidden database message in crates/vda-core/src/query.rs. When the
- * server sends a machine-readable reason (`details.reason`), match that
- * instead and drop this text matching.
+ * the hidden database message in crates/vda-core/src/query.rs. A gateway
+ * that sends `details.reason` (docs/API.md, the table of reasons) is read by
+ * that word instead; these texts are matched only for an answer without one.
  */
 const UPSTREAM = {
   cancelled: 'Query cancelled',
@@ -86,57 +86,131 @@ const failed = (
 const TOO_SLOW =
   'Add filters on indexed columns, a LIMIT, or aggregate less, then run it again.';
 
-/** A database message: hidden, one of the gateway's fixed ones, or the
- * database's own. */
-function upstream(message: string): QueryFailure {
+/** Why a statement failed, as `details.reason` says it (docs/API.md).
+ * `other` is a word this console does not know yet (a newer gateway): the
+ * message is shown, and nothing is said about the SQL. */
+type Reason =
+  | 'other'
+  | 'database'
+  | 'lock_timeout'
+  | 'hidden'
+  | 'timeout'
+  | 'cancelled'
+  | 'affected_row_limit'
+  | 'unavailable'
+  | 'cost_unknown';
+const REASONS: readonly string[] = [
+  'database',
+  'lock_timeout',
+  'hidden',
+  'timeout',
+  'cancelled',
+  'affected_row_limit',
+  'unavailable',
+  'cost_unknown',
+];
+/** The reason the gateway sent; undefined when it sent none (an older
+ * gateway), so the message must be read instead. A word this console does
+ * not know is `other`, never read from the message. */
+function reasonOf(details: unknown): Reason | undefined {
+  const reason = (details as { reason?: unknown } | null)?.reason;
+  if (typeof reason !== 'string') return undefined;
+  return REASONS.includes(reason) ? (reason as Reason) : 'other';
+}
+/** The database refused the gateway's login: words of a refused password
+ * or account, as PostgreSQL and MySQL say them. */
+const REFUSED_LOGIN = /password|authentication|login|access denied/i;
+/** The reason an answer without `details.reason` stands for, from the
+ * gateway's fixed texts. */
+function reasonOfText(text: string): Reason {
+  if (text === UPSTREAM.cancelled) return 'cancelled';
+  if (text === UPSTREAM.timedOut) return 'timeout';
+  if (UPSTREAM.tooManyRows.test(text)) return 'affected_row_limit';
+  if (text === UPSTREAM.unavailable) return 'unavailable';
+  if (text === UPSTREAM.noCost) return 'cost_unknown';
+  if (isHiddenDatabaseMessage(text)) return 'hidden';
+  return 'database';
+}
+
+/** A failed statement (`upstream`): what happened, from its reason, with
+ * the database's own words only where they add something. */
+function upstream(message: string, given: Reason | undefined): QueryFailure {
   const text = message.trim();
-  if (text === UPSTREAM.cancelled)
-    return {
-      kind: 'cancelled',
-      title: 'The query was cancelled',
-      detail: null,
-      hint: 'It was stopped before it finished, so there are no rows to show.',
-      actions: ['run'],
-    };
-  if (text === UPSTREAM.timedOut)
-    return failed(
-      'The query ran longer than the policy allows',
-      `The database stopped it at the statement time limit. ${TOO_SLOW}`,
-      ['edit', 'run'],
-    );
-  if (UPSTREAM.tooManyRows.test(text))
-    return failed(
-      'It would change more rows than the policy allows',
-      'Nothing was written: the change was rolled back. Narrow it with a WHERE clause.',
-      ['edit'],
-    );
-  if (text === UPSTREAM.unavailable)
-    return failed(
-      'The database could not be reached',
-      // The gateway also says this when it has no free connection to it.
-      'The gateway could not reach it or get a free connection to it. Check its health, then run the query again.',
-      ['run', 'health'],
-    );
-  if (text === UPSTREAM.noCost)
-    return failed(
-      'The database could not estimate the cost',
-      'The policy needs a cost estimate before this query runs. Run it again; if this keeps happening, simplify the query.',
-      ['run', 'edit'],
-    );
-  if (isHiddenDatabaseMessage(text))
-    return failed(
-      'The database refused the query',
-      UPSTREAM.namesShown.test(text)
-        ? 'Its message is hidden to protect masked values. Names and syntax are not the problem, so look at the values: type conversions, comparisons and constraints.'
-        : 'Its message is hidden to protect masked values. Look at the values: type conversions, comparisons and constraints.',
-      ['edit'],
-    );
-  return failed(
-    'The database refused the query',
-    'Correct the SQL using the message above, then run it again.',
-    ['edit', 'schema'],
-    text || null,
-  );
+  switch (given ?? reasonOfText(text)) {
+    case 'cancelled':
+      return {
+        kind: 'cancelled',
+        title: 'The query was cancelled',
+        detail: null,
+        hint: 'It was stopped before it finished, so there are no rows to show.',
+        actions: ['run'],
+      };
+    case 'timeout':
+      return failed(
+        'The query ran longer than the policy allows',
+        `The database stopped it at the statement time limit. ${TOO_SLOW}`,
+        ['edit', 'run'],
+      );
+    case 'affected_row_limit':
+      return failed(
+        'It would change more rows than the policy allows',
+        'Nothing was written: the change was rolled back. Narrow it with a WHERE clause.',
+        ['edit'],
+      );
+    case 'lock_timeout':
+      return failed(
+        'Another session holds these rows',
+        'Nothing changed: the statement waited for a lock until the lock timeout ended it. Run it again shortly.',
+        ['run'],
+      );
+    case 'unavailable':
+      // The gateway's fixed text, or the database's own words when it
+      // refused the gateway's login (a wrong stored password).
+      return text && text !== UPSTREAM.unavailable
+        ? failed(
+            'The database could not be reached',
+            REFUSED_LOGIN.test(text)
+              ? 'The database refused the gateway’s connection. Check its health; if it keeps refusing, an administrator of this cluster must check its stored login.'
+              : 'The database refused the gateway’s connection. Check its health, then run the query again.',
+            ['run', 'health'],
+            text,
+          )
+        : failed(
+            'The database could not be reached',
+            // The gateway also says this when it has no free connection to it.
+            'The gateway could not reach it or get a free connection to it. Check its health, then run the query again.',
+            ['run', 'health'],
+          );
+    case 'cost_unknown':
+      return failed(
+        'The database could not estimate the cost',
+        'The policy needs a cost estimate before this query runs. Run it again; if this keeps happening, simplify the query.',
+        ['run', 'edit'],
+      );
+    case 'hidden':
+      return failed(
+        'The database refused the query',
+        // Only an older gateway's message says nothing about names.
+        isHiddenDatabaseMessage(text) && !UPSTREAM.namesShown.test(text)
+          ? 'Its message is hidden to protect masked values. Look at the values: type conversions, comparisons and constraints.'
+          : 'Its message is hidden to protect masked values. Names and syntax are not the problem, so look at the values: type conversions, comparisons and constraints.',
+        ['edit'],
+      );
+    case 'other':
+      return failed(
+        'The query failed',
+        'The gateway gave a reason this console does not know. Its message is above. Run the query again, or check the database’s health.',
+        ['run', 'health'],
+        text || null,
+      );
+    case 'database':
+      return failed(
+        'The database refused the query',
+        'Correct the SQL using the message above, then run it again.',
+        ['edit', 'schema'],
+        text || null,
+      );
+  }
 }
 
 /** A failed run in words, from the gateway's answer (`error.code`, HTTP
@@ -154,7 +228,15 @@ export function queryFailure(error: unknown): QueryFailure {
   const { code, status, message } = error;
   switch (code) {
     case 'upstream':
-      return upstream(message);
+      return upstream(message, reasonOf(error.details));
+    case 'approved_above_limit':
+      // An approved write, run after the row limit went below its count.
+      return failed(
+        'The row limit was lowered after the approval',
+        'Nothing ran. The request is used up: once the limit allows it, ask again.',
+        [],
+        message || null,
+      );
     case 'query_denied':
       return {
         kind: 'blocked',

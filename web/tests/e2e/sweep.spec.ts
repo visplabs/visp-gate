@@ -395,7 +395,7 @@ test.describe('D02: a failed query says what failed and offers what can help', (
   });
 
   for (const [wording, text] of [
-    ['0.2.3', OLD_HIDDEN],
+    ['0.2.4 and before', OLD_HIDDEN],
     ['upcoming', NEW_HIDDEN],
   ] as const)
     test(`a hidden database message (${wording}) points at values, not names`, async ({
@@ -1599,7 +1599,7 @@ test('D07: History shows the agent and its task, and exports them', async ({
   const { readFile } = await import('node:fs/promises');
   const csv = await readFile(file, 'utf8');
   expect(csv.split('\r\n')[0]).toBe(
-    '"id","cluster","user","agent_id","agent_name","task","sql","verdict","status","error","rows","duration_ms","created_at"',
+    '"id","cluster","user","agent_id","agent_name","task","sql","verdict","status","error","rows","duration_ms","created_at","kind","executed_by_email","approval_id"',
   );
   expect(csv).toContain(`"${id(900)}","support-assistant"`);
   expect(csv).toContain('"Completed"');

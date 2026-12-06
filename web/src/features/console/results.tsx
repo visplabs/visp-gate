@@ -4,9 +4,15 @@ import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { Copy, Download, LockKeyhole, MoreHorizontal } from 'lucide-react';
 import type { QueryResult } from '../../api/types';
 import { useMedia } from '../../lib/media';
-import { Button, Badge, Modal, Tip } from '../../components/ui';
+import { Button, Badge, Duration, Modal, Tip } from '../../components/ui';
 import { presentCell, sampleWidths } from '../../lib/result-presentation';
-import { cellText, counted, download, message } from '../../lib/utils';
+import {
+  cellText,
+  counted,
+  download,
+  latencyText,
+  message,
+} from '../../lib/utils';
 import { useToast } from '../../components/ui/toast';
 import { usePopoverLayer } from '../../lib/popover-layer';
 import {
@@ -642,7 +648,13 @@ export const Results = memo(function Results({
         <span>
           {result.row_count.toLocaleString()}{' '}
           {result.row_count === 1 ? 'row' : 'rows'} fetched
-          {filter ? ` · ${rows.length} matching` : ''} · {result.elapsed_ms} ms
+          {filter ? ` · ${rows.length} matching` : ''}
+          {latencyText(result.elapsed_ms) && (
+            <>
+              {' · '}
+              <Duration ms={result.elapsed_ms} />
+            </>
+          )}
         </span>
         <span>
           Routed to <strong>{result.routed_to}</strong>

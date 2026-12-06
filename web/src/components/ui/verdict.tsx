@@ -1,6 +1,7 @@
 import {
   Bot,
   CircleCheck,
+  CircleMinus,
   CircleQuestionMark,
   CircleSlash,
   CircleX,
@@ -65,6 +66,22 @@ export function RunEndingBadge({ ending }: { ending: RunEnding }) {
     >
       <Icon size={13} strokeWidth={2.25} aria-hidden />
       {runStatusWords(ending)}
+    </span>
+  );
+}
+
+/** An approved write the gateway did not run (the row limit was lowered
+ * after the approval): not a verdict and not a failure of the run, so a
+ * neutral status badge, as the Approvals page says it. */
+export function NotRunBadge() {
+  return (
+    <span
+      className="badge neutral run-ending"
+      data-variant="status"
+      data-ending="not_run"
+    >
+      <CircleMinus size={13} strokeWidth={2.25} aria-hidden />
+      Not run
     </span>
   );
 }

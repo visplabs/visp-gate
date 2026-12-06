@@ -1139,6 +1139,23 @@ function StepDetail({ step, approval }: { step: Step; approval: Approval }) {
         </div>
       </div>
     );
+  if (approval.error_code === 'approved_above_limit')
+    return (
+      <div className="callout danger" role="alert">
+        <div>
+          <strong>The row limit was lowered after the approval.</strong>
+          <p>{approval.error}</p>
+          <p>
+            Nothing ran, and this request cannot run again. Once the
+            cluster&rsquo;s row limit allows the change, ask again
+            {approval.agent
+              ? ` or let the agent ${approval.agent.name} ask`
+              : ''}
+            .
+          </p>
+        </div>
+      </div>
+    );
   if (approval.error_code === 'outcome_unknown')
     return (
       <div className="callout danger" role="alert">

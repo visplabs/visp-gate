@@ -1,8 +1,8 @@
 import type { QueryResult } from '../../api/types';
-import { Button } from '../../components/ui';
+import { Button, Duration } from '../../components/ui';
 import { presentCell } from '../../lib/result-presentation';
 import { resultCsv, resultJson } from '../../lib/result-export';
-import { cellText, counted, download } from '../../lib/utils';
+import { cellText, counted, download, latencyText } from '../../lib/utils';
 
 /** What the write returned; the interactive grid stays in the console. */
 export function ApprovalResult({ result }: { result: QueryResult }) {
@@ -15,7 +15,14 @@ export function ApprovalResult({ result }: { result: QueryResult }) {
             : `${counted(result.rows.length, 'fetched row')}.`}
         </strong>{' '}
         <span className="muted">
-          {result.elapsed_ms} ms on the {result.routed_to}.
+          {latencyText(result.elapsed_ms) ? (
+            <>
+              <Duration ms={result.elapsed_ms} /> on the
+            </>
+          ) : (
+            'On the'
+          )}{' '}
+          {result.routed_to}.
           {result.truncated &&
             ' The returned snapshot was truncated by the safety limit.'}
           {result.columns.some((column) => column.masked) &&

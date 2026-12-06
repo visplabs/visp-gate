@@ -1,4 +1,4 @@
-import type { Policy } from '../api/types';
+import type { Engine, Policy } from '../api/types';
 import { counted } from './utils';
 /** Defaults mirror vda-server Policy::for_environment, including empty protection lists. */
 export function environmentPolicy(environment: string): Policy {
@@ -30,13 +30,18 @@ export function millisecondsFromSeconds(value: string): number {
     ? ms
     : NaN;
 }
-export function policySummary(policy: Policy): string {
+export function policySummary(policy: Policy, engine?: Engine): string {
   const writes = !policy.allow_writes
     ? 'Writes are blocked.'
     : policy.require_approval_for_writes
       ? "Writes need a second person's approval."
       : 'Writes can run without approval.';
-  return `Reads return at most ${counted(policy.max_rows, 'row')}. ${writes} DDL is ${policy.allow_ddl ? 'allowed' : 'blocked'}.`;
+  // On MySQL the guard refuses every schema change, whatever the policy.
+  const ddl =
+    engine === 'mysql'
+      ? 'Schema changes never run on MySQL.'
+      : `DDL is ${policy.allow_ddl ? 'allowed' : 'blocked'}.`;
+  return `Reads return at most ${counted(policy.max_rows, 'row')}. ${writes} ${ddl}`;
 }
 /** The words for each setting, as the policy page labels it. */
 export const POLICY_LABELS: Record<keyof Policy, string> = {

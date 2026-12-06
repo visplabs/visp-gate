@@ -811,6 +811,20 @@ export function EnvBadge({ environment }: { environment: string }) {
     </span>
   );
 }
+/** How long something took: "186 ms", or "<1 ms" under a millisecond,
+ * which a screen reader hears as "less than 1 millisecond". Nothing when
+ * it was not measured. */
+export function Duration({ ms }: { ms: number | null | undefined }) {
+  const text = latencyText(ms);
+  if (!text) return null;
+  if (text !== '<1 ms') return <>{text}</>;
+  return (
+    <>
+      <span aria-hidden="true">{text}</span>
+      <span className="sr-only">less than 1 millisecond</span>
+    </>
+  );
+}
 export function HealthBadge({
   status,
   latency,
@@ -818,12 +832,15 @@ export function HealthBadge({
   status: string;
   latency?: number | null;
 }) {
-  const measured = latencyText(latency);
   return (
     <span className={`health ${status}`}>
       <i />
       {status}
-      {measured && <span className="muted">{measured}</span>}
+      {latencyText(latency) && (
+        <span className="muted">
+          <Duration ms={latency} />
+        </span>
+      )}
     </span>
   );
 }
@@ -1026,7 +1043,12 @@ export function ChipInput({
     </Field>
   );
 }
-export { VerdictChip, ActorBadge, RunEndingBadge } from './verdict';
+export {
+  VerdictChip,
+  ActorBadge,
+  RunEndingBadge,
+  NotRunBadge,
+} from './verdict';
 export { RiskMeter } from './risk';
 export { SqlPreview, SqlText } from './sql-preview';
 export type { GateVerdict } from '../../lib/verdict';

@@ -8,6 +8,7 @@ import { useResource } from '../../lib/query';
 import {
   ActorBadge,
   Button,
+  Duration,
   EnvBadge,
   ErrorPanel,
   Skeleton,
@@ -17,6 +18,7 @@ import {
 import { ClockTime, RelativeTime } from '../../components/ui/time';
 import { formatTime } from '../../lib/time';
 import { verdictOfApproval, verdictOfStep } from '../../lib/verdict';
+import { latencyText } from '../../lib/utils';
 import {
   historyLink,
   approvalLink,
@@ -538,7 +540,11 @@ export function StepRow({
               {step.row_count !== null && (
                 <span>{rowsText(step.row_count)} returned</span>
               )}
-              <span>{step.elapsed_ms.toLocaleString('en')} ms</span>
+              {latencyText(step.elapsed_ms) && (
+                <span>
+                  <Duration ms={step.elapsed_ms} />
+                </span>
+              )}
             </p>
           )}
         </div>

@@ -8,29 +8,40 @@ import { useResource } from '../../lib/query';
 import { useUser } from '../auth/session';
 import {
   ActorBadge,
+  Badge,
   Button,
+  Duration,
   Empty,
   ErrorPanel,
   Picker,
   Skeleton,
   EnvBadge,
+  NotRunBadge,
   RunEndingBadge,
   VerdictChip,
 } from '../../components/ui';
 import { actorOfHistory } from '../overview/model';
-import { historyCsv, historyState, runStatusWords } from '../../lib/history';
+import {
+  historyCsv,
+  historyState,
+  kindLabel,
+  notRun,
+  rowsLabel,
+  runStatusWords,
+} from '../../lib/history';
 import {
   DateRange,
   inDateRange,
   readDateRange,
 } from '../../components/ui/date-range';
 import { RelativeTime, useToday } from '../../components/ui/time';
-import { counted, download } from '../../lib/utils';
+import { download, latencyText, matchingOf } from '../../lib/utils';
 import { statementSummary } from '../../lib/activity';
 import { dayKey, dayLabel, zoneDates } from '../../lib/time';
 import { SqlPreview } from '../../components/ui/sql-preview';
 import { useClearFilters } from '../../lib/filters';
-/** Who ran a row: an agent for its owner, or a person ("You" for oneself). */
+/** Who ran a row: an agent for its owner, or a person ("You" for oneself),
+ * who for an approved write ran it for its requester. */
 function Who({
   entry,
   agents,
@@ -41,10 +52,23 @@ function Who({
   me: string | undefined;
 }) {
   const actor = actorOfHistory(entry, { agents, me: me ? { id: me } : null });
-  return actor.kind === 'agent' ? (
-    <span className="history-who">
-      <ActorBadge kind="agent" name={actor.name} />
-      <span className="history-owner">for {actor.owner}</span>
+  if (actor.kind === 'agent')
+    return (
+      <span
+        className="history-who"
+        title={actor.name ? `${actor.name}, for ${actor.owner}` : undefined}
+      >
+        <ActorBadge kind="agent" name={actor.name} />
+        <span className="history-owner">for {actor.owner}</span>
+      </span>
+    );
+  return actor.onBehalf ? (
+    <span
+      className="history-who"
+      title={`${actor.name}, for ${actor.onBehalf}`}
+    >
+      <span className="muted">{actor.name}</span>
+      <span className="history-owner">for {actor.onBehalf}</span>
     </span>
   ) : (
     <span className="muted">{actor.name}</span>
@@ -55,6 +79,7 @@ function Who({
 function Status({ entry }: { entry: HistoryEntry }) {
   const state = historyState(entry);
   if (state.kind === 'ended') return <RunEndingBadge ending={state.ending} />;
+  if (state.kind === 'not_run') return <NotRunBadge />;
   return (
     <>
       <VerdictChip verdict={state.verdict} />
@@ -129,7 +154,8 @@ export function HistoryTable({
     setArrival(arrives ? linked : null);
   }
   useEffect(() => {
-    inPage.current = null;
+    // Only the link that was used: a later one may be marked already.
+    if (inPage.current === linked) inPage.current = null;
   }, [linked]);
   // The row of an arrival has come (it may come with Load more): it opens,
   // whatever was opened by hand while it was not loaded.
@@ -234,13 +260,21 @@ export function HistoryTable({
                             <Status entry={entry} />
                           </span>
                         )}
+                        {kindLabel(entry.kind) && (
+                          <Badge className="history-kind">
+                            {kindLabel(entry.kind)}
+                          </Badge>
+                        )}
                         <span className="sql-summary">
                           {statementSummary(entry.sql)}
                         </span>
                         <SqlPreview sql={entry.sql} />
                         {/* On a phone the Who column is off to the side:
-                            an agent's row says so before its task. */}
-                        {entry.agent_id && (
+                            a row that is not the viewer's own query says
+                            who ran it, before its task. */}
+                        {(entry.agent_id ||
+                          entry.user_id !== me ||
+                          entry.kind === 'approved_write') && (
                           <span className="history-phone-who">
                             <Who entry={entry} agents={agents} me={me} />
                           </span>
@@ -269,6 +303,13 @@ export function HistoryTable({
                         {/* Who ran it and why, in full: the row shows the
                             task cut to its width. */}
                         <div className="history-ran-by">
+                          {/* Who ran it, or who tried: a write the gateway
+                              did not run was run by nobody. */}
+                          {entry.kind === 'approved_write' && (
+                            <span className="muted">
+                              {notRun(entry) ? 'Tried by' : 'Run by'}
+                            </span>
+                          )}
                           <Who entry={entry} agents={agents} me={me} />
                           {entry.task && (
                             <p className="history-task-full">
@@ -282,14 +323,31 @@ export function HistoryTable({
                           <p className="history-error">{entry.error}</p>
                         )}
                         <div className="history-expanded-actions">
+                          {entry.approval_id && (
+                            <Link
+                              className="button secondary"
+                              to={`/approvals?id=${entry.approval_id}`}
+                            >
+                              Open the approval
+                            </Link>
+                          )}
                           <Link
                             className="button secondary"
                             to={
                               entryLinks[entry.id] ??
                               `/history?cluster_id=${entry.cluster_id}&entry=${entry.id}`
                             }
-                            onClick={() => {
-                              inPage.current = entry.id;
+                            onClick={(event) => {
+                              // A click that opens another tab or window
+                              // does not change this page's address.
+                              if (
+                                event.button === 0 &&
+                                !event.metaKey &&
+                                !event.ctrlKey &&
+                                !event.shiftKey &&
+                                !event.altKey
+                              )
+                                inPage.current = entry.id;
                             }}
                           >
                             Link to query
@@ -322,10 +380,25 @@ export function HistoryTable({
                     <Status entry={entry} />
                   </td>
                   <td className="numeric">
-                    {entry.row_count?.toLocaleString() ?? '—'}
+                    {entry.row_count === null ? (
+                      '—'
+                    ) : (
+                      <>
+                        <span>{entry.row_count.toLocaleString()}</span>
+                        {rowsLabel(entry.kind) && (
+                          <small className="muted history-rows-kind">
+                            {rowsLabel(entry.kind)}
+                          </small>
+                        )}
+                      </>
+                    )}
                   </td>
                   <td className="numeric muted">
-                    {entry.elapsed_ms !== null ? `${entry.elapsed_ms} ms` : '—'}
+                    {latencyText(entry.elapsed_ms) ? (
+                      <Duration ms={entry.elapsed_ms} />
+                    ) : (
+                      '—'
+                    )}
                   </td>
                   <td className="muted nowrap">
                     <RelativeTime value={entry.created_at} />
@@ -507,14 +580,13 @@ export function HistoryPage() {
   useEffect(() => {
     const went = gone.current;
     if (!went || !query.data) return;
-    // Not yet: the address has still to change, or the read to end well.
-    if (
-      went.button === 'note'
-        ? went.from === address
-        : query.isFetching || !!query.error
-    )
+    // Not yet: the address has still to change, or the read to end.
+    if (went.button === 'note' ? went.from === address : query.isFetching)
       return;
     gone.current = null;
+    // The read failed: its panel and Try again are still there, and a
+    // later read that works is not this button's doing.
+    if (went.button !== 'note' && query.error) return;
     if (document.activeElement !== document.body) return;
     if (went.button !== 'more') {
       (went.button === 'note' ? note : count).current?.focus();
@@ -631,7 +703,7 @@ export function HistoryPage() {
           ? 'Loading queries…'
           : !query.data
             ? 'Count unavailable.'
-            : `${items.length} matching of ${counted(loaded.length, 'loaded query', 'loaded queries')}.${query.hasNextPage ? ' Load more to include older rows.' : ''}`}
+            : `${matchingOf(items.length, loaded.length, 'loaded query', 'loaded queries')}.${query.hasNextPage ? ' Load more to include older rows.' : ''}`}
       </p>
       {linkedNote && (
         <div className="callout warning linked-note">
@@ -677,9 +749,17 @@ export function HistoryPage() {
         <ErrorPanel error={query.error} retry={retryMore} />
       )}
       {query.hasNextPage && (
+        // Not disabled while it loads: the focus stays on it.
         <Button
-          disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
+          aria-disabled={query.isFetchingNextPage || undefined}
+          onClick={() => {
+            if (query.isFetchingNextPage) return;
+            gone.current = {
+              button: 'more',
+              pages: query.data?.pages.length ?? 0,
+            };
+            void query.fetchNextPage();
+          }}
         >
           {query.isFetchingNextPage ? 'Loading…' : 'Load more queries'}
         </Button>

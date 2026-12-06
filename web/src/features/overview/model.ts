@@ -132,13 +132,25 @@ export function reviewable(
 
 export type Actor =
   | { kind: 'agent'; name?: string; owner: string }
-  | { kind: 'human'; name: string };
+  /** `onBehalf`: an approved write, run for the request of this person or
+   * agent. */
+  | { kind: 'human'; name: string; onBehalf?: string };
 
 /** Who ran a history row. An agent's query carries `agent_id` and its
  * owner's email; the agent's name comes from the agents the caller can
- * list, and is left out when the caller cannot see that agent. */
+ * list, and is left out when the caller cannot see that agent. An approved
+ * write was run by a person (`executed_by`) for its requester (`user_id`,
+ * and `agent_id` when an agent asked). */
 export function actorOfHistory(
-  entry: Pick<HistoryEntry, 'agent_id' | 'user_id' | 'user_email'>,
+  entry: Pick<
+    HistoryEntry,
+    | 'agent_id'
+    | 'user_id'
+    | 'user_email'
+    | 'kind'
+    | 'executed_by'
+    | 'executed_by_email'
+  >,
   {
     agents,
     me,
@@ -148,6 +160,26 @@ export function actorOfHistory(
   },
 ): Actor {
   const person = entry.user_id === me?.id ? 'You' : entry.user_email;
+  if (entry.kind === 'approved_write') {
+    const agent = entry.agent_id
+      ? (agents.get(entry.agent_id)?.name ?? 'an agent')
+      : null;
+    const requester = entry.user_id === me?.id ? 'you' : entry.user_email;
+    const name =
+      entry.executed_by && entry.executed_by === me?.id
+        ? 'You'
+        : (entry.executed_by_email ?? 'A person');
+    // A person who ran their own request ran it for nobody else.
+    if (!agent && entry.executed_by === entry.user_id)
+      return { kind: 'human', name };
+    return {
+      kind: 'human',
+      name,
+      onBehalf: agent
+        ? `${agent} (${requester === 'you' ? 'your agent' : `agent of ${requester}`})`
+        : requester,
+    };
+  }
   if (entry.agent_id)
     return {
       kind: 'agent',

@@ -1,6 +1,7 @@
 import type {
   AccessLevel,
   Analysis,
+  Engine,
   Fix,
   Issue,
   Policy,
@@ -8,8 +9,14 @@ import type {
   StatementKind,
   Suggestion,
 } from './types';
-/** Deliberately conservative demo classifier; the backend AST guard is authoritative. */
-export function analyzeDemo(sql: string, policy: Policy): Analysis {
+/** Deliberately conservative demo classifier; the backend AST guard is
+ * authoritative. Its codes and messages follow the server's guard
+ * (crates/vda-guard/src/engine.rs). */
+export function analyzeDemo(
+  sql: string,
+  policy: Policy,
+  engine: Engine = 'postgres',
+): Analysis {
   const clean = sql
     .replace(/'(?:''|\\.|[^'\\])*'|--[^\n]*|\/\*[\s\S]*?\*\//g, (token) =>
       token.startsWith("'") ? token : ' ',
@@ -29,15 +36,20 @@ export function analyzeDemo(sql: string, policy: Policy): Analysis {
     'delete',
     'merge',
   ];
+  // The statement's own write after a WITH of reads: WITH … UPDATE.
+  const withBody = /^with\b/i.test(code) ? withStatement(code) : null;
   const kind: StatementKind = kinds.includes(leading as StatementKind)
     ? (leading as StatementKind)
     : /^(create|alter|drop|truncate)/i.test(code)
       ? 'ddl'
       : leading === 'with'
-        ? 'select'
+        ? kinds.includes(withBody?.kind as StatementKind)
+          ? (withBody?.kind as StatementKind)
+          : 'select'
         : 'other';
   const write =
     /\b(insert|update|delete|merge|create|alter|drop|truncate)\b/i.test(code);
+  const explainAnalyze = /^explain\s+(?:\(\s*)?analy[sz]e\b/i.test(code);
   const has_where = /\bwhere\b/i.test(code),
     has_limit = /\blimit\s+\d+/i.test(code);
   const limit = /\blimit\s+(\d+)/i.exec(code);
@@ -72,12 +84,28 @@ export function analyzeDemo(sql: string, policy: Policy): Analysis {
       message:
         'The gateway executes exactly one statement at a time. Submit each statement separately.',
     });
-  else if (/^with\b/i.test(code) && write)
+  else if (explainAnalyze && write)
     issues.push({
       severity: 'block',
-      code: 'complex_demo_sql',
+      code: 'explain_analyze_write',
       message:
-        'The demo blocks writable CTE queries. The server uses a full SQL parser.',
+        engine === 'mysql'
+          ? 'EXPLAIN ANALYZE of a statement that changes data or the schema is not accepted: the rows it changes cannot be counted, so the affected-row limit cannot apply. On MySQL the plan of a write is not available through the gateway. Run or request the change itself.'
+          : 'EXPLAIN ANALYZE runs the statement, and this one changes data or the schema: the rows it changes cannot be counted, so the affected-row limit cannot apply. Use EXPLAIN without ANALYZE to see the plan, or run or request the change itself and read its preview.',
+    });
+  else if (withBody && withBody.nestedWrite)
+    issues.push({
+      severity: 'block',
+      code: 'data_modifying_cte',
+      message:
+        'This statement makes a write inside another statement (in WITH, a subquery, or the query of a CREATE, INSERT or MERGE), and the database does not count its rows, so the affected-row limit cannot apply to it. Send each change as its own INSERT, UPDATE or DELETE.',
+    });
+  else if (withBody && withBody.ownWrite)
+    issues.push({
+      severity: 'warning',
+      code: 'write_after_with',
+      message:
+        'This write comes after a WITH of reads. It runs and is counted as one statement, but an approval request cannot preview or bind it: to request it, write it without WITH.',
     });
   if (
     policy.blocked_tables.some((pattern) =>
@@ -97,7 +125,14 @@ export function analyzeDemo(sql: string, policy: Policy): Analysis {
       code: 'unsupported_demo_sql',
       message: 'This statement is not supported by the demo classifier.',
     });
-  if (kind === 'ddl' && !policy.allow_ddl)
+  if (kind === 'ddl' && engine === 'mysql')
+    issues.push({
+      severity: 'block',
+      code: 'mysql_schema_change',
+      message:
+        "Schema changes cannot run through the gateway on MySQL. MySQL commits most schema changes by itself, outside the transaction in which the gateway counts, limits and rolls back a change, so they could be neither limited nor undone, and a temporary table would end with the gateway's connection. Make schema changes on MySQL with your migration tool or the database's own administration.",
+    });
+  else if (kind === 'ddl' && !policy.allow_ddl)
     issues.push({
       severity: 'block',
       code: 'ddl_disabled',
@@ -150,8 +185,8 @@ export function analyzeDemo(sql: string, policy: Policy): Analysis {
     const rest = clean.slice(code.indexOf(';') + 1);
     if (
       first &&
-      analyzeDemo(first, policy).verdict !== 'deny' &&
-      analyzeDemo(rest, policy).verdict !== 'deny'
+      analyzeDemo(first, policy, engine).verdict !== 'deny' &&
+      analyzeDemo(rest, policy, engine).verdict !== 'deny'
     )
       suggestions.push({
         code: 'multiple_statements',
@@ -227,9 +262,17 @@ const LESSONS: Record<string, { stop: boolean; text: string }> = {
     stop: false,
     text: 'A write must name the rows it changes. Add a WHERE clause that selects only those rows.',
   },
-  complex_demo_sql: {
+  explain_analyze_write: {
     stop: false,
-    text: 'This statement would change data while it looks like a read. Use a plain SELECT, or EXPLAIN without ANALYZE.',
+    text: 'EXPLAIN ANALYZE of a write is not accepted: the rows it changes cannot be counted or limited. On PostgreSQL, EXPLAIN without ANALYZE shows the plan; on MySQL the plan of a write is not available here. Run or request the write itself.',
+  },
+  data_modifying_cte: {
+    stop: false,
+    text: 'A write inside another statement (in WITH, a subquery, or a CREATE … AS) changes rows that cannot be counted or limited. Send each change as its own INSERT, UPDATE or DELETE.',
+  },
+  mysql_schema_change: {
+    stop: false,
+    text: "Schema changes cannot run through the gateway on MySQL: MySQL commits most of them by itself, so they could be neither limited nor undone, and a temporary table would end with the gateway's connection. Make the change with your migration tool or the database's own administration.",
   },
   unsupported_demo_sql: {
     stop: false,
@@ -316,8 +359,12 @@ export function preflightDemo(
           code: 'approval_required',
         };
   const blocking = analysis.issues.filter((i) => i.severity === 'block');
-  // The hardest stop decides, and among equals the first.
-  const issue = blocking.find((i) => LESSONS[i.code]?.stop) ?? blocking[0];
+  // A schema change on MySQL decides first: nothing lets it run. Then the
+  // hardest stop decides, and among equals the first.
+  const issue =
+    blocking.find((i) => i.code === 'mysql_schema_change') ??
+    blocking.find((i) => LESSONS[i.code]?.stop) ??
+    blocking[0];
   const lesson = issue ? LESSONS[issue.code] : undefined;
   const text = lesson?.text ?? issue?.message ?? 'The guard refused this.';
   if (lesson?.stop)
@@ -469,4 +516,40 @@ export function constantSelect(sql: string):
     })),
     row: parsed.map(({ value }) => value),
   };
+}
+
+/** What follows a statement's WITH: the kind of its own statement, whether
+ * that is a write, and whether a write hides inside the WITH itself. */
+function withStatement(code: string): {
+  kind: string;
+  ownWrite: boolean;
+  nestedWrite: boolean;
+} {
+  // Walk the WITH's parenthesised parts; the statement is what follows.
+  let depth = 0,
+    end = 0;
+  const writes = /\b(insert|update|delete|merge)\b/i;
+  let nestedWrite = false,
+    start = -1;
+  for (let i = 0; i < code.length; i++) {
+    const char = code[i];
+    if (char === '(') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (char === ')') {
+      depth--;
+      if (depth === 0) {
+        if (writes.test(code.slice(start, i))) nestedWrite = true;
+        end = i + 1;
+        // Another part of the WITH follows a comma; else the statement.
+        if (!/^\s*,/.test(code.slice(end))) break;
+      }
+    }
+  }
+  const rest = code.slice(end).replace(/^\s*,?\s*/, '');
+  const kind = rest.split(/\s+/)[0]?.toLowerCase() ?? '';
+  const ownWrite = ['insert', 'update', 'delete', 'merge'].includes(kind);
+  // The statement's own write may hold a subquery with another write.
+  if (ownWrite && writes.test(rest.slice(kind.length))) nestedWrite = true;
+  return { kind, ownWrite, nestedWrite };
 }

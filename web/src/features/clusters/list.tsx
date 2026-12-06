@@ -32,7 +32,10 @@ export function Clusters() {
   const clusters = useResource<{ items: Cluster[] }>('/clusters'),
     projects = useResource<{ items: Project[] }>('/projects');
   const user = useUser();
-  const history = useResource<Page<HistoryEntry>>('/history?limit=200');
+  // The viewer's last runs; dry runs are left out by the server.
+  const history = useResource<Page<HistoryEntry>>(
+    '/history?kind=query,approved_write&limit=200',
+  );
   const discovered = useResource<ResourcePage>(
     '/discovery/resources?limit=1',
     user?.org_role === 'admin',
