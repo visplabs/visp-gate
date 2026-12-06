@@ -7,26 +7,6 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
-### Security
-
-- `EXPLAIN ANALYZE` of a write ran the write without the affected-row limit,
-  and History counted 0 rows: PostgreSQL reports `EXPLAIN` for it. With
-  `max_affected_rows` 1 it changed three rows in the console, and an
-  approval request showed "0 rows" in its preview and then changed them all.
-  The guard now denies `EXPLAIN ANALYZE` of any statement that changes data
-  or the schema, on PostgreSQL and MySQL, for people and agents (issue
-  `explain_analyze_write`); on PostgreSQL `EXPLAIN` without `ANALYZE` still
-  shows the plan. On MySQL the plan of a write is not available through the
-  gateway, as before: MySQL refuses to explain a write in the read-only
-  transaction that reads run in. A write nested in another statement was
-  counted by the outer statement's rows and is denied too
-  (`data_modifying_cte`): in `WITH` under a `SELECT` or next to the
-  statement's own write, in a subquery, or in the query of a
-  `CREATE TABLE … AS` (which reported 0 rows while its `WITH` deleted
-  three), a view, an `INSERT` or a `MERGE`. A `WITH` of reads before a
-  write has its own warning, `write_after_with`. A request stored earlier
-  with one of them fails when it is run.
-
 ### Added
 
 - A failed statement's 502 `upstream` answer says why in a stable word,
@@ -317,6 +297,28 @@ change the API and storage schema; migrations run automatically at startup.
   audit log with "Invalid time value". The Health tab says how long ago
   its check ran, as the agent login does.
 
+## [0.2.4] - 2026-12-06
+
+### Security
+
+- `EXPLAIN ANALYZE` of a write ran the write without the affected-row limit:
+  PostgreSQL does not report the changed rows for it, so the gateway
+  counted 0. A write nested in another statement (in `WITH`, a subquery, or
+  the query of a `CREATE TABLE … AS`) escaped the limit the same way, and an
+  approval request could preview "0 rows" and then change more. Both are now
+  denied for people and agents, on PostgreSQL and MySQL (issues
+  `explain_analyze_write` and `data_modifying_cte`).
+- Who was affected: people with write access on PostgreSQL. Agents could not
+  run these statements, and MySQL changed no rows.
+- What changes: statements with two writes (for example
+  `WITH d AS (DELETE … RETURNING …) INSERT …`) are denied; a stored request
+  holding such a statement fails with `422 query_denied` when run; a `WITH`
+  of reads before a write now warns as `write_after_with`. No migration.
+- The console's `react-router` is 7.18.7 (was 7.18.4), which fixes
+  GHSA-2rq8-3rm6-2w8f and GHSA-qhgm-jj2j-75wj. The console does not render
+  on a server, where the first of them applies. The build tooling's
+  `cross-spawn` is 7.1.2; it is not part of the console.
+
 ## [0.2.3] - 2026-12-01
 
 ### Added
@@ -570,7 +572,8 @@ First public release.
 - A single Rust binary with the React console embedded, a PostgreSQL metadata
   store, a distroless Docker image and a Helm chart.
 
-[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/visplabs/visp-gate/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/visplabs/visp-gate/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/visplabs/visp-gate/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/visplabs/visp-gate/compare/v0.2.0...v0.2.1

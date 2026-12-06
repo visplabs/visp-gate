@@ -212,8 +212,9 @@ const MYSQL_SCHEMA_CHANGE: &str = "Schema changes cannot run through the gateway
 const SELECT_INTO_MYSQL: &str = "SELECT INTO with a table name is taken as a schema change, and schema changes cannot run through the gateway on MySQL. To read the rows, remove INTO.";
 /// Why EXPLAIN ANALYZE of a write is refused. PostgreSQL runs the write and
 /// reports `EXPLAIN` for it, never the rows it changed, so the affected-row
-/// limit could not stop it and history could not count it. Whether MySQL
-/// runs it depends on the server; the gateway would see no count either.
+/// limit could not stop it, an approval preview could not show them and
+/// history could not count them. Whether MySQL runs it depends on the
+/// server; the gateway would see no count either.
 const EXPLAIN_ANALYZE_WRITE_PG: &str = "EXPLAIN ANALYZE runs the statement, and this one changes data or the schema: the rows it changes cannot be counted, so the affected-row limit cannot apply. Use EXPLAIN without ANALYZE to see the plan, or run or request the change itself and read its preview.";
 const EXPLAIN_ANALYZE_WRITE_MYSQL: &str = "EXPLAIN ANALYZE of a statement that changes data or the schema is not accepted: the rows it changes cannot be counted, so the affected-row limit cannot apply. On MySQL the plan of a write is not available through the gateway. Run or request the change itself.";
 /// Why a write that is not the statement itself is refused: the database

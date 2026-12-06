@@ -245,7 +245,8 @@ const CASES: &[Case] = &[
 
     // ---------------------------------------------------------------- Hole 6
     // EXPLAIN ANALYZE runs a write, and the database reports `EXPLAIN` instead
-    // of the rows it changed: the affected-row limit and history saw none.
+    // of the rows it changed: the affected-row limit, the approval preview and
+    // history saw none.
     // A write in WITH under a SELECT, or next to the statement's own write,
     // is not counted either: the database counts the outer statement.
     (PG, ADMIN, NONE, "EXPLAIN ANALYZE UPDATE x SET a = 1 WHERE id IN (1, 2, 3)", Deny("explain_analyze_write"), "EXPLAIN ANALYZE UPDATE"),

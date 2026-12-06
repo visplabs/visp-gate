@@ -77,7 +77,7 @@ builds the console and the Rust binary in separate stages and runs as a
 non-root user on a distroless base.
 
 ```sh
-docker pull ghcr.io/visplabs/visp-gate:0.2.3
+docker pull ghcr.io/visplabs/visp-gate:0.2.4
 docker build -t visp-gate .     # or build from source
 docker compose up --build            # gateway + metadata Postgres
 docker compose --profile demo up     # plus demo PostgreSQL and MySQL targets
@@ -244,8 +244,8 @@ again later. `0015` waits without a limit, and stalls no query: only a
 `VACUUM`, `ANALYZE` or schema change of `query_history` holds it up, and the
 node starts once that ends.
 
-There is no way back once `0014` to `0016` are applied: a node of the earlier
-release (0.2.3) that restarts afterwards refuses to start ("migration 14 was
+There is no way back once `0014` to `0016` are applied: a node of an earlier
+release (0.2.4 or before) that restarts afterwards refuses to start ("migration 14 was
 previously applied but is missing in the resolved migrations"). Finish the
 rolling upgrade rather than restart old nodes, and take a backup of the
 metadata database before upgrading if a return to the old release must stay

@@ -491,12 +491,13 @@ database, username, password, tls_mode, replica_host?, replica_port?, tags?}` �
 
 ### Queries
 
-**Writes whose rows cannot be counted.** The affected-row limit and history count the
-rows that the database reports for the outermost statement. So the one write a
-statement may make is its own: an `INSERT`, `UPDATE`, `DELETE` or `MERGE` as the
-outermost statement, after a `WITH` of reads at most. The guard denies everything else
-that writes, for everyone, at every access level and whether approval is required or
-not; a request stored earlier with such a statement fails when it is run:
+**Writes whose rows cannot be counted.** The affected-row limit, the preview of an
+approval request, a write's `affected_rows` and history count the rows that the
+database reports for the outermost statement. So the one write a statement may make is
+its own: an `INSERT`, `UPDATE`, `DELETE` or `MERGE` as the outermost statement, after a
+`WITH` of reads at most. The guard denies everything else that writes, for everyone, at
+every access level and whether approval is required or not; a request stored earlier
+with such a statement fails when it is run:
 
 - A write anywhere inside another statement: in `WITH` under a `SELECT`, next to the
   statement's own write (`WITH d AS (DELETE … RETURNING id) INSERT …`), in a subquery,
@@ -516,9 +517,17 @@ statement in a READ ONLY transaction"). A `WITH` of reads before an `INSERT`, `U
 or `DELETE` is counted and allowed, with the warning `write_after_with`; an approval
 request cannot preview it (see `POST /approvals`).
 
-An agent gets `query_denied` with the fix `rewrite_sql`: on PostgreSQL, `EXPLAIN` without
-`ANALYZE` for the plan, or propose the write itself; or send each change as its own
-statement.
+From `run_query` an agent gets `query_denied`, and `check_sql` answers `deny` with the
+same fix. When this rule is the only one that stops the statement, the fix is
+`rewrite_sql`: on PostgreSQL, `EXPLAIN` without `ANALYZE` for the plan, or propose the
+write itself; or send each change as its own statement. When another rule stops the
+statement too (the agent's access level, writes or schema changes turned off for the
+database, a blocked table), the hardest stop decides the fix, as for any refusal: `stop`
+before `ask_owner` before `rewrite_sql` (see [Agent door](#agent-door-bearer-token-no-session)).
+For example, `EXPLAIN ANALYZE DELETE …` is `stop` when the database's writes are off, and
+`ask_owner` for an agent with read access when they are on. `propose_write` refuses an
+agent with read access earlier, before the statement is checked, with
+`insufficient_access` and the fix `ask_owner`.
 
 The count is what the database reports for the statement itself. Rows that triggers,
 rules or functions change, and rows that a foreign key's `ON DELETE`/`ON UPDATE`

@@ -43,7 +43,7 @@ const UPSTREAM = {
   noCost: 'Query cost could not be determined',
   /** "Affected row limit exceeded; transaction rolled back" */
   tooManyRows: /^Affected row limit exceeded\b/,
-  /** 0.2.3: "Query failed (details hidden because the query touches masked
+  /** 0.2.4 and before: "Query failed (details hidden because the query touches masked
    * data)". Later: "Query failed. The database's message is hidden because
    * it could contain values from masked columns. Errors about names and
    * syntax are shown, …". */
