@@ -1,5 +1,5 @@
 import { History, Bookmark, BookmarkPlus } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { params, request } from '../../api/client';
 import type { HistoryEntry, Page } from '../../api/types';
@@ -7,6 +7,7 @@ import { useUser } from '../auth/session';
 import { useToast } from '../../components/ui/toast';
 import {
   Button,
+  Confirm,
   Empty,
   ErrorPanel,
   Field,
@@ -14,8 +15,11 @@ import {
   Skeleton,
   Tip,
 } from '../../components/ui';
-import { formatTime } from '../../lib/time';
+import { RelativeTime } from '../../components/ui/time';
+import { runStatusWords } from '../../lib/history';
 type Favorite = { id: string; name: string; sql: string };
+/** A row of the library: a favorite, or a run with its time. */
+type Item = Favorite & { at?: string };
 function load(key: string): Favorite[] {
   try {
     const items: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
@@ -51,7 +55,12 @@ export function QueryLibrary({
   const [mode, setMode] = useState<'history' | 'favorites' | null>(null),
     [search, setSearch] = useState(''),
     [saving, setSaving] = useState(false),
+    [removing, setRemoving] = useState<Favorite | null>(null),
     [favorites, setFavorites] = useState(() => load(key));
+  // The list in the drawer, and the favorite whose row takes the focus
+  // once a confirmed Remove has taken its neighbour away.
+  const library = useRef<HTMLElement>(null),
+    focusAfterRemove = useRef<string | null>(null);
   const history = useInfiniteQuery({
     queryKey: ['api', 'inline-history', clusterId, user?.id],
     queryFn: ({ pageParam, signal }) =>
@@ -63,11 +72,14 @@ export function QueryLibrary({
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     enabled: mode === 'history',
   });
-  const save = (items: Favorite[]) => {
+  const save = (
+    items: Favorite[],
+    done = 'Favorites saved in this browser',
+  ) => {
     try {
       localStorage.setItem(key, JSON.stringify(items));
       setFavorites(items);
-      toast('Favorites saved in this browser');
+      toast(done);
       return true;
     } catch {
       toast(
@@ -80,14 +92,17 @@ export function QueryLibrary({
   const historyPages = history.data?.pages;
   // The list is only shown in the drawer, so skip the work while it is closed
   // (this component re-renders on every editor keystroke through `sql`).
-  const filtered = useMemo(() => {
+  const filtered = useMemo((): Item[] => {
     if (!mode) return [];
-    const entries =
+    // A run says when, as History does: "3 min ago", the exact time on
+    // focus and hover.
+    const entries: Item[] =
       mode === 'history'
         ? (historyPages?.flatMap((page) => page.items) ?? []).map((item) => ({
             id: item.id,
-            name: `${item.status} · ${formatTime(item.created_at)}`,
+            name: runStatusWords(item.status),
             sql: item.sql,
+            at: item.created_at,
           }))
         : favorites;
     const needle = search.toLocaleLowerCase();
@@ -143,6 +158,7 @@ export function QueryLibrary({
         description="Restore SQL into a new tab. Favorites are saved only in this browser."
       >
         <section
+          ref={library}
           className="query-library"
           aria-label={
             mode === 'history' ? 'Inline query history' : 'Local favorites'
@@ -163,28 +179,39 @@ export function QueryLibrary({
             />
           ) : filtered.length === 0 ? (
             <Empty
-              title="No matching queries"
+              title={search ? 'No matching queries' : 'Nothing here yet'}
               description={
-                mode === 'history'
-                  ? 'Run a query or clear the search to see your history.'
-                  : 'Save useful SQL as a favorite in this browser.'
+                search
+                  ? `Nothing ${mode === 'history' ? 'loaded' : 'saved'} matches “${search}”.`
+                  : mode === 'history'
+                    ? 'Run a query to see it here.'
+                    : 'Save useful SQL as a favorite in this browser.'
               }
               action={
-                <Button
-                  onClick={() =>
-                    mode === 'favorites' ? setSaving(true) : setSearch('')
-                  }
-                >
-                  {mode === 'favorites' ? 'Save favorite' : 'Clear search'}
-                </Button>
+                search ? (
+                  <Button onClick={() => setSearch('')}>Clear search</Button>
+                ) : mode === 'favorites' ? (
+                  <Button
+                    disabled={busy || !sql.trim()}
+                    onClick={() => setSaving(true)}
+                  >
+                    Save favorite
+                  </Button>
+                ) : undefined
               }
             />
           ) : (
             filtered.map((item) => (
-              <article key={item.id}>
+              <article key={item.id} data-item={item.id}>
                 <div className="inline wrap">
                   <strong>{item.name}</strong>
+                  {item.at && (
+                    <span className="muted">
+                      <RelativeTime value={item.at} />
+                    </span>
+                  )}
                   <Button
+                    data-restore
                     disabled={busy}
                     onClick={() => {
                       onRestore(item.sql);
@@ -194,16 +221,7 @@ export function QueryLibrary({
                     Restore into tab
                   </Button>
                   {mode === 'favorites' && (
-                    <Button
-                      variant="ghost"
-                      onClick={() =>
-                        save(
-                          favorites.filter(
-                            (favorite) => favorite.id !== item.id,
-                          ),
-                        )
-                      }
-                    >
+                    <Button variant="ghost" onClick={() => setRemoving(item)}>
                       Remove
                     </Button>
                   )}
@@ -222,6 +240,42 @@ export function QueryLibrary({
           )}
         </section>
       </Modal>
+      <Confirm
+        open={!!removing}
+        onOpenChange={(open) => {
+          if (!open) setRemoving(null);
+        }}
+        title="Remove this favorite?"
+        description={`“${removing?.name ?? ''}” is removed from this browser. Its SQL is not kept anywhere else.`}
+        confirmLabel="Remove favorite"
+        danger
+        onConfirm={() => {
+          if (removing) {
+            // The focus stays in the drawer: on the next row, else the one
+            // before, else the search.
+            const at = filtered.findIndex((item) => item.id === removing.id);
+            focusAfterRemove.current =
+              (filtered[at + 1] ?? filtered[at - 1])?.id ?? null;
+            save(
+              favorites.filter((favorite) => favorite.id !== removing.id),
+              `“${removing.name}” was removed from this browser`,
+            );
+          }
+          setRemoving(null);
+        }}
+        returnFocusTo={() => {
+          const list = library.current,
+            id = focusAfterRemove.current;
+          return (
+            (id &&
+              list?.querySelector<HTMLElement>(
+                `[data-item="${CSS.escape(id)}"] [data-restore]`,
+              )) ||
+            list?.querySelector<HTMLElement>('input') ||
+            null
+          );
+        }}
+      />
       <Modal
         open={saving}
         onOpenChange={setSaving}

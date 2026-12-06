@@ -142,7 +142,8 @@ export const PreflightBar = memo(function PreflightBar({
           </Button>
         )}
         {running && (
-          <Button variant="danger" disabled={cancelling} onClick={onCancel}>
+          // Stopping a run the person started is not destructive: neutral.
+          <Button disabled={cancelling} onClick={onCancel}>
             <Square size={12} />
             Cancel
           </Button>

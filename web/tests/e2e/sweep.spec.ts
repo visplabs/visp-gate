@@ -182,8 +182,12 @@ test.describe('D03: the console starts with a query that can run', () => {
     await go(page, `/console?cluster_id=${PRODUCTION}`);
     await consoleReady(page);
     await schemaShown(page);
-    // Both reads of the policy (one retry) have failed by now.
-    await page.waitForTimeout(1500);
+    // The editor says so once both reads of the policy (one retry) have
+    // failed: only then could a starter have come.
+    await expect(placeholder(page)).toContainText(
+      'The policy could not be read',
+      { timeout: 15_000 },
+    );
     await expectEmpty(page);
     await expect(placeholder(page)).toContainText('Write a query here');
   });
@@ -210,7 +214,6 @@ test.describe('D03: the console starts with a query that can run', () => {
     await go(page, `/console?cluster_id=${POSTGRES}`);
     await consoleReady(page);
     await expect(placeholder(page)).toBeVisible();
-    await page.waitForTimeout(700); // the drafts are saved
     await go(page, '/overview');
     await release(page);
     await go(page, `/console?cluster_id=${POSTGRES}`);

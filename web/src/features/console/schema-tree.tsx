@@ -18,10 +18,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useToast } from '../../components/ui/toast';
 import { message } from '../../lib/utils';
 import { usePopoverLayer } from '../../lib/popover-layer';
-export const identifier = (name: string, engine = 'postgres') =>
-  engine === 'mysql'
-    ? `\`${name.replaceAll('`', '``')}\``
-    : `"${name.replaceAll('"', '""')}"`;
+import { quoteName } from '../../lib/workspace';
+/** A name as SQL: always quoted, the one rule of the console. */
+const identifier = (name: string, engine: string) =>
+  quoteName(name, engine === 'mysql' ? 'mysql' : 'postgres');
 const selectTop = (qualifiedName: string) =>
   `SELECT * FROM ${qualifiedName} LIMIT 100;`;
 /** One table row; columns mount only while expanded to keep large schemas light. */

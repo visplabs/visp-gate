@@ -598,7 +598,7 @@ test('console suggests optimizations and applies fixes without flicker', async (
 
   await hints.getByRole('button', { name: 'List columns' }).click();
   await expect(editor).toHaveText(
-    'SELECT id, name, email, created_at FROM users',
+    'SELECT `id`, `name`, `email`, `created_at` FROM users',
   );
   await expect(
     hints.getByRole('button', { name: 'List columns' }),

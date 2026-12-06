@@ -114,7 +114,8 @@ security policy does not allow inline scripts.
   it; its label keeps its colour on hover. A trigger inside a table row
   only opens such a confirmation and may stay quiet; a destructive menu
   item is red text. An action that is undone in one step (Pause, Resume) is
-  not destructive. A confirmation names its action ("Delete cluster",
+  not destructive, nor is stopping a query the person is running (the
+  console's Cancel): those buttons are neutral. A confirmation names its action ("Delete cluster",
   "Revoke grant", never "Confirm") and says the same while it works
   ("Deleting…"); a destructive one starts with the focus on Cancel, so
   Enter alone does not destroy, and says why its button waits when it

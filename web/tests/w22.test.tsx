@@ -7,11 +7,13 @@ import * as Tooltip from '@radix-ui/react-tooltip';
 import { ApiError } from '../src/api/errors';
 import type {
   AgentStep,
+  Analysis,
   Approval,
   AuditIntegrity,
   HistoryEntry,
   Policy,
   QueryResult,
+  SchemaTree,
 } from '../src/api/types';
 import { queryFailure } from '../src/lib/query-failure';
 import { historyCsv } from '../src/lib/history';
@@ -25,6 +27,7 @@ import { lastQueried } from '../src/features/clusters/collection';
 import { policySummary } from '../src/lib/policy';
 import { matchingOf } from '../src/lib/utils';
 import { actionScope, integrityView } from '../src/lib/audit';
+import { expandStar } from '../src/lib/optimize';
 
 const entry = (fields: Partial<HistoryEntry>): HistoryEntry => ({
   id: 'h1',
@@ -382,5 +385,53 @@ describe('W22.2 Audit wording', () => {
     } as unknown as AuditIntegrity);
     expect(view.notes[0]).toContain('1 row of 3 was sealed');
     expect(view.notes[0]).toContain('Check it with that key');
+  });
+});
+
+describe('W22.3 List columns quotes every name', () => {
+  it('quotes a name MySQL 8.0 reserved, which the old list missed', () => {
+    const schema = {
+      schemas: [
+        {
+          name: 'shop',
+          tables: [
+            {
+              name: 'members',
+              kind: 'table',
+              row_estimate: null,
+              columns: ['id', 'groups'].map((name) => ({
+                name,
+                data_type: 'text',
+                nullable: false,
+                is_primary_key: name === 'id',
+              })),
+            },
+          ],
+        },
+      ],
+    } as unknown as SchemaTree;
+    const sql = 'SELECT * FROM members';
+    const analysis = {
+      verdict: 'allow',
+      risk: 'medium',
+      rewritten_sql: sql,
+      issues: [],
+      suggestions: [{ code: 'select_star', message: 'List columns' }],
+      statements: [
+        {
+          kind: 'select',
+          sql,
+          tables: ['members'],
+          functions: [],
+          risk: 'medium',
+          issues: [],
+          has_where: false,
+          has_limit: false,
+        },
+      ],
+    } as unknown as Analysis;
+    expect(expandStar(sql, analysis, schema, 'mysql')).toBe(
+      'SELECT `id`, `groups` FROM members',
+    );
   });
 });

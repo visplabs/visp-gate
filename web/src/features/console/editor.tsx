@@ -150,6 +150,7 @@ export function SqlEditor({
   placeholder,
   starter,
   docId,
+  docIds,
   onFocus,
   wrap = false,
 }: {
@@ -165,9 +166,13 @@ export function SqlEditor({
   /** SQL the app writes, not the person (the starter query): when `value`
    * becomes this text, the change is not an undo step. */
   starter?: string;
-  /** Which document `value` is (a query tab). When it changes, the undo
-   * history starts again: undo never brings back another tab's text. */
+  /** Which document `value` is (a query tab). Each one keeps its own undo
+   * history while the editor lives: undo never brings back another tab's
+   * text, and coming back to a tab brings back its history. */
   docId?: string;
+  /** The documents that still exist (the open tabs): the saved state of any
+   * other is dropped. */
+  docIds?: string[];
   /** Called when the person moves focus into the editor. */
   onFocus?: () => void;
   /** Wrap long lines (on a phone, where a line's start would scroll away). */
@@ -184,7 +189,13 @@ export function SqlEditor({
     access = useRef(new Compartment()),
     hint = useRef(new Compartment()),
     wrapping = useRef(new Compartment()),
-    undo = useRef(new Compartment());
+    undo = useRef(new Compartment()),
+    latest = useRef({ engine, schema, readOnly, placeholder, wrap }),
+    // The editor state of each document shown before, with its undo history.
+    states = useRef(new Map<string, EditorState>());
+  useLayoutEffect(() => {
+    latest.current = { engine, schema, readOnly, placeholder, wrap };
+  });
   useEffect(() => {
     change.current = onChange;
     runQuery.current = onRun;
@@ -284,8 +295,32 @@ export function SqlEditor({
     initial.current = value;
     const editor = view.current;
     if (!editor) return;
-    const switched = shownDoc.current !== docId;
+    const left = shownDoc.current;
+    const switched = left !== docId;
     shownDoc.current = docId;
+    if (switched) {
+      if (left !== undefined) states.current.set(left, editor.state);
+      const saved = docId === undefined ? undefined : states.current.get(docId);
+      if (saved && saved.doc.toString() === value) {
+        editor.setState(saved);
+        // The saved state has the settings of its time: bring them up to
+        // date.
+        const now = latest.current;
+        editor.dispatch({
+          effects: [
+            language.current.reconfigure(
+              languageExtension(now.engine, now.schema),
+            ),
+            access.current.reconfigure(accessExtension(now.readOnly)),
+            hint.current.reconfigure(placeholderExtension(now.placeholder)),
+            wrapping.current.reconfigure(
+              now.wrap ? EditorView.lineWrapping : [],
+            ),
+          ],
+        });
+        return;
+      }
+    }
     if (value !== editor.state.doc.toString())
       editor.dispatch({
         changes: { from: 0, to: editor.state.doc.length, insert: value },
@@ -302,5 +337,14 @@ export function SqlEditor({
       editor.dispatch({ effects: undo.current.reconfigure(history()) });
     }
   }, [value, docId]);
+  // After the effect above, which saves the state of the document it
+  // leaves, even one just closed.
+  const live = docIds?.join('\n');
+  useEffect(() => {
+    if (live === undefined) return;
+    const keep = new Set(live.split('\n'));
+    for (const id of [...states.current.keys()])
+      if (!keep.has(id)) states.current.delete(id);
+  }, [live]);
   return <div className="sql-editor" ref={host} />;
 }

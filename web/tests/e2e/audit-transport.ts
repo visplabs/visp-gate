@@ -23,6 +23,8 @@ export type AuditFault = {
 declare global {
   interface Window {
     __uiAuditFault?: AuditFault;
+    /** How many calls the fault has answered so far. */
+    __uiAuditFaultHits?: number;
     __uiAuditAutoLogin?: boolean;
   }
 }
@@ -49,6 +51,7 @@ export async function installAuditTransport(page: Page, fault?: AuditFault) {
       await ready;
       const fault=window.__uiAuditFault;
       if (fault && path.startsWith(fault.path)) {
+        window.__uiAuditFaultHits=(window.__uiAuditFaultHits??0)+1;
         if(fault.kind==='loading') await new Promise(resolve=>setTimeout(resolve,3500));
         if(fault.kind==='hold') while(window.__uiAuditFault===fault) await new Promise(resolve=>setTimeout(resolve,50));
         if(fault.kind==='answer') throw new ApiError(fault.answer.code,fault.answer.message,fault.answer.status,fault.answer.details ?? null);

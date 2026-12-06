@@ -528,6 +528,7 @@ export function Confirm({
   disabledReason,
   children,
   danger = false,
+  returnFocusTo,
 }: {
   open: boolean;
   onOpenChange: (value: boolean) => void;
@@ -550,6 +551,9 @@ export function Confirm({
   /** A destructive action: the confirm button takes the risk colour, and
    * the focus starts on Cancel, so Enter alone does not destroy. */
   danger?: boolean;
+  /** Where focus goes on close when the confirmation took away the control
+   * that opened it. */
+  returnFocusTo?: () => HTMLElement | null;
 }) {
   const reasonId = useId();
   // One confirmation per click: a double click cannot confirm twice before
@@ -580,6 +584,7 @@ export function Confirm({
       title={title}
       description={description}
       initialFocus={danger ? '[data-confirm-cancel]' : undefined}
+      returnFocusTo={returnFocusTo}
     >
       {children}
       {disabledReason && (

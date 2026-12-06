@@ -302,6 +302,18 @@ change the API and storage schema; migrations run automatically at startup.
   action filter goes, and "Check it" is said of one row. The custom date
   range no longer drops a five-digit year or the other half-typed date,
   and fits a short window.
+- Query console: a failure answered for SQL you have since changed no
+  longer offers Request approval or Run again for the new SQL, and after
+  you clear the editor it says so; a restored favorite, a query brought
+  from a link or a fix opened in a new tab starts without the last
+  failure. Each query tab keeps its own undo. A new tab opened while you
+  type starts empty, not with the starter query. When the schema cannot
+  be read the editor's hint no longer asks you to pick a table, and a link
+  to a cluster that is not in your list says so. Removing a favorite asks
+  first; a search that finds no favorite offers Clear search. The history
+  drawer says when each query ran, as History does. List columns quotes
+  every name, so a column named like a keyword (`groups` on MySQL) runs.
+  Cancel on a running query is a neutral button, not a red one.
 - One time policy: every date and time in the console is written the same
   way on every page, in English whatever the browser's language, in the
   browser's time zone (or UTC, from Preferences), 24-hour, with the zone

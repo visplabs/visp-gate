@@ -100,8 +100,18 @@ function loadTabs(key: string): QueryTab[] {
   }
 }
 /** What an empty editor says, and why it has no starter query. */
-function editorPlaceholder(missing: NoStarter | undefined): string {
+function editorPlaceholder(
+  missing: NoStarter | undefined,
+  schemaFailed = false,
+  policyFailed = false,
+): string {
   const run = `Press ${shortcutLabel('Enter')} to run it.`;
+  // Without a schema there is no table to pick.
+  if (schemaFailed)
+    return `The schema could not be read. Write a query here. ${run}`;
+  // Without the policy no table is known to be allowed.
+  if (policyFailed)
+    return `The policy could not be read. Write a query here. ${run}`;
   if (missing === 'blocked')
     return `The policy blocks every table in this database. You can still write a query here. ${run}`;
   if (missing === 'none')
@@ -151,6 +161,12 @@ export function ConsolePage() {
           key={cluster.id}
           cluster={cluster}
           initialSql={params.get('sql') ?? undefined}
+        />
+      ) : params.get('cluster_id') ? (
+        // A link to a cluster that is gone, or that is not yours to query.
+        <Empty
+          title="This cluster is not in your list"
+          description="It may have been removed, or you have no access to it. Choose a cluster above."
         />
       ) : (
         <Empty
@@ -252,6 +268,7 @@ export function ConsoleWorkspace({
       setTabs((tabs) => [...tabs, tab]);
       setActive(tab.id);
       setResult(undefined);
+      setExecutionError(undefined);
     }
   }, [initialSql, tabs.length]);
   const [debounced, setDebounced] = useState(sql),
@@ -509,7 +526,13 @@ export function ConsoleWorkspace({
   );
   const addTab = () => {
     if (running.isPending) return;
-    const tab = starterTab(tabs.length + 1, starter);
+    // Made from the editor (Ctrl+Alt+T while typing), the new tab is
+    // empty and engaged: the person is about to type into it, so neither
+    // the starter known now nor one arriving later lands in it.
+    const typing = !!document.activeElement?.closest('.sql-editor');
+    const tab = typing
+      ? newTab(tabs.length + 1, '')
+      : starterTab(tabs.length + 1, starter);
     setTabs((tabs) => [...tabs, tab]);
     setActive(tab.id);
     setResult(undefined);
@@ -583,6 +606,7 @@ export function ConsoleWorkspace({
       setTabs((tabs) => [...tabs, tab]);
       setActive(tab.id);
       setResult(undefined);
+      setExecutionError(undefined);
     },
     [updateSql, tabs.length],
   );
@@ -758,6 +782,7 @@ export function ConsoleWorkspace({
                   setTabs((tabs) => [...tabs, tab]);
                   setActive(tab.id);
                   setResult(undefined);
+                  setExecutionError(undefined);
                 }}
                 onSaved={() =>
                   setTabs((tabs) =>
@@ -788,9 +813,14 @@ export function ConsoleWorkspace({
               engine={cluster.engine}
               schema={schema.data}
               readOnly={running.isPending}
-              placeholder={editorPlaceholder(choice.missing)}
+              placeholder={editorPlaceholder(
+                choice.missing,
+                schema.isError && !schema.data,
+                policy.isError && !policy.data,
+              )}
               starter={choice.sql}
               docId={current.id}
+              docIds={tabs.map((tab) => tab.id)}
               onFocus={engageTab}
               wrap={phone}
             />
@@ -832,6 +862,7 @@ export function ConsoleWorkspace({
               <QueryFailed
                 error={executionError.error}
                 stale={executionError.sql.trim() !== sql.trim()}
+                emptied={!sql.trim()}
                 runBlocked={
                   can.run || can.request
                     ? null
@@ -1062,6 +1093,27 @@ function TerminalPlaceholder({ running }: { running: boolean }) {
     </div>
   );
 }
+/** A box whose content is larger than the box, so that it scrolls; read
+ * again when `content` changes or the box is resized. */
+function useScrolls<T extends HTMLElement>(content: unknown) {
+  const ref = useRef<T>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const measure = () =>
+      setScrolls(
+        box.scrollHeight > box.clientHeight + 1 ||
+          box.scrollWidth > box.clientWidth + 1,
+      );
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [content]);
+  return [ref, scrolls] as const;
+}
 /** A run that gave no result: its state (Failed, Cancelled, Outcome
  * unknown, or the gate's Blocked or Held), what happened, the database's
  * own words when they add something, and what can help. Running the same
@@ -1069,6 +1121,7 @@ function TerminalPlaceholder({ running }: { running: boolean }) {
 export function QueryFailed({
   error,
   stale = false,
+  emptied = false,
   runBlocked = null,
   clusterId,
   onRun,
@@ -1080,6 +1133,8 @@ export function QueryFailed({
   error: unknown;
   /** The SQL in the editor is no longer the SQL that failed. */
   stale?: boolean;
+  /** The editor is empty now. */
+  emptied?: boolean;
   /** Why Run again cannot run the same SQL now, or null when it can. */
   runBlocked?: string | null;
   clusterId: string;
@@ -1090,10 +1145,12 @@ export function QueryFailed({
   onRequest: () => void;
 }) {
   const failure = queryFailure(error);
-  // After an edit, "Run again" would run other SQL than the SQL that failed.
+  // After an edit, "Run again" would run other SQL than the SQL that
+  // failed, and "Request approval" would ask for that other SQL.
   const actions = stale
-    ? failure.actions.filter((name) => name !== 'run')
+    ? failure.actions.filter((name) => name !== 'run' && name !== 'approval')
     : failure.actions;
+  const [detailRef, detailScrolls] = useScrolls<HTMLDivElement>(failure.detail);
   const action = (name: FailureAction) => {
     switch (name) {
       case 'run':
@@ -1157,19 +1214,29 @@ export function QueryFailed({
         // A long message scrolls inside its own box, so the hint and the
         // actions stay in view on a small screen.
         <div
+          ref={detailRef}
           className="query-failed-detail"
           role="group"
           aria-label="Message"
-          tabIndex={0}
+          // A keyboard stop only when there is something to scroll.
+          tabIndex={detailScrolls ? 0 : undefined}
         >
           {failure.detail}
         </div>
       )}
-      <p className="query-error-hint">{failure.hint}</p>
+      <p className="query-error-hint">
+        {
+          // After an edit there is no Request approval button to point to.
+          stale && failure.kind === 'held'
+            ? 'A person must approve it before it runs.'
+            : failure.hint
+        }
+      </p>
       {stale && (
         <p className="query-failed-stale">
-          This was the answer for the SQL before your edit. Run the new SQL with
-          the button above.
+          {emptied
+            ? 'This was the answer for the SQL you have since cleared.'
+            : 'This was the answer for the SQL before your edit. Run the new SQL with the button above.'}
         </p>
       )}
       <div className="query-failed-actions">
