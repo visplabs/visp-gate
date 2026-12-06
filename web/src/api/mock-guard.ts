@@ -9,6 +9,74 @@ import type {
   StatementKind,
   Suggestion,
 } from './types';
+import { tokens } from '../lib/sql-tokens';
+
+/**
+ * The tables a statement names, as the server lists them: lower case,
+ * `schema.table` at most, without the names of CTEs (at any depth) and of
+ * table functions (`generate_series(…)`). Strings and comments name
+ * nothing, and a FROM names a table only as a clause of a statement: not in
+ * `extract(year FROM x)`, `trim(both FROM x)` or `IS DISTINCT FROM x`.
+ */
+function namedTables(sql: string, engine: Engine): string[] {
+  const code = tokens(sql, engine).filter((token) => token.kind !== 'comment');
+  const word = (i: number) =>
+    code[i]?.kind === 'word' ? code[i].text.toLowerCase() : '';
+  const quotedName = (i: number) =>
+    code[i]?.kind === 'literal' && /^["`]/.test(code[i].text);
+  /** The name starting at `i` (`a`, `"A"`, `s.t`) and where it ends. */
+  const nameAt = (i: number): { parts: string[]; end: number } | null => {
+    const parts: string[] = [];
+    let j = i;
+    while (word(j) || quotedName(j)) {
+      parts.push((code[j]?.text ?? '').replace(/["`]/g, ''));
+      if (code[j + 1]?.text !== '.') return { parts, end: j + 1 };
+      j += 2;
+    }
+    return parts.length ? { parts, end: j } : null;
+  };
+  const ctes = new Set<string>();
+  code.forEach((token, i) => {
+    if (token.text !== ',' && word(i) !== 'with') return;
+    let j = i + 1;
+    if (word(j) === 'recursive') j++;
+    const name = nameAt(j);
+    if (!name || name.parts.length !== 1) return;
+    let k = name.end;
+    if (word(k) !== 'as') return;
+    k++;
+    if (word(k) === 'not') k++;
+    if (word(k) === 'materialized') k++;
+    if (code[k]?.text === '(') ctes.add((name.parts[0] ?? '').toLowerCase());
+  });
+  // Whether each bracket level holds a statement (a subquery) so far.
+  const statement: boolean[] = [false];
+  const found: string[] = [];
+  code.forEach((token, i) => {
+    if (token.text === '(') statement.push(false);
+    else if (token.text === ')' && statement.length > 1) statement.pop();
+    const w = word(i);
+    // SHOW COLUMNS FROM t names t, as the server's guard lists it.
+    if (['select', 'insert', 'update', 'delete', 'merge', 'show'].includes(w))
+      statement[statement.length - 1] = true;
+    const before = word(i - 1);
+    const names =
+      w === 'join' ||
+      w === 'into' ||
+      (w === 'from' && !!statement.at(-1) && before !== 'distinct') ||
+      // Not ON CONFLICT DO UPDATE, ON DUPLICATE KEY UPDATE, FOR UPDATE.
+      (w === 'update' && !['do', 'key', 'for'].includes(before));
+    if (!names) return;
+    const name = nameAt(i + 1);
+    if (!name) return;
+    // A table function: FROM generate_series(…).
+    if (w !== 'into' && w !== 'update' && code[name.end]?.text === '(') return;
+    const table = name.parts.slice(-2).join('.').toLowerCase();
+    if (!ctes.has(table) && !found.includes(table)) found.push(table);
+  });
+  return found;
+}
+
 /** Deliberately conservative demo classifier; the backend AST guard is
  * authoritative. Its codes and messages follow the server's guard
  * (crates/vda-guard/src/engine.rs). */
@@ -54,10 +122,7 @@ export function analyzeDemo(
     has_limit = /\blimit\s+\d+/i.test(code);
   const limit = /\blimit\s+(\d+)/i.exec(code);
   const issues: Issue[] = [];
-  const tables = Array.from(
-    clean.matchAll(/\b(?:from|join|update|into)\s+([\w."`]+)/gi),
-    (match) => match[1] ?? '',
-  );
+  const tables = namedTables(clean, engine);
   if (!clean)
     issues.push({
       severity: 'block',

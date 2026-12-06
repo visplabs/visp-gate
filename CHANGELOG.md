@@ -23,6 +23,56 @@ change the API and storage schema; migrations run automatically at startup.
   statement: on masked data its message was hidden behind advice to check
   type conversions, and an agent was told to change its SQL; an agent is
   now told to try again later.
+- The console's Format keeps what fits on one line: a statement of up to
+  80 characters stays on one line (`select id, name from users where id = 1`),
+  and a longer one puts each clause that fits on its own line instead of
+  one line per column. Format only changes line breaks and indentation: it
+  reshapes the whitespace already between two pieces of the SQL (into one
+  space, or a line break and indentation), and never adds or removes a
+  space or changes any other character. So `x=-1`, `a=1`, `count (a)` and
+  `count(a)` stay as typed, and keywords keep the case they were typed in.
+  Strings, quoted names, comments and dollar-quoted bodies stay exactly as
+  typed. Before the editor's text is replaced, Format checks that nothing
+  else changed. When that check fails, or the SQL cannot be read (an
+  unclosed quote or comment), or it holds a control character, Format
+  leaves the SQL as it is and says why. Formatting twice gives the same
+  text. Format works on PostgreSQL clusters only. On a MySQL cluster it is
+  not available yet: the button is shown greyed out and says why, and
+  it never changes the SQL there (MySQL names a column it is not given a
+  name for by the exact text of its expression, spaces and line breaks
+  included).
+- The console's results say in their toolbar which statement made them
+  (its first line, whole on hover) and when it ran; on a phone the
+  _Completed_ badge makes room for it. Once the editor holds other SQL, the rows
+  are dimmed and a line says "Results are from an earlier statement";
+  running again clears it.
+- The console's schema marks a column the policy masks and a table it
+  blocks, with an icon, a word for screen readers and a sentence on hover.
+  The pre-flight bar warns when a statement names a table that is not in
+  the schema as loaded; the warning does not stop Run, and it says nothing
+  when the schema has not loaded or the name is a CTE, a function, a
+  system catalog or in a schema the console did not load. Columns are not
+  checked: the gateway's analysis lists a statement's tables, not its
+  columns.
+- When the database's message is hidden because it could contain values
+  from masked columns, the console says so and links to the cluster's
+  policy. The gateway's answer does not say which rule or column hid it,
+  so the console does not name one.
+- A workspace where nothing has run yet and nobody has asked for a write
+  offers its administrators _Try the demo_ on the overview: the commands
+  that start the demo and run its agent, each with a Copy button, and a
+  link to the demo guide. It goes once there is activity.
+- Approvals with no request at all shows one centred card instead of an
+  empty list beside an empty detail: what waits there, and the demo agent's
+  command to copy. A search or a cluster filter keeps the "no match" state.
+- The sign-in page says why it shows: "Your session ended. Sign in again."
+  after a session ended, "You signed out." after logging out, and nothing on
+  a first visit. It is said once, and nothing in the address can make it say
+  anything.
+- With eight clusters or fewer, the cluster list keeps its six filters
+  behind one _Filters_ button that counts the active ones; closing it keeps
+  every filter. With more clusters, or a filter in the address, the filters
+  show as before.
 
 ### Fixed
 

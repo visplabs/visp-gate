@@ -10,7 +10,6 @@ import {
   type ReactNode,
 } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { format } from 'sql-formatter';
 import { PanelLeft, WandSparkles, PanelRight } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { queryFailure, type FailureAction } from '../../lib/query-failure';
@@ -63,6 +62,8 @@ import {
 import { shortcutLabel } from '../../lib/platform';
 import { useUser } from '../auth/session';
 import { withClientFixes } from '../../lib/optimize';
+import { formatSql, formatUnavailable } from '../../lib/sql-format';
+import { unknownTables } from '../../lib/schema-marks';
 import { useMedia } from '../../lib/media';
 /** Answers of a run that are the gate's decision, not a failure: the
  * pre-flight bar's answer is stale when one arrives. */
@@ -192,6 +193,8 @@ export function ConsoleWorkspace({
   const user = useUser();
   const policy = useResource<Policy>(`/clusters/${cluster.id}/policy`);
   const storageKey = `vda.tabs.${user?.id ?? 'anonymous'}.${cluster.id}`;
+  // Format reads PostgreSQL only; elsewhere it is shown with the reason.
+  const formatBlocked = formatUnavailable(cluster.engine);
   const [boot] = useState(() => {
     const loaded = loadTabs(storageKey);
     let activeId = '';
@@ -272,7 +275,11 @@ export function ConsoleWorkspace({
     }
   }, [initialSql, tabs.length]);
   const [debounced, setDebounced] = useState(sql),
-    [result, setResult] = useState<QueryResult | undefined>(),
+    // The rows of the last run, the SQL that made them and when, and the
+    // tab it ran in: the panel is stale once that tab's text differs.
+    [result, setResult] = useState<
+      { data: QueryResult; sql: string; at: string; tabId: string } | undefined
+    >(),
     // A run that gave no rows, and the SQL it ran: the answer belongs to
     // that SQL, not to whatever the editor holds later.
     [executionError, setExecutionError] = useState<
@@ -387,7 +394,12 @@ export function ConsoleWorkspace({
         json('POST', { sql, query_id: id }),
       ),
     onSuccess: (value, variables) => {
-      setResult(value);
+      setResult({
+        data: value,
+        sql: variables.sql,
+        at: new Date().toISOString(),
+        tabId: variables.tabId,
+      });
       setTabs((tabs) =>
         tabs.map((tab) =>
           tab.id === variables.tabId
@@ -590,6 +602,17 @@ export function ConsoleWorkspace({
     () => withClientFixes(analyzed, analysis.data, schema.data, cluster.engine),
     [analyzed, analysis.data, schema.data, cluster.engine],
   );
+  // Tables the statement names that the schema as loaded does not have: a
+  // warning beside the verdict, never a reason not to run.
+  const unknown = useMemo(
+    () =>
+      unknownTables(
+        analysis.data,
+        schema.isSuccess ? schema.data : undefined,
+        cluster.engine,
+      ),
+    [analysis.data, schema.isSuccess, schema.data, cluster.engine],
+  );
   const freshRef = useRef(analysisFresh);
   useLayoutEffect(() => {
     freshRef.current = analysisFresh;
@@ -751,28 +774,40 @@ export function ConsoleWorkspace({
               >
                 <PanelLeft size={16} />
               </Button>
-              <Button
-                aria-label="Format SQL"
-                title="Format SQL"
-                disabled={running.isPending}
-                onClick={() => {
-                  try {
-                    updateSql(
-                      format(sql, {
-                        language:
-                          cluster.engine === 'postgres'
-                            ? 'postgresql'
-                            : 'mysql',
-                      }),
-                    );
-                  } catch (error) {
-                    toast(message(error), 'error');
-                  }
-                }}
-              >
-                <WandSparkles size={14} />
-                <span className="format-label">Format</span>
-              </Button>
+              {formatBlocked ? (
+                // Shown but unavailable, with the reason: `aria-disabled`
+                // keeps it focusable, so the reason shows on the focus too.
+                <Tip text={formatBlocked}>
+                  <Button
+                    aria-label="Format SQL"
+                    aria-disabled="true"
+                    aria-describedby="format-why"
+                    disabled={running.isPending}
+                  >
+                    <WandSparkles size={14} />
+                    <span className="format-label">Format</span>
+                    <span id="format-why" className="sr-only">
+                      {formatBlocked}
+                    </span>
+                  </Button>
+                </Tip>
+              ) : (
+                <Button
+                  aria-label="Format SQL"
+                  title="Format SQL"
+                  disabled={running.isPending}
+                  onClick={() => {
+                    try {
+                      updateSql(formatSql(sql, cluster.engine));
+                    } catch (error) {
+                      toast(message(error), 'error');
+                    }
+                  }}
+                >
+                  <WandSparkles size={14} />
+                  <span className="format-label">Format</span>
+                </Button>
+              )}
               <QueryLibrary
                 busy={running.isPending}
                 clusterId={cluster.id}
@@ -828,6 +863,7 @@ export function ConsoleWorkspace({
           <div ref={barRef} className="preflight-row">
             <PreflightBar
               preflight={preflight}
+              unknown={unknown}
               status={status}
               can={can}
               running={running.isPending}
@@ -856,8 +892,14 @@ export function ConsoleWorkspace({
             role="region"
             aria-label="Query results"
           >
-            {result ? (
-              <Results key={result.query_id} result={result} />
+            {result && result.tabId === current.id ? (
+              <Results
+                key={result.data.query_id}
+                result={result.data}
+                statement={result.sql}
+                ranAt={result.at}
+                stale={result.sql.trim() !== sql.trim()}
+              />
             ) : executionError && !running.isPending ? (
               <QueryFailed
                 error={executionError.error}
@@ -1181,6 +1223,15 @@ export function QueryFailed({
             to={`/clusters/${clusterId}?tab=health`}
           >
             Check health
+          </Link>
+        );
+      case 'policy':
+        return (
+          <Link
+            className="button secondary"
+            to={`/clusters/${clusterId}?tab=policy`}
+          >
+            Open the policy
           </Link>
         );
       case 'history':

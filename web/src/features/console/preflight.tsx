@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { Fragment, memo, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Play,
@@ -7,6 +7,7 @@ import {
   ShieldQuestion,
   ShieldX,
   Square,
+  TriangleAlert,
 } from 'lucide-react';
 import type { Environment, GuardChange, Preflight } from '../../api/types';
 import { Button } from '../../components/ui';
@@ -28,6 +29,7 @@ const runLabel = (environment: Environment) =>
  */
 export const PreflightBar = memo(function PreflightBar({
   preflight,
+  unknown = [],
   status,
   can,
   running,
@@ -43,6 +45,8 @@ export const PreflightBar = memo(function PreflightBar({
   onDetails,
 }: {
   preflight?: Preflight;
+  /** Tables the statement names that the schema as loaded does not have. */
+  unknown?: string[];
   status: CheckStatus;
   /** What the gate allows now; see `gate` in lib/preflight. */
   can: { run: boolean; request: boolean; fix: boolean };
@@ -91,7 +95,10 @@ export const PreflightBar = memo(function PreflightBar({
   // Assistive technology hears the settled answer once. Text that changes
   // while a person types is not announced: only what stands after a pause,
   // and only when it differs from what was said last.
-  const settled = spoken(status, preflight);
+  const warning = shown && unknown.length ? unknownSentence(unknown) : null;
+  const settled = [spoken(status, preflight), warning?.text]
+    .filter(Boolean)
+    .join(' ');
   const [said, setSaid] = useState('');
   useEffect(() => {
     if (!settled) return;
@@ -122,6 +129,20 @@ export const PreflightBar = memo(function PreflightBar({
       >
         <p>{why}</p>
         {shown?.guard_change && <GuardChangeLine change={shown.guard_change} />}
+        {warning && (
+          <p className="preflight-unknown">
+            <TriangleAlert size={14} aria-hidden="true" />
+            <span>
+              {unknown.map((name, index) => (
+                <Fragment key={name}>
+                  {index > 0 && ', '}
+                  <code>{name}</code>
+                </Fragment>
+              ))}{' '}
+              {warning.rest}
+            </span>
+          </p>
+        )}
         {action === 'change_policy' && (
           <p>
             <Link to={`/clusters/${clusterId}?tab=policy`}>
@@ -187,6 +208,13 @@ export const PreflightBar = memo(function PreflightBar({
     </div>
   );
 });
+
+/** The warning about tables the schema as loaded does not have: the whole
+ * sentence (for the status line) and the words after the names. */
+function unknownSentence(names: string[]) {
+  const rest = `${names.length === 1 ? 'is' : 'are'} not in the schema as loaded. Check the name, or refresh the schema.`;
+  return { text: `${names.join(', ')} ${rest}`, rest };
+}
 
 /** The guard's own sentence about its change, with the clause it adds
  * marked, so that it reads as SQL beside the SQL. */

@@ -177,7 +177,13 @@ Run actions name their target: `Run on production` (production colour), `Run on
 staging` (amber family) and `Run` (action blue) in development. Approval-required writes
 keep the explicit Request approval action; blocked SQL disables execution. One
 Export menu holds CSV/JSON downloads and clipboard formats. Completed results are
-their own confirmation (no toast). A run without rows shows one panel where the
+their own confirmation (no toast). Their toolbar says which statement made
+them (its first line, whole on hover) and when it ran (on a phone without the
+_Completed_ badge, to make room); once the editor holds other SQL
+the rows are dimmed (text 3, not opacity) and one polite status line says
+"Results are from an earlier statement", until the next run. The schema
+marks a column the policy masks (eye-off, violet) and a table it blocks (ban,
+red) with an icon, a word for screen readers and a sentence on hover. A run without rows shows one panel where the
 results go: the same _Failed_, _Cancelled_ or _Outcome unknown_ badge as History
 (or the gate's _Blocked_ or _Held_), what happened in plain words, the
 database's own message when there is one, and only actions that help: _Edit
@@ -465,6 +471,12 @@ closed and on a phone.
   who. The server decides the state and the step (`preflight` in the analyze
   answer); the console never works it out from the verdict when the server
   sent one.
+- **A table not in the schema as loaded** is a warning line under the
+  sentence (a triangle and the names, as code): it changes neither the state
+  nor the button. It is not shown without a loaded schema, for a schema the
+  console did not load, a system catalog, or a script that changes the
+  schema. The gateway lists a statement's tables, not its columns, so
+  columns are not checked.
 - **While the check runs** the last answer stays, dimmed, with "Updating…",
   and the button waits. When the check fails the bar says so and its one
   action is "Check again". Nothing runs on a stale or failed check.

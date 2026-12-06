@@ -138,7 +138,7 @@ describe('D02: why a query from the console failed', () => {
       expect(failure).toMatchObject({
         kind: 'failed',
         detail: null,
-        actions: ['edit'],
+        actions: ['edit', 'policy'],
       });
       expect(failure.hint).toContain('hidden to protect masked values');
       expect(failure.hint).toContain(

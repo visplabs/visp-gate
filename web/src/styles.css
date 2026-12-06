@@ -3059,6 +3059,15 @@ tbody tr:hover {
   opacity: 1;
   width: auto;
 }
+/* Format where it is not available (a MySQL cluster): drawn as disabled,
+   but it keeps the focus so its tip can say why. */
+.editor-toolbar .button[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+.editor-toolbar .button[aria-disabled='true']:hover {
+  background: var(--surface);
+}
 .editor-toolbar .query-library-toolbar {
   flex-direction: row;
   align-items: center;

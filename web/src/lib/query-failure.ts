@@ -9,9 +9,17 @@ import { ApiError } from '../api/errors';
  * - `health`: opens the cluster's health;
  * - `history`: opens History, which says whether the query ran;
  * - `check`: checks the SQL again in the pre-flight bar;
- * - `approval`: asks for approval. */
+ * - `approval`: asks for approval;
+ * - `policy`: opens the cluster's policy (what it masks and blocks). */
 export type FailureAction =
-  'edit' | 'schema' | 'run' | 'health' | 'history' | 'check' | 'approval';
+  | 'edit'
+  | 'schema'
+  | 'run'
+  | 'health'
+  | 'history'
+  | 'check'
+  | 'approval'
+  | 'policy';
 
 export type QueryFailure = {
   /** `failed`: the database or the gateway could not answer; `cancelled`:
@@ -83,6 +91,8 @@ const failed = (
   detail: string | null = null,
 ): QueryFailure => ({ kind: 'failed', title, detail, hint, actions });
 
+const HIDDEN_WHY =
+  'The database’s message was hidden to protect masked values: it could contain values from masked columns.';
 const TOO_SLOW =
   'Add filters on indexed columns, a LIMIT, or aggregate less, then run it again.';
 
@@ -190,13 +200,15 @@ function upstream(message: string, given: Reason | undefined): QueryFailure {
         ['run', 'edit'],
       );
     case 'hidden':
+      // The gateway hides it whenever the statement touches a masked column;
+      // its answer does not say which rule or column, so neither does this.
       return failed(
         'The database refused the query',
         // Only an older gateway's message says nothing about names.
         isHiddenDatabaseMessage(text) && !UPSTREAM.namesShown.test(text)
-          ? 'Its message is hidden to protect masked values. Look at the values: type conversions, comparisons and constraints.'
-          : 'Its message is hidden to protect masked values. Names and syntax are not the problem, so look at the values: type conversions, comparisons and constraints.',
-        ['edit'],
+          ? `${HIDDEN_WHY} Look at the values: type conversions, comparisons and constraints.`
+          : `${HIDDEN_WHY} Names and syntax are not the problem, so look at the values: type conversions, comparisons and constraints.`,
+        ['edit', 'policy'],
       );
     case 'other':
       return failed(

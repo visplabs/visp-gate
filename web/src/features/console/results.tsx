@@ -1,9 +1,16 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { Copy, Download, LockKeyhole, MoreHorizontal } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  History,
+  LockKeyhole,
+  MoreHorizontal,
+} from 'lucide-react';
 import type { QueryResult } from '../../api/types';
 import { useMedia } from '../../lib/media';
+import { statementLabel } from '../../lib/statement-label';
 import { Button, Badge, Duration, Modal, Tip } from '../../components/ui';
 import { presentCell, sampleWidths } from '../../lib/result-presentation';
 import {
@@ -14,6 +21,7 @@ import {
   message,
 } from '../../lib/utils';
 import { useToast } from '../../components/ui/toast';
+import { RelativeTime } from '../../components/ui/time';
 import { usePopoverLayer } from '../../lib/popover-layer';
 import {
   fetchedRows,
@@ -286,11 +294,61 @@ const ResultRow = memo(function ResultRow({
     </div>
   );
 });
+/** Which statement made the rows (its first line of SQL, whole on hover) and when
+ * it ran: one line in the results' toolbar. */
+function ResultSource({
+  statement,
+  ranAt,
+}: {
+  statement: string;
+  ranAt?: string;
+}) {
+  const first = statementLabel(statement);
+  return (
+    <span className="results-source">
+      <span className="results-source-label">From</span>
+      <code title={statement.trim()}>{first}</code>
+      {ranAt && (
+        <span className="results-source-time">
+          <RelativeTime value={ranAt} />
+        </span>
+      )}
+    </span>
+  );
+}
+/** When the editor holds other SQL, one polite status line says the rows
+ * are from an earlier statement: said once, when that becomes true; empty
+ * (and without room) otherwise. */
+function StaleNote({ stale }: { stale: boolean }) {
+  return (
+    <p className="results-stale" role="status" aria-live="polite">
+      {stale && (
+        <>
+          <History size={14} aria-hidden="true" />
+          Results are from an earlier statement.
+          {/* On a phone the short form keeps the first rows in view. */}
+          <span className="results-stale-more">
+            {' '}
+            Run the SQL in the editor to update them.
+          </span>
+        </>
+      )}
+    </p>
+  );
+}
 /** Virtualized, keyboard-accessible interaction with the fetched result snapshot. */
 export const Results = memo(function Results({
   result,
+  statement,
+  ranAt,
+  stale = false,
 }: {
   result: QueryResult;
+  /** The SQL that made these rows, and when it ran. */
+  statement?: string;
+  ranAt?: string;
+  /** The editor holds other SQL now: the rows are from an earlier statement. */
+  stale?: boolean;
 }) {
   const scroll = useRef<HTMLDivElement>(null),
     toast = useToast();
@@ -482,15 +540,24 @@ export const Results = memo(function Results({
     ? JSON.stringify(expanded?.value, null, 2)
     : cellText(expanded?.value);
   return (
-    <section className="results" aria-label="Result snapshot">
+    <section
+      className="results"
+      aria-label="Result snapshot"
+      data-stale={stale || undefined}
+    >
       <div className="section-toolbar">
-        <div className="inline wrap">
+        <div className="inline results-title">
           <strong>Results</strong>
-          <Badge variant="status">Completed</Badge>
+          <span className="results-completed">
+            <Badge variant="status">Completed</Badge>
+          </span>
           {result.simulated && (
             <Tip text="The demo makes up these rows. They do not come from a database.">
               <Badge tone="warning">Sample data</Badge>
             </Tip>
+          )}
+          {statement !== undefined && (
+            <ResultSource statement={statement} ranAt={ranAt} />
           )}
         </div>
         <div className="inline wrap">
@@ -528,6 +595,7 @@ export const Results = memo(function Results({
           </Dropdown.Root>
         </div>
       </div>
+      {statement !== undefined && <StaleNote stale={stale} />}
       {result.affected_rows !== null && (
         <div className="callout success">
           {result.affected_rows.toLocaleString()} row
