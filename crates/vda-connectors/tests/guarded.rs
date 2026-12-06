@@ -341,11 +341,7 @@ async fn cancellation(engine: Engine) {
     watcher.assert_running(&dropped).await;
     task.abort();
     let _ = task.await;
-    // Not proved on PostgreSQL only: there a dropped query's sleep still runs
-    // on the server after the drop (its read path has no discard hook).
-    if engine == Engine::Mysql {
-        watcher.assert_stopped(&dropped, "a dropped query").await;
-    }
+    watcher.assert_stopped(&dropped, "a dropped query").await;
     let health = healthy_again(&pool).await;
     assert!(
         health.ok,
