@@ -266,7 +266,14 @@ view.
   _Outcome unknown_ amber, _Cancelled_ slate. The date-range popover
   offers Today, Last 7 days, Last 30 days and Custom. Day headings, the
   presets and the filter use the time zone the rows are shown in (the
-  Preferences choice), and the page says which.
+  Preferences choice), and the page says which. At 600px and narrower each
+  History and Audit row is a card: its main fact (the query, or the action)
+  first, then each value under the name of its column; nothing scrolls
+  sideways, and a screen reader still reads a table with its headers. A
+  value said above the SQL (a status, who ran it) keeps its cell, out of
+  sight, so every cell stays under its own header. A long cluster name
+  wraps inside its half of the card, and a linked query tints its whole
+  card.
 - **Audit integrity.** Above the filters, one quiet line states the hash
   chain: "Chain intact up to _time_ · _N_ rows sealed · _M_ waiting". It is
   read again every fifteen seconds and never from a cache. Rows that another
@@ -282,6 +289,11 @@ view.
   in a row menu with confirmation; _Added by_ shows a person or "—".
 - **Settings (Profile among its tabs), Login, command palette, dialogs, toasts,
   empty states, skeletons and errors** all use the shared primitives.
+  Settings has one h1, "Settings", above its tabs; each tab starts at h2 and
+  its sections at h3. The command palette also lists the documents, last;
+  the user menu's _Documentation_ opens the list of them (`/help`). A
+  document shows the pictures the docs hold, framed and no wider than its
+  column.
 - **Sign-in says why it shows**, from a fixed set only: "Your session ended.
   Sign in again." when this browser had a session and the gateway answered
   401, "You signed out." after Log out, nothing on a first visit. The reason
@@ -539,7 +551,7 @@ These need API support before the console can show them exactly:
    (the UI says so). Server-side counts and `from`/`to` filters would fix that.
 
 Discovery and inventory tables scroll horizontally on phones to keep their
-columns rather than collapsing into cards.
+columns rather than collapsing into cards (History and Audit are cards).
 
 ## Verification
 

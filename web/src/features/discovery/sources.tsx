@@ -141,9 +141,9 @@ export function DiscoverySources() {
     <div className="focus-area" data-focus-return>
       <div className="page-heading">
         <div>
-          <h1 tabIndex={-1} data-focus-target>
+          <h2 tabIndex={-1} data-focus-target>
             Cloud discovery
-          </h1>
+          </h2>
           <p>Find AWS databases and review them before importing.</p>
         </div>
         <Button variant="primary" onClick={() => setEditing('new')}>

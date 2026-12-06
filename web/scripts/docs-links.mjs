@@ -67,8 +67,42 @@ export function deadLinks(content, published) {
   return dead;
 }
 
-// Pictures (an HTML <img> on a line of its own) stay on GitHub: the console's
-// own Markdown renders no HTML, and docs/images is not published with it.
-export function dropImages(content) {
-  return content.replace(/^<img\s[^>]*>\n(?:\n)?/gm, '');
+// Pictures (an HTML <img> on a line of its own) become Markdown pictures in
+// the published copy, as the console's own Markdown renders no HTML:
+// `![alt](images/name.png "880x550")`. The title holds the size the console
+// shows the picture at (the width the doc asks for, the height in the same
+// ratio), so the page keeps its place while the picture loads. A picture
+// without alt text, outside docs/images, or whose size is unknown (size
+// returns null) is dropped, as before. Returns the content and the pictures
+// to publish beside it.
+const IMG = /^<img\s[^>]*>\n(?:\n)?/gm;
+export function publishImages(content, size) {
+  const images = [];
+  const out = content.replace(IMG, (tag) => {
+    const attribute = (name) =>
+      new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1] ?? '';
+    const src = attribute('src'),
+      alt = attribute('alt').trim();
+    const name = /^images\/([a-z0-9-]+\.png)$/.exec(src)?.[1];
+    const natural = name ? size(name) : null;
+    if (!name || !natural || !alt || /[[\]]/.test(alt)) return '';
+    const width = Math.min(
+      Number(attribute('width')) || natural.width,
+      natural.width,
+    );
+    const height = Math.round((width * natural.height) / natural.width);
+    if (!images.includes(name)) images.push(name);
+    return `![${alt}](images/${name} "${width}x${height}")\n\n`;
+  });
+  return { content: out, images };
+}
+
+// The size of a PNG picture, from its header; null for anything else.
+export function pngSize(bytes) {
+  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length < 24 || signature.some((byte, i) => bytes[i] !== byte))
+    return null;
+  if (String.fromCharCode(...bytes.subarray(12, 16)) !== 'IHDR') return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return { width: view.getUint32(16), height: view.getUint32(20) };
 }

@@ -75,12 +75,28 @@ change the API and storage schema; migrations run automatically at startup.
   a filter in its address, the filters show as before. The choice is made
   once, when the list has loaded, and does not change while the page stays
   open.
+- On a phone (600px and narrower) History and the audit log show each row
+  as a card: the query or the action first, then each value under the name
+  of its column. Nothing scrolls sideways, and a screen reader still reads a
+  table with its headers. Wider screens are unchanged.
+- The docs in the console show their pictures (the demo guide's overview and
+  Connect an agent screens), no wider than the text. The user menu has
+  _Documentation_, a list of every document (`/help`), and the command
+  palette finds a document by its title.
 
 ### Fixed
 
-- The overview has one primary action in every state: setup's next step
-  while setup shows, else the first review waiting, else connecting a first
-  agent, else _Open console_. It had up to seven blue buttons.
+- Settings has one main heading, "Settings", above its tabs; each tab's
+  title is the next level down. Before, each tab had a main heading of its
+  own, so the page's outline changed with the tab. The browser tab's title
+  is unchanged.
+- The overview has one primary action once it has loaded: the first review
+  waiting, else setup's next step while setup shows, else connecting a first
+  agent, else _Open console_. While it loads, or when a read it needs
+  fails, it may have none. It had up to eight blue buttons. On a phone the
+  four buttons that can be the primary one (_Open console_, a review's
+  _Review_, setup's step and the empty Agents card's _Connect an agent_)
+  keep the 44px touch height when they are not.
 - Add cluster no longer assumes AWS: the provider starts empty and the
   wizard asks for one. The TLS mode says what its default does and when to
   change it, and saving a cluster whose connection test failed, or was not

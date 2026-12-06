@@ -182,6 +182,7 @@ export function HistoryTable({
   // sees everyone's queries; a member sees their own and their agents'.
   // The column stays whether or not a loaded row was an agent's.
   const columns = 8;
+  const who = showUser ? 'User' : 'Who';
   if (!items.length)
     return filtered ? (
       <Empty
@@ -206,12 +207,13 @@ export function HistoryTable({
     );
   return (
     <div className="table-wrap">
-      <table className="history-table">
+      {/* On a phone each row is a card: its cells name themselves. */}
+      <table className="history-table phone-cards" aria-label="Queries">
         <thead>
           <tr>
             <th>Query</th>
             <th>Cluster</th>
-            <th>{showUser ? 'User' : 'Who'}</th>
+            <th>{who}</th>
             <th>Status</th>
             <th>Rows</th>
             <th>Duration</th>
@@ -363,7 +365,7 @@ export function HistoryTable({
                       </div>
                     )}
                   </td>
-                  <td>
+                  <td data-label="Cluster">
                     <Link to={`/clusters/${entry.cluster_id}`}>
                       {entry.cluster_name}
                     </Link>
@@ -373,13 +375,13 @@ export function HistoryTable({
                       </small>
                     )}
                   </td>
-                  <td>
+                  <td data-label={who} className="history-who-cell">
                     <Who entry={entry} agents={agents} me={me} />
                   </td>
-                  <td>
+                  <td data-label="Status" className="history-status-cell">
                     <Status entry={entry} />
                   </td>
-                  <td className="numeric">
+                  <td data-label="Rows" className="numeric">
                     {entry.row_count === null ? (
                       '—'
                     ) : (
@@ -393,17 +395,17 @@ export function HistoryTable({
                       </>
                     )}
                   </td>
-                  <td className="numeric muted">
+                  <td data-label="Duration" className="numeric muted">
                     {latencyText(entry.elapsed_ms) ? (
                       <Duration ms={entry.elapsed_ms} />
                     ) : (
                       '—'
                     )}
                   </td>
-                  <td className="muted nowrap">
+                  <td data-label="Time" className="muted nowrap">
                     <RelativeTime value={entry.created_at} />
                   </td>
-                  <td>
+                  <td className="card-actions">
                     <Link
                       aria-label="Open query in console"
                       to={`/console?cluster_id=${entry.cluster_id}&sql=${encodeURIComponent(entry.sql)}`}

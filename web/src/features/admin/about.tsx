@@ -2,7 +2,7 @@ import { version } from '../../../package.json';
 export function AboutConsole() {
   return (
     <section className="settings-section">
-      <h2>About</h2>
+      <h3>About</h3>
       <dl className="review-policy">
         <dt>Application</dt>
         <dd>visp gate</dd>

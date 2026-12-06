@@ -33,6 +33,11 @@ const HelpDocument = lazy(() =>
     default: module.HelpDocument,
   })),
 );
+const HelpIndex = lazy(() =>
+  import('./features/help/doc').then((module) => ({
+    default: module.HelpIndex,
+  })),
+);
 const OverviewPage = lazy(() =>
   import('./features/overview/overview').then((module) => ({
     default: module.OverviewPage,
@@ -137,6 +142,20 @@ const router = createBrowserRouter(
             }
           >
             <HelpDocument />
+          </Suspense>
+        }
+      />
+      <Route
+        path="/help"
+        element={
+          <Suspense
+            fallback={
+              <main className="help-body">
+                <Skeleton />
+              </main>
+            }
+          >
+            <HelpIndex />
           </Suspense>
         }
       />

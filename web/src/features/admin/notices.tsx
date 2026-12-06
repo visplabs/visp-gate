@@ -144,7 +144,7 @@ export function NoticeSettingsPanel() {
     <>
       <div className="page-heading">
         <div>
-          <h1>Notices</h1>
+          <h2>Notices</h2>
           <p>
             Tell approvers that a request waits, through one webhook. A notice
             never holds SQL, rows or database errors.
@@ -159,7 +159,7 @@ export function NoticeSettingsPanel() {
         <div className="settings-page">
           <NoticeForm original={query.data} />
           <section className="settings-section">
-            <h2>Signing secret</h2>
+            <h3>Signing secret</h3>
             <p className="muted">
               The gateway signs every webhook notice with this secret, so your
               receiver can tell a real notice from a forged one. Slack does not
@@ -246,9 +246,9 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
       {/* "Remove address" goes with the address: the focus then goes to
           this heading. */}
       <section className="settings-section" data-focus-return>
-        <h2 tabIndex={-1} data-focus-target>
+        <h3 tabIndex={-1} data-focus-target>
           Delivery
-        </h2>
+        </h3>
         <SwitchRow
           label="Send notices"
           description="When off, nothing is written or sent, and notices that still wait are dropped."
@@ -308,7 +308,7 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
         )}
       </section>
       <section className="settings-section">
-        <h2>Events</h2>
+        <h3>Events</h3>
         <p className="muted">One notice is sent for each selected change.</p>
         {EVENTS.map((event) => (
           <SwitchRow
@@ -321,7 +321,7 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
         ))}
       </section>
       <section className="settings-section">
-        <h2>What a notice says</h2>
+        <h3>What a notice says</h3>
         <p className="muted">
           Always: what happened and when, the request, the database name, its
           environment and engine, who asked, and the agent when an agent asked.
@@ -519,7 +519,7 @@ function DeliveryStatus({ settings }: { settings: NoticeSettings }) {
     settings.url_set && (settings.format === 'slack' || settings.secret_set);
   return (
     <section className="settings-section">
-      <h2>Delivery status</h2>
+      <h3>Delivery status</h3>
       <dl className="review-policy">
         <dt>Last delivered</dt>
         <dd>

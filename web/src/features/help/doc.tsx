@@ -7,6 +7,7 @@ import { Skeleton } from '../../components/ui';
 import { useMedia } from '../../lib/media';
 import { headings, Markdown, parse } from '../../lib/markdown';
 import { lastConsolePage } from '../../lib/page-title';
+import { DOCS } from '../../lib/docs';
 
 /** The documents the console publishes under /docs (see scripts/sync-docs.mjs). */
 const NAME = /^[a-z0-9-]+$/;
@@ -78,16 +79,7 @@ export function HelpDocument() {
   );
   return (
     <div className="help-page">
-      <header className="help-header">
-        <Link to={back ?? '/overview'} className="help-back">
-          <ArrowLeft size={16} />
-          {back ? 'Back to the console' : 'Open the console'}
-        </Link>
-        <span className="help-brand">
-          <BrandMark size={20} />
-          visp gate docs
-        </span>
-      </header>
+      <HelpHeader back={back} />
       {missing ? (
         <main className="help-body">
           <section className="empty missing-page" aria-labelledby="doc-missing">
@@ -126,6 +118,45 @@ export function HelpDocument() {
           </main>
         </div>
       )}
+    </div>
+  );
+}
+
+function HelpHeader({ back }: { back: string | null }) {
+  return (
+    <header className="help-header">
+      <Link to={back ?? '/overview'} className="help-back">
+        <ArrowLeft size={16} />
+        {back ? 'Back to the console' : 'Open the console'}
+      </Link>
+      <span className="help-brand">
+        <BrandMark size={20} />
+        visp gate docs
+      </span>
+    </header>
+  );
+}
+
+/** Every document the console publishes, from the user menu (I4 E10). */
+export function HelpIndex() {
+  const [back] = useState(lastConsolePage);
+  useEffect(() => {
+    document.title = 'Documentation — visp gate docs';
+  }, []);
+  return (
+    <div className="help-page">
+      <HelpHeader back={back} />
+      <main className="help-body markdown help-index">
+        <h1>Documentation</h1>
+        <ul>
+          {DOCS.map((doc) => (
+            <li key={doc.name}>
+              <Link to={`/help/${doc.name}`}>{doc.title}</Link>
+              <p>{doc.summary}</p>
+            </li>
+          ))}
+        </ul>
+      </main>
     </div>
   );
 }

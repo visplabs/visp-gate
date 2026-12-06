@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search, Database, Terminal, ArrowRight, Command } from 'lucide-react';
+import {
+  Search,
+  Database,
+  Terminal,
+  ArrowRight,
+  Command,
+  BookOpen,
+} from 'lucide-react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import type { Cluster, HistoryEntry, Page } from '../api/types';
 import { useResource } from '../lib/query';
@@ -7,8 +14,10 @@ import { useUser } from '../features/auth/session';
 import { useTheme } from '../lib/theme';
 import { fuzzyScore } from '../lib/command';
 import { counted } from '../lib/utils';
+import { DOCS } from '../lib/docs';
 import { Button, Modal, Skeleton, ErrorPanel } from './ui';
 type Destination = { to: string; text: string };
+const GROUPS = ['Pages', 'Actions', 'Clusters', 'Recent queries', 'Docs'];
 export function CommandPalette({
   open,
   onOpenChange,
@@ -118,15 +127,21 @@ export function CommandPalette({
         search: 'Toggle theme dark light',
         action: () => setTheme(resolved === 'dark' ? 'light' : 'dark'),
       },
+      // The documents, last: they open the reader (I4 E10).
+      ...DOCS.map((doc) => ({
+        group: 'Docs',
+        id: `doc-${doc.name}`,
+        label: doc.title,
+        search: `${doc.title} docs documentation ${doc.summary}`,
+        action: go(`/help/${doc.name}`),
+      })),
     ]
       .map((item) => ({ ...item, score: fuzzyScore(item.search, search) }))
       .filter((item) => item.score > 0)
       .sort(
         (a, b) =>
-          ['Pages', 'Actions', 'Clusters', 'Recent queries'].indexOf(a.group) -
-            ['Pages', 'Actions', 'Clusters', 'Recent queries'].indexOf(
-              b.group,
-            ) || b.score - a.score,
+          GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) ||
+          b.score - a.score,
       );
   }, [
     pages,
@@ -157,7 +172,7 @@ export function CommandPalette({
         document.querySelector<HTMLElement>('.search-trigger')
       }
       title="Jump to a page or cluster"
-      description="Pages, databases, recent queries and actions. ↑ ↓ to choose, Enter to open."
+      description="Pages, databases, recent queries, actions and documents. ↑ ↓ to choose, Enter to open."
     >
       <div className="palette-search">
         <Search size={20} />
@@ -248,6 +263,8 @@ export function CommandPalette({
                   <Terminal size={16} />
                 ) : item.group === 'Actions' ? (
                   <Command size={16} />
+                ) : item.group === 'Docs' ? (
+                  <BookOpen size={16} />
                 ) : (
                   <ArrowRight size={16} />
                 )}

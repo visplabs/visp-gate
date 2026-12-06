@@ -349,7 +349,8 @@ export function AuditPage() {
         />
       ) : (
         <div className="table-wrap">
-          <table>
+          {/* On a phone each row is a card: its cells name themselves. */}
+          <table className="audit-table phone-cards" aria-label="Audit events">
             <thead>
               <tr>
                 <th scope="col">Action</th>
@@ -381,8 +382,10 @@ export function AuditPage() {
                       <td>
                         <AuditStatement event={event} />
                       </td>
-                      <td>{event.actor?.email ?? 'System'}</td>
-                      <td>
+                      <td data-label="Actor">
+                        {event.actor?.email ?? 'System'}
+                      </td>
+                      <td data-label="Target">
                         <AuditTarget event={event} names={names} />
                         {target && (
                           <small>
@@ -390,14 +393,16 @@ export function AuditPage() {
                           </small>
                         )}
                       </td>
-                      <td className="mono muted">{event.ip ?? '—'}</td>
-                      <td className="nowrap">
+                      <td data-label="IP address" className="mono muted">
+                        {event.ip ?? '—'}
+                      </td>
+                      <td data-label="Time" className="nowrap">
                         <RelativeTime value={event.created_at} />
                       </td>
-                      <td className="nowrap">
+                      <td data-label="Sealed" className="nowrap">
                         <SealMark sealed={event.sealed} />
                       </td>
-                      <td>
+                      <td data-label="Details">
                         <details
                           className="audit-details"
                           open={searchParams.get('event') === event.id}

@@ -2072,6 +2072,34 @@ body {
   padding: 0;
   background: transparent;
 }
+/* The list of documents: a title to open, and what it is for. */
+.help-index {
+  padding: 32px 16px 64px;
+}
+.markdown.help-index ul {
+  list-style: none;
+  padding: 0;
+}
+.help-index li {
+  padding: 12px 0;
+  border-bottom: var(--stroke) solid var(--rule);
+}
+.markdown.help-index li + li {
+  margin-top: 0;
+}
+.help-index li p {
+  margin: 2px 0 0;
+  color: var(--muted);
+}
+/* A picture of the console, framed so a dark screenshot sits on the light
+   theme too. The reset (img { max-width: 100% }) keeps it in the column. */
+.markdown img {
+  display: block;
+  height: auto;
+  margin: 4px 0 18px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
 .markdown blockquote {
   padding-left: 14px;
   border-left: 3px solid var(--rule);
@@ -2533,4 +2561,115 @@ body {
     width: 100%;
     flex-basis: 100%;
   }
+}
+/* History and Audit on a phone (E18): each row is a card of label and value
+   pairs with its main fact (the query, the action) first, and nothing
+   scrolls sideways. The header row stays for screen readers. */
+@media (max-width: 600px) {
+  .table-wrap:has(> .phone-cards) {
+    overflow: visible;
+    border: 0;
+    background: none;
+  }
+  .phone-cards,
+  .phone-cards tbody,
+  .phone-cards tr,
+  .phone-cards th,
+  .phone-cards td {
+    display: block;
+  }
+  .phone-cards thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .phone-cards tbody {
+    display: grid;
+    gap: var(--space-2);
+  }
+  .phone-cards tbody tr:not(.day-heading) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border: var(--stroke) solid var(--rule);
+    border-radius: var(--radius-panel);
+    background: var(--surface);
+  }
+  .phone-cards .day-heading th {
+    height: auto;
+    padding: var(--space-3) 0 0;
+    background: none;
+  }
+  .phone-cards td,
+  .history-table.phone-cards td {
+    min-width: 0;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .phone-cards td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    color: var(--label-tertiary);
+    font-size: var(--text-xs);
+    font-weight: 500;
+  }
+  .phone-cards td:first-child,
+  .phone-cards td.card-actions,
+  .audit-table td:last-child {
+    grid-column: 1 / -1;
+  }
+  /* The card's console link is a whole touch target. */
+  .phone-cards td.card-actions > a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    margin: -12px 0 -12px -14px;
+  }
+  .history-table.phone-cards td > .history-who {
+    min-width: 0;
+  }
+  /* A run that did not complete, or a row someone else ran, says so above
+     its SQL: its Status or Who value is not shown twice. The cell stays
+     in the row, out of sight, so a screen reader still finds each later
+     cell under its own column header. */
+  .history-table tr:has(.history-phone-status) td.history-status-cell,
+  .history-table tr:has(.history-phone-who) td.history-who-cell {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* A long cluster name wraps inside its half of the card. */
+  .history-table.phone-cards td > a[href^='/clusters/'] {
+    white-space: normal;
+  }
+  /* The query a link points at: the whole card takes the tint, once. */
+  .history-table.phone-cards tr[data-linked] {
+    background: var(--action-soft);
+  }
+  .history-table.phone-cards tr[data-linked] > td {
+    background: none;
+  }
+}
+/* Settings (I4 E23): one h1 above the tabs. A tab's title (h2) reads
+   between it and the sections, which keep the size they had as h2. */
+.settings-root .page-heading h2 {
+  font-size: 20px;
+}
+.settings-root .settings-section > h3 {
+  font-size: 17px;
 }

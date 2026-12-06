@@ -515,6 +515,9 @@ export function Shell() {
                     <Dropdown.Item onSelect={() => setShortcuts(true)}>
                       Keyboard shortcuts <kbd>?</kbd>
                     </Dropdown.Item>
+                    <Dropdown.Item onSelect={() => navigate('/help')}>
+                      Documentation
+                    </Dropdown.Item>
                     <Dropdown.Item onSelect={() => setPassword(true)}>
                       <KeyRound size={15} />
                       Change password

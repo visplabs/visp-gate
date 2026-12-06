@@ -44,22 +44,28 @@ export function SettingsPage() {
   // The browser tab names the settings tab: "Notices · Settings".
   const label = tabs.find((item) => item.value === tab)?.label;
   usePageTitle(tab === 'general' || !label ? null : `${label} · Settings`);
+  // One h1 for the page; each tab's content starts at h2 (I4 E23).
   return (
-    <TabBar
-      value={tab}
-      onChange={(value) => setParams({ tab: value })}
-      items={tabs}
-    >
-      {tab === 'preferences' ? (
-        <PersonalSettings />
-      ) : tab === 'discovery' ? (
-        <DiscoverySources />
-      ) : tab === 'notices' ? (
-        <NoticeSettingsPanel />
-      ) : (
-        <GeneralSettings />
-      )}
-    </TabBar>
+    <div className="settings-root">
+      <div className="page-heading">
+        <h1>Settings</h1>
+      </div>
+      <TabBar
+        value={tab}
+        onChange={(value) => setParams({ tab: value })}
+        items={tabs}
+      >
+        {tab === 'preferences' ? (
+          <PersonalSettings />
+        ) : tab === 'discovery' ? (
+          <DiscoverySources />
+        ) : tab === 'notices' ? (
+          <NoticeSettingsPanel />
+        ) : (
+          <GeneralSettings />
+        )}
+      </TabBar>
+    </div>
   );
 }
 function GeneralSettings() {
@@ -68,7 +74,7 @@ function GeneralSettings() {
     <>
       <div className="page-heading">
         <div>
-          <h1>Workspace settings</h1>
+          <h2>Workspace settings</h2>
           <p>
             Organization-wide network protection and application information.
           </p>
@@ -94,7 +100,7 @@ function NetworkForm({ original }: { original: Network }) {
   return (
     <div className="settings-page">
       <section className="settings-section">
-        <h2>Network allowlist</h2>
+        <h3>Network allowlist</h3>
         <p className="muted">
           Restrict the client networks that can reach database queries.
         </p>
