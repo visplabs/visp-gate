@@ -1,6 +1,12 @@
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Plus, LayoutGrid, List, Search } from 'lucide-react';
+import {
+  Plus,
+  LayoutGrid,
+  List,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { DiscoveredResources } from '../discovery/resources';
 import type {
   Cluster,
@@ -28,6 +34,18 @@ import { ClusterCollection } from './collection';
 import { cloudName, engineName } from '../../lib/cloud';
 import { useAddressText, useClearFilters } from '../../lib/filters';
 const healthOrder = ['down', 'degraded', 'unknown', 'healthy'];
+/** The filters a list of this many clusters or fewer keeps behind one
+ * button: there is little to filter. */
+export const FEW_CLUSTERS = 8;
+/** The list's filters, as they are kept in the address. */
+const FILTERS = [
+  'q',
+  'environment',
+  'engine',
+  'provider',
+  'health',
+  'project_id',
+] as const;
 export function Clusters() {
   const [params, setParams] = useSearchParams();
   const clusters = useResource<{ items: Cluster[] }>('/clusters'),
@@ -73,17 +91,30 @@ export function Clusters() {
     params.get('project_id') === 'all' ? null : params.get('project_id');
   const searchField = useRef<HTMLInputElement>(null);
   const searchText = useAddressText(search, setSearch);
+  // With few clusters the filters wait behind one button, unless the page
+  // was opened with a filter: then they show as they always did. The shape
+  // is chosen once per visit, when the count is first known, and kept: a
+  // count that changes later never swaps the controls under the person.
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const clearFilters = useClearFilters(
-    ['q', 'environment', 'engine', 'provider', 'health', 'project_id'],
+    FILTERS,
     () => searchField.current,
-    // Clearing is a choice of every project, kept for the list.
-    () => rememberProject(user?.id, 'all'),
+    () => {
+      // Clearing is a choice of every project, kept for the list.
+      rememberProject(user?.id, 'all');
+      // The focus goes to the search: it must be on the page.
+      setFiltersOpen(true);
+    },
   );
-  const filteredList =
-    !!params.get('q') ||
-    ['environment', 'engine', 'provider', 'health', 'project_id'].some((key) =>
-      params.has(key),
-    );
+  const active = FILTERS.filter((key) =>
+    key === 'q' ? !!params.get('q') : params.has(key),
+  ).length;
+  const filteredList = active > 0;
+  const count = clusters.data?.items.length;
+  const [shape, setShape] = useState<'full' | 'compact'>();
+  if (shape === undefined && count !== undefined)
+    setShape(filteredList || count > FEW_CLUSTERS ? 'full' : 'compact');
+  const compact = shape === 'compact';
   const items = useMemo(() => {
     const needle = search.toLowerCase();
     return (
@@ -139,6 +170,55 @@ export function Clusters() {
       ]}
     />
   );
+  // The six filters of the list.
+  const filterControls = (
+    <>
+      <div className="search-input">
+        <Search size={16} />
+        <input
+          ref={searchField}
+          aria-label="Search clusters"
+          placeholder="Search name or host…"
+          {...searchText}
+        />
+      </div>
+      <Picker
+        value={projectId ?? 'all'}
+        onChange={(value) => {
+          // Choosing here is a choice to keep for the list.
+          rememberProject(user?.id, value);
+          update('project_id', value);
+        }}
+        label="Filter project"
+        options={[
+          { value: 'all', label: 'All projects' },
+          ...(projects.data?.items ?? []).map((project) => ({
+            value: project.id,
+            label: project.name,
+          })),
+        ]}
+      />
+      {filter(environment, setEnvironment, 'Environments', [
+        'production',
+        'staging',
+        'development',
+      ])}
+      {filter(engine, setEngine, 'Engines', ['postgres', 'mysql'])}
+      {filter(provider, setProvider, 'Clouds', [
+        'aws',
+        'gcp',
+        'azure',
+        'onprem',
+        'other',
+      ])}
+      {filter(health, setHealth, 'Health states', [
+        'healthy',
+        'degraded',
+        'down',
+        'unknown',
+      ])}
+    </>
+  );
   return (
     <>
       <div className="page-heading">
@@ -193,50 +273,38 @@ export function Clusters() {
         ) : (
           <>
             <div className="filterbar">
-              <div className="search-input">
-                <Search size={16} />
-                <input
-                  ref={searchField}
-                  aria-label="Search clusters"
-                  placeholder="Search name or host…"
-                  {...searchText}
-                />
-              </div>
-              <Picker
-                value={projectId ?? 'all'}
-                onChange={(value) => {
-                  // Choosing here is a choice to keep for the list.
-                  rememberProject(user?.id, value);
-                  update('project_id', value);
-                }}
-                label="Filter project"
-                options={[
-                  { value: 'all', label: 'All projects' },
-                  ...(projects.data?.items ?? []).map((project) => ({
-                    value: project.id,
-                    label: project.name,
-                  })),
-                ]}
-              />
-              {filter(environment, setEnvironment, 'Environments', [
-                'production',
-                'staging',
-                'development',
-              ])}
-              {filter(engine, setEngine, 'Engines', ['postgres', 'mysql'])}
-              {filter(provider, setProvider, 'Clouds', [
-                'aws',
-                'gcp',
-                'azure',
-                'onprem',
-                'other',
-              ])}
-              {filter(health, setHealth, 'Health states', [
-                'healthy',
-                'degraded',
-                'down',
-                'unknown',
-              ])}
+              {compact && (
+                <Button
+                  className="filters-toggle"
+                  aria-expanded={filtersOpen}
+                  aria-controls="cluster-filters"
+                  aria-label={active ? `Filters, ${active} active` : 'Filters'}
+                  onClick={() => setFiltersOpen(!filtersOpen)}
+                >
+                  <SlidersHorizontal size={16} aria-hidden />
+                  Filters
+                  {active > 0 && (
+                    <span className="filters-count" aria-hidden>
+                      {active}
+                    </span>
+                  )}
+                </Button>
+              )}
+              {/* Behind the button the six filters are one group that
+                  shows and hides; otherwise they sit in the bar as they
+                  always did. */}
+              {/* Until the count is known, neither shows. */}
+              {shape === undefined ? null : compact ? (
+                <div
+                  id="cluster-filters"
+                  className="cluster-filters"
+                  hidden={!filtersOpen}
+                >
+                  {filterControls}
+                </div>
+              ) : (
+                filterControls
+              )}
               <Picker
                 value={sort}
                 onChange={(value) => update('sort', value)}

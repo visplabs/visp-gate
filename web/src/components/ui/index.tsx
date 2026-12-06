@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import {
   Component,
+  createContext,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -239,6 +241,9 @@ export function RowMenu({
     </Dropdown.Root>
   );
 }
+/** How many dialogs this one opens over: a dialog opened from a dialog,
+ * such as a confirmation, puts its backdrop over the one below. */
+const ModalDepth = createContext(0);
 export function Modal({
   open,
   onOpenChange,
@@ -252,6 +257,7 @@ export function Modal({
   dismissible = true,
   initialFocus,
   returnFocusTo,
+  top = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -271,10 +277,18 @@ export function Modal({
   initialFocus?: string;
   /** Where focus goes on close when nothing had focus when it opened. */
   returnFocusTo?: () => HTMLElement | null;
+  /** Above every other dialog, nested or not, under tooltips (150) and
+   * toasts (200): for the session dialog, mounted at the shell outside the
+   * others. Its backdrop stays where it was, so what it covers looks as
+   * before. */
+  top?: boolean;
 }) {
   const stay = (event: Event) => {
     if (!dismissible) event.preventDefault();
   };
+  const depth = useContext(ModalDepth);
+  const layer = (base: number) =>
+    depth ? { zIndex: base + 2 * depth } : undefined;
   const opener = useRef<{
     element: HTMLElement | null;
     fallback: HTMLElement | null;
@@ -297,9 +311,10 @@ export function Modal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="overlay" />
+        <Dialog.Overlay className="overlay" style={layer(90)} />
         <Dialog.Content
           className={`dialog ${wide ? 'wide' : ''} ${drawer ? 'drawer' : ''} ${className}`}
+          style={top ? { zIndex: 141 } : layer(91)}
           // Without a description, nothing repeats the title for screen readers.
           {...(description ? {} : { 'aria-describedby': undefined })}
           onEscapeKeyDown={stay}
@@ -375,7 +390,9 @@ export function Modal({
               </Dialog.Close>
             )}
           </div>
-          {children}
+          <ModalDepth.Provider value={depth + 1}>
+            {children}
+          </ModalDepth.Provider>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -653,6 +670,9 @@ export function Picker({
   placeholder = 'Choose…',
   disabled = false,
   emptyText = 'Nothing to choose from',
+  id,
+  'aria-describedby': describedBy,
+  'aria-invalid': invalid,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -662,10 +682,21 @@ export function Picker({
   disabled?: boolean;
   /** Said in the open list when it has no options. */
   emptyText?: string;
+  /** For the button that opens the list: its id, the text that describes
+   * it (a Field's hint) and whether its value is wrong. */
+  id?: string;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean;
 }) {
   return (
     <Select.Root value={value} onValueChange={onChange} disabled={disabled}>
-      <Select.Trigger className="select" aria-label={label}>
+      <Select.Trigger
+        className="select"
+        aria-label={label}
+        id={id}
+        aria-describedby={describedBy}
+        aria-invalid={invalid || undefined}
+      >
         <Select.Value placeholder={placeholder} />
         <Select.Icon>
           <ChevronDown size={14} />

@@ -71,6 +71,7 @@ export function SessionRecovery() {
         </div>
       )}
       <Modal
+        top
         open={expired}
         onOpenChange={setExpired}
         title="Your session expired"

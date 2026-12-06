@@ -189,6 +189,12 @@ test('cluster wizard tests a connection and creates the cluster', async ({
   await page
     .getByLabel('Cluster name', { exact: true })
     .fill('support-staging');
+  // No provider is assumed: choose one.
+  await page
+    .getByRole('dialog')
+    .getByRole('combobox', { name: 'Provider', exact: true })
+    .click();
+  await page.getByRole('option', { name: 'aws', exact: true }).click();
   await page.getByRole('button', { name: 'Continue' }).click();
   await page
     .getByLabel('Host', { exact: true })
@@ -213,6 +219,8 @@ test('cluster wizard explains a TLS failure against a no-TLS demo database', asy
   await dialog.getByRole('combobox', { name: 'Project', exact: true }).click();
   await page.getByRole('option', { name: 'Commerce', exact: true }).click();
   await page.getByLabel('Cluster name', { exact: true }).fill('demo-shop');
+  await dialog.getByRole('combobox', { name: 'Provider', exact: true }).click();
+  await page.getByRole('option', { name: 'onprem', exact: true }).click();
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(
     dialog.getByRole('combobox', { name: 'TLS mode', exact: true }),

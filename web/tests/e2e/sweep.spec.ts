@@ -2211,6 +2211,9 @@ test('D25: the connect wizard and Add cluster describe their own fields', async 
   await dialog.getByRole('combobox', { name: 'Project', exact: true }).click();
   await page.getByRole('option', { name: 'Commerce', exact: true }).click();
   await dialog.getByLabel('Cluster name', { exact: true }).fill('one-more');
+  // No provider is assumed: choose one.
+  await dialog.getByRole('combobox', { name: 'Provider', exact: true }).click();
+  await page.getByRole('option', { name: 'aws', exact: true }).click();
   await dialog.getByRole('button', { name: 'Continue' }).click();
   await expect(
     dialog.getByLabel('Password', { exact: true }),

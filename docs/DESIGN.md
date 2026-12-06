@@ -218,7 +218,16 @@ view.
 - **Clusters** default to dense rows grouped Production, Staging, Development:
   name/engine monogram, health, cloud and region, truncated host, project,
   your access, last queried. Rows are keyboard navigable. Card view remains
-  available.
+  available. With eight clusters or fewer the six filters (search, project,
+  environment, engine, cloud, health) wait behind one _Filters_ button that
+  counts the active ones; closing it keeps every filter. With more clusters,
+  or when the page opens with a filter in its address, they show in the bar.
+  The choice is made once, when the list has loaded, and stays while the
+  page is open.
+  _Add cluster_ assumes no provider (the wizard asks for one), says in one
+  sentence what the TLS default does and when to change it, and asks before
+  it saves a cluster whose connection test failed or was not run, naming the
+  failure.
 - **Cluster tabs** (schema, health, access, settings) use grouped-list layouts.
 - **Policy** starts with a plain summary ("Reads return at most 1,000 rows.
   Writes are blocked. DDL is blocked."), then grouped rows of label, one-line

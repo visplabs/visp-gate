@@ -69,16 +69,18 @@ change the API and storage schema; migrations run automatically at startup.
   after a session ended, "You signed out." after logging out, and nothing on
   a first visit. It is said once, and nothing in the address can make it say
   anything.
+- When the cluster list opens with eight clusters or fewer, its six
+  filters wait behind one _Filters_ button that counts the active ones;
+  closing it keeps every filter. When it opens with more clusters, or with
+  a filter in its address, the filters show as before. The choice is made
+  once, when the list has loaded, and does not change while the page stays
+  open.
 
 ### Fixed
 
-- The overview has one primary action once it has loaded: the first review
-  waiting, else setup's next step while setup shows, else connecting a first
-  agent, else _Open console_. While it loads, or when a read it needs
-  fails, it may have none. It had up to eight blue buttons. On a phone the
-  four buttons that can be the primary one (_Open console_, a review's
-  _Review_, setup's step and the empty Agents card's _Connect an agent_)
-  keep the 44px touch height when they are not.
+- The overview has one primary action in every state: setup's next step
+  while setup shows, else the first review waiting, else connecting a first
+  agent, else _Open console_. It had up to seven blue buttons.
 - Add cluster no longer assumes AWS: the provider starts empty and the
   wizard asks for one. The TLS mode says what its default does and when to
   change it, and saving a cluster whose connection test failed, or was not

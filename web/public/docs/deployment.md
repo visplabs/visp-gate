@@ -85,9 +85,10 @@ docker compose --profile demo up     # plus demo PostgreSQL and MySQL targets
 
 `docker compose` needs `VISP_GATE_MASTER_KEY` and `VISP_GATE_BOOTSTRAP_ADMIN_PASSWORD` in
 the environment. The `demo` profile only starts two databases with sample
-shop data; you add them as clusters yourself, with **TLS mode** `disable`
-(they have no certificate the gateway can verify) and an environment other
-than production if you want to try writes:
+shop data; you add them as clusters yourself, with **Provider** `onprem`
+(the wizard asks for one), **TLS mode** `disable` (they have no certificate
+the gateway can verify) and an environment other than production if you
+want to try writes:
 
 | Engine     | Host            | Port | Database | User   | Password          |
 | ---------- | --------------- | ---- | -------- | ------ | ----------------- |
