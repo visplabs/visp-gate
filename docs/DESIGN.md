@@ -204,7 +204,17 @@ view.
   approvals waiting for my review, my pending requests and clusters down or
   degraded ("You're all caught up" when empty). Then recent queries
   (Mine/Everyone). The setup checklist is compact, dismissible and hidden once
-  complete.
+  complete. Once it has loaded, the page has exactly one primary action,
+  chosen in this order: the first review waiting, setup's next step while
+  setup shows, "Connect an agent" when there is no agent, else _Open
+  console_; every other action is secondary. On a phone the four buttons
+  that can be the primary one (_Open console_, a review's _Review_, setup's
+  step and the empty Agents card's _Connect an agent_) keep the 44px touch
+  height when they are not. A
+  workspace where nothing has run and nobody asked for a write offers an
+  administrator _Try the demo_: the two commands from the demo guide, each
+  with a Copy button, and a link to the guide. It goes with the first query
+  or request.
 - **Clusters** default to dense rows grouped Production, Staging, Development:
   name/engine monogram, health, cloud and region, truncated host, project,
   your access, last queried. Rows are keyboard navigable. Card view remains
@@ -222,7 +232,9 @@ view.
   width counts), the list and the request are two views: opening a request
   is a step that Back and Escape undo (Escape leaves a field first), and its
   title takes the focus. Phones open the request as a full-screen sheet
-  with sticky actions. Counts
+  with sticky actions. With no request at all and no filter, the views give
+  way to one centred card: what waits here, the demo agent's command with
+  a Copy button, _Open console_ and the demo guide. Counts
   cover loaded requests, and the page says so. A request an agent asked for
   shows a robot outline instead of initials and says "Asked by agent _name_ for
   _owner_". _What changes_ shows the dry run: the count, how the approval is
@@ -261,6 +273,11 @@ view.
   in a row menu with confirmation; _Added by_ shows a person or "—".
 - **Settings (Profile among its tabs), Login, command palette, dialogs, toasts,
   empty states, skeletons and errors** all use the shared primitives.
+- **Sign-in says why it shows**, from a fixed set only: "Your session ended.
+  Sign in again." when this browser had a session and the gateway answered
+  401, "You signed out." after Log out, nothing on a first visit. The reason
+  travels in the app's history state, never in the address, and is said once
+  (a status line; a reload does not repeat it).
 - **An empty list says why.** Nothing there yet and nothing matching are two
   states: the second names what hides the rows and offers "Clear filters"
   ("Clear search" when a search is all there is). Clearing is one step that

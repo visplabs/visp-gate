@@ -1204,6 +1204,16 @@ td.numeric {
 .login-card h1 {
   font-size: 22px;
 }
+/* I2 E12: why the page shows (session ended, signed out): a plain line of
+   text, neither an error nor an alert. */
+.login-reason {
+  margin: -4px 0 4px;
+  color: var(--label-secondary);
+  font-size: var(--text-sm);
+}
+.login-reason:empty {
+  margin: 0;
+}
 .login-subtitle {
   margin-bottom: 32px;
 }
@@ -2491,36 +2501,4 @@ body {
 .command-line .button {
   flex: none;
   gap: 4px;
-}
-
-/* I3 E13: with few clusters the six filters wait behind one button. Open,
-   they sit in the bar as they always do (the group adds no box), and the
-   rules for the bar's own controls apply to them too. */
-.cluster-filters:not([hidden]) {
-  display: contents;
-}
-.filters-toggle {
-  gap: 6px;
-}
-.filters-count {
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: 9px;
-  background: var(--action-soft);
-  color: var(--ink);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-  line-height: 18px;
-  text-align: center;
-}
-@media (max-width: 900px) {
-  .filterbar > .cluster-filters > .select {
-    flex: 1 1 auto;
-  }
-}
-@media (max-width: 600px) {
-  .filterbar > .cluster-filters > .search-input {
-    width: 100%;
-    flex-basis: 100%;
-  }
 }

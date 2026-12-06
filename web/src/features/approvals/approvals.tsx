@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Link2, MessageSquarePlus, X } from 'lucide-react';
+import { ArrowLeft, Inbox, Link2, MessageSquarePlus, X } from 'lucide-react';
 import {
   Link,
   useLocation,
@@ -27,6 +27,8 @@ import {
   keepFocus,
 } from '../../components/ui';
 import { useUser } from '../auth/session';
+import { CommandLine } from '../../components/ui/command-line';
+import { DEMO_AGENT, DEMO_GUIDE } from '../../lib/demo';
 import {
   DateTime,
   ExpiryTime,
@@ -86,6 +88,37 @@ const EMPTY_DESCRIPTION: Record<string, string> = {
   mine: 'A write you ask for in the console waits here for a second person.',
 };
 const tabLabel = (tab: string) => tab.charAt(0).toUpperCase() + tab.slice(1);
+
+/** No request at all, and no filter: what lands here, and how to see one
+ * arrive. It replaces the views, which would all be empty. */
+function FirstRequest() {
+  return (
+    <div className="ar-first-wrap">
+      <section className="ar-first" aria-labelledby="ar-first-title">
+        <Inbox size={20} strokeWidth={1.5} aria-hidden />
+        <h2 id="ar-first-title">No requests yet</h2>
+        <p>
+          Writes that the policy holds wait here for a second person, whether
+          someone asked for them in the console or an agent did. Each shows what
+          it would change before anyone approves it; on PostgreSQL, the exact
+          rows.
+        </p>
+        <p>To watch one arrive, start the demo and run its agent:</p>
+        <CommandLine
+          command={DEMO_AGENT}
+          label="the command that runs the demo agent"
+        />
+        <div className="ar-first-actions">
+          <Link className="button secondary" to="/console">
+            Open console
+          </Link>
+          <Link to={DEMO_GUIDE}>Read the demo guide</Link>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 export function ApprovalsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -171,6 +204,14 @@ export function ApprovalsPage() {
     [inTab, search],
   );
   const filtered = !!search || clusterFilter !== 'all';
+  // Nothing to list in any view: one card says what comes here. A filter,
+  // or a request named in the address, keeps the views.
+  const noneAtAll =
+    !filtered &&
+    !selected &&
+    !!counts.data &&
+    counts.data.items.length === 0 &&
+    !counts.data.next_cursor;
   // What is read now: the newest fifty of every view, and this view as far
   // as it is loaded.
   const fresh = useMemo(() => {
@@ -332,187 +373,195 @@ export function ApprovalsPage() {
           />
         </div>
       </div>
-      <TabBar
-        className="ar-tabs"
-        value={tab}
-        onChange={setTab}
-        items={TABS.map((value) => {
-          const { count, exact } = countOf(value);
-          return {
-            value,
-            label: (
-              <span>
-                {/* Words and count each keep room for their bold. With
+      {noneAtAll ? (
+        <FirstRequest />
+      ) : (
+        <TabBar
+          className="ar-tabs"
+          value={tab}
+          onChange={setTab}
+          items={TABS.map((value) => {
+            const { count, exact } = countOf(value);
+            return {
+              value,
+              label: (
+                <span>
+                  {/* Words and count each keep room for their bold. With
                     more requests than the newest fifty, any view's count
                     may read "N+" until its view is read to its end, as a
                     chosen view is: then it keeps room for the "+" it may
                     lose, so choosing moves no tab. With all read, every
                     count is exact and keeps none. */}
-                <SteadyLabel>{tabLabel(value)}</SteadyLabel>{' '}
-                <span className="muted">
-                  <SteadyLabel
-                    room={counts.data?.next_cursor ? `${count}+` : undefined}
-                  >
-                    {`${counts.data || exact ? count : '—'}${counts.data && !exact ? '+' : ''}`}
-                  </SteadyLabel>
-                </span>
-              </span>
-            ),
-          };
-        })}
-      >
-        <div className="ar-split">
-          <div
-            className="ar-list-pane"
-            ref={listPane}
-            tabIndex={-1}
-            data-focus-return
-          >
-            <p className="ar-count" role="status">
-              {query.isPending
-                ? 'Loading requests…'
-                : !query.data
-                  ? 'Requests are unavailable.'
-                  : `${
-                      search
-                        ? `${items.length} of ${inTab.length} ${items.length === 1 ? 'matches' : 'match'} “${search}”`
-                        : `${inTab.length} ${inTab.length === 1 ? 'request' : 'requests'}`
-                    }${query.hasNextPage ? ` in the ${loaded.length} loaded` : ''}`}
-            </p>
-            {query.isPending ? (
-              <Skeleton />
-            ) : query.error ? (
-              <ErrorPanel
-                error={query.error}
-                retry={() => {
-                  void query.refetch();
-                  if (counts.isError) void counts.refetch();
-                }}
-              />
-            ) : items.length === 0 && query.hasNextPage ? (
-              // More can load: that comes first, whatever else is known.
-              <Empty
-                title={`None in the ${loaded.length} loaded${search ? ` match “${search}”` : ''}`}
-                description={`Older requests are not loaded yet. Load more to look further back.${
-                  elsewhere
-                    ? ` ${elsewhere} loaded ${elsewhere === 1 ? 'request matches' : 'requests match'} in other views.`
-                    : ''
-                }`}
-                action={
-                  <>
-                    <Button
-                      disabled={query.isFetchingNextPage}
-                      onClick={(event) => {
-                        // It goes when requests come: the focus stays in
-                        // the pane.
-                        keepFocus(event.currentTarget);
-                        void query.fetchNextPage();
-                      }}
+                  <SteadyLabel>{tabLabel(value)}</SteadyLabel>{' '}
+                  <span className="muted">
+                    <SteadyLabel
+                      room={counts.data?.next_cursor ? `${count}+` : undefined}
                     >
-                      {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
-                    </Button>
-                    {showInAll}
-                    {filtered && (
+                      {`${counts.data || exact ? count : '—'}${counts.data && !exact ? '+' : ''}`}
+                    </SteadyLabel>
+                  </span>
+                </span>
+              ),
+            };
+          })}
+        >
+          <div className="ar-split">
+            <div
+              className="ar-list-pane"
+              ref={listPane}
+              tabIndex={-1}
+              data-focus-return
+            >
+              <p className="ar-count" role="status">
+                {query.isPending
+                  ? 'Loading requests…'
+                  : !query.data
+                    ? 'Requests are unavailable.'
+                    : `${
+                        search
+                          ? `${items.length} of ${inTab.length} ${items.length === 1 ? 'matches' : 'match'} “${search}”`
+                          : `${inTab.length} ${inTab.length === 1 ? 'request' : 'requests'}`
+                      }${query.hasNextPage ? ` in the ${loaded.length} loaded` : ''}`}
+              </p>
+              {query.isPending ? (
+                <Skeleton />
+              ) : query.error ? (
+                <ErrorPanel
+                  error={query.error}
+                  retry={() => {
+                    void query.refetch();
+                    if (counts.isError) void counts.refetch();
+                  }}
+                />
+              ) : items.length === 0 && query.hasNextPage ? (
+                // More can load: that comes first, whatever else is known.
+                <Empty
+                  title={`None in the ${loaded.length} loaded${search ? ` match “${search}”` : ''}`}
+                  description={`Older requests are not loaded yet. Load more to look further back.${
+                    elsewhere
+                      ? ` ${elsewhere} loaded ${elsewhere === 1 ? 'request matches' : 'requests match'} in other views.`
+                      : ''
+                  }`}
+                  action={
+                    <>
+                      <Button
+                        disabled={query.isFetchingNextPage}
+                        onClick={(event) => {
+                          // It goes when requests come: the focus stays in
+                          // the pane.
+                          keepFocus(event.currentTarget);
+                          void query.fetchNextPage();
+                        }}
+                      >
+                        {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
+                      </Button>
+                      {showInAll}
+                      {filtered && (
+                        <Button onClick={clearFilters}>Clear filters</Button>
+                      )}
+                    </>
+                  }
+                />
+              ) : items.length === 0 && elsewhere > 0 ? (
+                <Empty
+                  title={`No requests in ${tabLabel(tab)} match “${search}”`}
+                  description={`${elsewhere} ${elsewhere === 1 ? 'request matches' : 'requests match'} in other views.`}
+                  action={
+                    <>
+                      {showInAll}
                       <Button onClick={clearFilters}>Clear filters</Button>
-                    )}
-                  </>
-                }
-              />
-            ) : items.length === 0 && elsewhere > 0 ? (
-              <Empty
-                title={`No requests in ${tabLabel(tab)} match “${search}”`}
-                description={`${elsewhere} ${elsewhere === 1 ? 'request matches' : 'requests match'} in other views.`}
-                action={
-                  <>
-                    {showInAll}
-                    <Button onClick={clearFilters}>Clear filters</Button>
-                  </>
-                }
-              />
-            ) : items.length === 0 && filtered ? (
-              <Empty
-                title="No requests match these filters"
-                description={`Clear the ${
-                  search && clusterFilter !== 'all'
-                    ? 'search and the cluster filter'
-                    : search
-                      ? 'search'
-                      : 'cluster filter'
-                } to see every request in this view.`}
-                action={<Button onClick={clearFilters}>Clear filters</Button>}
-              />
-            ) : items.length === 0 ? (
-              <Empty
-                title={EMPTY_TITLE[tab] ?? 'No requests yet'}
-                description={
-                  EMPTY_DESCRIPTION[tab] ??
-                  'Writes from the console and from agents wait here for review.'
-                }
-                action={
-                  tab !== 'approved' &&
-                  tab !== 'done' && (
-                    <Link className="button secondary" to="/console">
-                      Open console
-                    </Link>
-                  )
-                }
-              />
-            ) : (
-              <ul className="ar-list" aria-label="Approval inbox" tabIndex={-1}>
-                {items.map((approval) => (
-                  <li key={approval.id}>
-                    <RequestRow
-                      approval={approval}
-                      cluster={clusterById.get(approval.cluster_id)}
-                      selected={selected === approval.id}
-                      onSelect={() => setSelected(approval.id)}
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
-            {query.isFetchNextPageError && (
-              <ErrorPanel
-                error={query.error}
-                retry={() => void query.fetchNextPage()}
-              />
-            )}
-            {query.hasNextPage && items.length > 0 && (
-              <Button
-                className="ar-more"
-                disabled={query.isFetchingNextPage}
-                onClick={(event) => {
-                  // After the last page it goes: the focus stays in the
-                  // pane, never on the page.
-                  keepFocus(event.currentTarget);
-                  void query.fetchNextPage();
-                }}
-              >
-                {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
-              </Button>
-            )}
+                    </>
+                  }
+                />
+              ) : items.length === 0 && filtered ? (
+                <Empty
+                  title="No requests match these filters"
+                  description={`Clear the ${
+                    search && clusterFilter !== 'all'
+                      ? 'search and the cluster filter'
+                      : search
+                        ? 'search'
+                        : 'cluster filter'
+                  } to see every request in this view.`}
+                  action={<Button onClick={clearFilters}>Clear filters</Button>}
+                />
+              ) : items.length === 0 ? (
+                <Empty
+                  title={EMPTY_TITLE[tab] ?? 'No requests yet'}
+                  description={
+                    EMPTY_DESCRIPTION[tab] ??
+                    'Writes from the console and from agents wait here for review.'
+                  }
+                  action={
+                    tab !== 'approved' &&
+                    tab !== 'done' && (
+                      <Link className="button secondary" to="/console">
+                        Open console
+                      </Link>
+                    )
+                  }
+                />
+              ) : (
+                <ul
+                  className="ar-list"
+                  aria-label="Approval inbox"
+                  tabIndex={-1}
+                >
+                  {items.map((approval) => (
+                    <li key={approval.id}>
+                      <RequestRow
+                        approval={approval}
+                        cluster={clusterById.get(approval.cluster_id)}
+                        selected={selected === approval.id}
+                        onSelect={() => setSelected(approval.id)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {query.isFetchNextPageError && (
+                <ErrorPanel
+                  error={query.error}
+                  retry={() => void query.fetchNextPage()}
+                />
+              )}
+              {query.hasNextPage && items.length > 0 && (
+                <Button
+                  className="ar-more"
+                  disabled={query.isFetchingNextPage}
+                  onClick={(event) => {
+                    // After the last page it goes: the focus stays in the
+                    // pane, never on the page.
+                    keepFocus(event.currentTarget);
+                    void query.fetchNextPage();
+                  }}
+                >
+                  {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
+                </Button>
+              )}
+            </div>
+            <section className="ar-detail-pane" aria-label="Query approval">
+              {selected ? (
+                <ApprovalDetail
+                  key={selected}
+                  id={selected}
+                  narrow={narrow}
+                  onClose={back}
+                  note={notes[selected] ?? ''}
+                  setNote={(note) =>
+                    setNotes((notes) => ({ ...notes, [selected]: note }))
+                  }
+                />
+              ) : (
+                <Empty
+                  title="Select a request to review"
+                  description="Choose a request from the list to see what it changes."
+                />
+              )}
+            </section>
           </div>
-          <section className="ar-detail-pane" aria-label="Query approval">
-            {selected ? (
-              <ApprovalDetail
-                key={selected}
-                id={selected}
-                narrow={narrow}
-                onClose={back}
-                note={notes[selected] ?? ''}
-                setNote={(note) =>
-                  setNotes((notes) => ({ ...notes, [selected]: note }))
-                }
-              />
-            ) : (
-              <Empty
-                title="Select a request to review"
-                description="Choose a request from the list to see what it changes."
-              />
-            )}
-          </section>
-        </div>
-      </TabBar>
+        </TabBar>
+      )}
     </div>
   );
 }

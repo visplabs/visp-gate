@@ -34,6 +34,7 @@ import { CommandPalette } from './command-palette';
 import { SessionRecovery } from './session-recovery';
 import { PopoverLayerContext } from '../lib/popover-layer';
 import { PageTitleContext, rememberConsolePage } from '../lib/page-title';
+import { markSession } from '../lib/sign-in-reason';
 import { useMedia } from '../lib/media';
 import { isApplePlatform, modifierLabel } from '../lib/platform';
 import { initials } from '../lib/utils';
@@ -528,7 +529,11 @@ export function Shell() {
                               onSuccess: () => {
                                 cache.clear();
                                 rememberConsolePage(null);
-                                navigate('/login', { replace: true });
+                                markSession(false);
+                                navigate('/login', {
+                                  replace: true,
+                                  state: { reason: 'signed_out' },
+                                });
                               },
                               onError: holdUnsaved,
                             },

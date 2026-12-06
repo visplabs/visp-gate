@@ -904,3 +904,55 @@ a.ov-agent-session:focus-visible {
     transition: none;
   }
 }
+
+/* I2 E06: a workspace without activity offers the demo. A plain panel with
+   secondary actions: the page's primary action stays where it is. */
+.ov-demo {
+  margin-bottom: var(--space-8);
+  padding: 18px 20px 16px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--label-secondary);
+  font-size: var(--text-sm);
+}
+.ov-demo .ov-section-head h2 {
+  color: var(--label-primary);
+}
+.ov-demo > p {
+  max-width: 72ch;
+  margin: 0;
+}
+/* On a phone an action that is not the page's primary one keeps the
+   primary's whole touch target (44px). */
+@media (max-width: 600px) {
+  .ov .ov-heading > .button,
+  .ov .ov-review-go.button,
+  .ov .ov-setup-steps .button,
+  .ov .ov-agents-empty .button {
+    min-height: 44px;
+  }
+}
+.ov-demo-steps {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+  padding: 0;
+  list-style: none;
+}
+.ov-demo-steps li {
+  display: grid;
+  gap: 6px;
+}
+.ov-demo-steps li > span {
+  color: var(--label-primary);
+}
+.ov-demo-more a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .ov-demo {
+    padding: 14px;
+  }
+}

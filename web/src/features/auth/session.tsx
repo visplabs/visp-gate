@@ -5,6 +5,7 @@ import type { User } from '../../api/types';
 import { ErrorPanel, Skeleton } from '../../components/ui';
 import { ApiError } from '../../api/errors';
 import { rememberConsolePage } from '../../lib/page-title';
+import { markSession, sessionSeen } from '../../lib/sign-in-reason';
 const SessionContext = createContext<User | null>(null);
 export const useUser = () => useContext(SessionContext);
 export function Session({ children }: { children: ReactNode }) {
@@ -19,6 +20,12 @@ export function Session({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (signedOut) rememberConsolePage(null);
   }, [signedOut]);
+  // A session seen here, then a 401: the sign-in page says it ended. It is
+  // said once: the mark goes with the session.
+  const signedIn = !!query.data;
+  useEffect(() => {
+    if (signedIn || signedOut) markSession(signedIn);
+  }, [signedIn, signedOut]);
   if (query.isPending) return <Skeleton />;
   if (query.error && !query.data) {
     if (signedOut)
@@ -26,7 +33,10 @@ export function Session({ children }: { children: ReactNode }) {
         <Navigate
           to="/login"
           replace
-          state={{ from: location.pathname + location.search }}
+          state={{
+            from: location.pathname + location.search,
+            ...(sessionSeen() && { reason: 'expired' }),
+          }}
         />
       );
     return (

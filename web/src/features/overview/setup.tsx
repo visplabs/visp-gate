@@ -15,13 +15,13 @@ import { setupSteps } from '../../lib/workspace';
 import { Button, ErrorPanel, Skeleton } from '../../components/ui';
 import { counted } from '../../lib/utils';
 
-/** A new workspace's guided path. All completion evidence comes from API
- * data; nothing is checked off locally. It leads the page until every step
- * is done or it is dismissed, then it is gone. */
-export function SetupChecklist() {
+/** What the setup checklist knows: its reads, which steps are done, and
+ * whether it shows at all. All completion evidence comes from API data;
+ * nothing is checked off locally. Reads nothing when not `enabled` (it is
+ * an administrator's). */
+export function useSetup(enabled: boolean) {
   const user = useUser();
   const dismissalKey = `vda.setup.dismissed.${user?.id}`;
-  const [all, setAll] = useState(false);
   const [dismissed, setDismissed] = useState(() => {
     try {
       return localStorage.getItem(dismissalKey) === '1';
@@ -29,25 +29,20 @@ export function SetupChecklist() {
       return false;
     }
   });
-  const clusters = useResource<{ items: Cluster[] }>('/clusters'),
-    users = useResource<{ items: User[] }>('/users'),
-    history = useResource<Page<HistoryEntry>>('/history?status=ok&limit=1'),
+  const read = enabled && !dismissed;
+  const clusters = useResource<{ items: Cluster[] }>('/clusters', read),
+    users = useResource<{ items: User[] }>('/users', read),
+    history = useResource<Page<HistoryEntry>>(
+      '/history?status=ok&limit=1',
+      read,
+    ),
     audit = useResource<Page<AuditEvent>>(
       '/audit?action=policy.update&limit=50',
+      read,
     ),
     // An administrator lists every agent: one is enough to check it off.
-    agents = useResource<Page<Agent>>('/agents?limit=1');
-  if (dismissed) return null;
+    agents = useResource<Page<Agent>>('/agents?limit=1', read);
   const reads = [clusters, users, history, audit, agents];
-  if (reads.some((read) => read.isPending)) return <Skeleton />;
-  const error = reads.find((read) => read.error)?.error;
-  if (error)
-    return (
-      <ErrorPanel
-        error={error}
-        retry={() => reads.forEach((read) => void read.refetch())}
-      />
-    );
   const clusterIds = new Set(clusters.data?.items.map((c) => c.id));
   const [database, policy, teammate, query] = setupSteps({
     clusters: clusters.data?.items.length ?? 0,
@@ -66,7 +61,6 @@ export function SetupChecklist() {
     !!teammate,
     !!query,
   ];
-  if (complete.every(Boolean)) return null;
   const dismiss = () => {
     try {
       localStorage.setItem(dismissalKey, '1');
@@ -77,7 +71,42 @@ export function SetupChecklist() {
     // The button is gone with the checklist: the focus goes to the heading.
     requestAnimationFrame(() => document.getElementById('ov-title')?.focus());
   };
-  const cluster = clusters.data?.items[0];
+  const error = reads.find((read) => read.error)?.error;
+  const status: 'hidden' | 'loading' | 'error' | 'shown' = !read
+    ? 'hidden'
+    : reads.some((read) => read.isPending)
+      ? 'loading'
+      : error
+        ? 'error'
+        : complete.every(Boolean)
+          ? 'hidden'
+          : 'shown';
+  return {
+    status,
+    error,
+    retry: () => reads.forEach((read) => void read.refetch()),
+    complete,
+    cluster: clusters.data?.items[0],
+    dismiss,
+  };
+}
+
+/** A new workspace's guided path. It leads the page until every step is
+ * done or it is dismissed, then it is gone. With `primary`, its next step is
+ * the page's one primary action. */
+export function SetupChecklist({
+  setup,
+  primary,
+}: {
+  setup: ReturnType<typeof useSetup>;
+  primary: boolean;
+}) {
+  const [all, setAll] = useState(false);
+  const { status, complete, cluster, dismiss } = setup;
+  if (status === 'hidden') return null;
+  if (status === 'loading') return <Skeleton />;
+  if (status === 'error')
+    return <ErrorPanel error={setup.error!} retry={setup.retry} />;
   const steps = [
     {
       title: 'Add a database',
@@ -165,7 +194,10 @@ export function SetupChecklist() {
                 )}
                 <p>{step.detail}</p>
                 {state === 'next' && (
-                  <Link className="button primary" to={step.to}>
+                  <Link
+                    className={`button ${primary ? 'primary' : 'secondary'}`}
+                    to={step.to}
+                  >
                     {step.title}
                   </Link>
                 )}

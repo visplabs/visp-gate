@@ -126,8 +126,9 @@ function AgentRow({
 }
 
 /** The agents and what each did last: who acts through the gate, before
- * what the gate did. Everything comes from the agents and sessions APIs. */
-export function AgentActivity() {
+ * what the gate did. Everything comes from the agents and sessions APIs.
+ * With `primary`, "Connect an agent" is the page's one primary action. */
+export function AgentActivity({ primary = false }: { primary?: boolean }) {
   const user = useUser();
   const agents = useResource<Page<Agent>>(AGENTS_PATH),
     clusters = useResource<{ items: Cluster[] }>('/clusters');
@@ -170,7 +171,10 @@ export function AgentActivity() {
             or any MCP client its own token. Every call it makes goes through
             the guard and is on record.
           </p>
-          <Link className="button primary" to="/agents?connect=1">
+          <Link
+            className={`button ${primary ? 'primary' : 'secondary'}`}
+            to="/agents?connect=1"
+          >
             Connect an agent
           </Link>
         </div>

@@ -141,10 +141,14 @@ test('setup leads until it is dismissed, then the agents lead', async ({
   await signIn(page);
   const setup = page.getByRole('region', { name: 'Workspace setup' });
   await expect(setup).toContainText('4 of 5 done');
-  // The next unfinished step is the one main action.
+  // The next unfinished step is offered, but a waiting review is the one
+  // main action: a review outranks setup (the owner's order).
   await expect(
     setup.getByRole('link', { name: 'Review its safety policy' }),
-  ).toHaveClass(/primary/);
+  ).toHaveClass(/secondary/);
+  await expect(
+    page.locator('.ov-review').first().locator('.button.primary'),
+  ).toHaveCount(1);
   const setupTop = (await setup.boundingBox())!.y;
   expect(setupTop).toBeLessThan((await gate(page).boundingBox())!.y);
   await setup.getByRole('button', { name: 'Dismiss setup' }).click();
