@@ -111,6 +111,12 @@ change the API and storage schema; migrations run automatically at startup.
   after the account is deleted. Older events, which recorded none, are
   named by the email of another loaded event about the same person, such
   as its `user.delete`.
+- History has a _Kind of run_ filter: all kinds, queries, dry runs or
+  approved writes. Like the other filters it is in the address
+  (`?kind=dry_run`), the server does the filtering (`GET /history?kind=`),
+  so _Load more_ and the CSV export hold only that kind, and _Clear
+  filters_ takes it away. A kind in the address that the server does not
+  know is not sent: the list shows all kinds.
 
 ### Fixed
 

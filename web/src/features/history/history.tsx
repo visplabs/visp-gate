@@ -422,12 +422,23 @@ export function HistoryTable({
     </div>
   );
 }
+/** The kinds of run the server can filter by (`GET /history?kind=`), with
+ * the words the filter says. */
+const KINDS: { value: NonNullable<HistoryEntry['kind']>; label: string }[] = [
+  { value: 'query', label: 'Queries' },
+  { value: 'dry_run', label: 'Dry runs' },
+  { value: 'approved_write', label: 'Approved writes' },
+];
 export function HistoryPage() {
   const [searchParams, setSearchParams] = useSearchParams(),
     user = useUser();
   const cluster = searchParams.get('cluster_id') ?? 'all',
     status = searchParams.get('status') ?? 'all',
     actor = searchParams.get('user_id') ?? 'all',
+    // A kind the server does not know is not sent: all kinds.
+    kind =
+      KINDS.find((known) => known.value === searchParams.get('kind'))?.value ??
+      'all',
     // The dates the address asks for, when they are a range at all.
     { from, to, error: rangeError } = readDateRange(searchParams),
     entry = searchParams.get('entry'),
@@ -446,7 +457,8 @@ export function HistoryPage() {
   };
   const setCluster = (value: string) => update('cluster_id', value),
     setStatus = (value: string) => update('status', value),
-    setActor = (value: string) => update('user_id', value);
+    setActor = (value: string) => update('user_id', value),
+    setKind = (value: string) => update('kind', value);
   const clusters = useResource<{ items: Cluster[] }>('/clusters'),
     users = useResource<{ items: User[] }>(
       '/users',
@@ -456,6 +468,7 @@ export function HistoryPage() {
     cluster_id: cluster === 'all' ? undefined : cluster,
     status: status === 'all' ? undefined : status,
     user_id: actor === 'all' ? undefined : actor,
+    kind: kind === 'all' ? undefined : kind,
   };
   const query = useInfiniteQuery({
     queryKey: ['api', 'history', filter, startCursor],
@@ -521,10 +534,24 @@ export function HistoryPage() {
       'text/csv;charset=utf-8',
     );
   const filtered =
-    cluster !== 'all' || status !== 'all' || actor !== 'all' || !!from || !!to;
+    cluster !== 'all' ||
+    status !== 'all' ||
+    actor !== 'all' ||
+    kind !== 'all' ||
+    !!from ||
+    !!to;
   const filterBar = useRef<HTMLDivElement>(null);
   const clearFilters = useClearFilters(
-    ['cluster_id', 'status', 'user_id', 'from', 'to', 'cursor', 'entry'],
+    [
+      'cluster_id',
+      'status',
+      'user_id',
+      'kind',
+      'from',
+      'to',
+      'cursor',
+      'entry',
+    ],
     () => filterBar.current?.querySelector<HTMLElement>('button, input'),
     () => setStartCursor(null),
   );
@@ -532,10 +559,11 @@ export function HistoryPage() {
   // way out when there is one. Why a query is not among the loaded rows,
   // the page cannot know: it says what may be, and blames the filters
   // only when some are set.
-  const narrowed = cluster !== 'all' || status !== 'all' || actor !== 'all';
+  const narrowed =
+    cluster !== 'all' || status !== 'all' || actor !== 'all' || kind !== 'all';
   const CLEAR_FILTERS = {
     label: 'Clear filters',
-    keys: ['cluster_id', 'status', 'user_id', 'from', 'to', 'cursor'],
+    keys: ['cluster_id', 'status', 'user_id', 'kind', 'from', 'to', 'cursor'],
   };
   const linkedNote: {
     text: string;
@@ -667,6 +695,12 @@ export function HistoryPage() {
               label: runStatusWords(value as HistoryEntry['status']),
             })),
           ]}
+        />
+        <Picker
+          value={kind}
+          onChange={setKind}
+          label="Kind of run"
+          options={[{ value: 'all', label: 'All kinds' }, ...KINDS]}
         />
         {user?.org_role === 'admin' && (
           <Picker
