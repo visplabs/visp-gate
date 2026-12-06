@@ -85,7 +85,7 @@
   --space-7: 28px;
   --space-8: 32px;
   /* Between the parts of a cluster's page: its header, tabs and panes. */
-  --workspace-gap: 12px;
+  --workspace-gap: var(--space-3);
   --space-9: 36px;
   --space-10: 40px;
   --space-11: 44px;
@@ -213,6 +213,6 @@
 }
 @media (max-width: 600px) {
   :root {
-    --workspace-gap: 8px;
+    --workspace-gap: var(--space-2);
   }
 }

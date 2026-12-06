@@ -195,12 +195,13 @@ export function formatClock(
 }
 
 /** How long until a moment `ms` away: "45 min", "2 hr 5 min", "3 days";
- * `null` past a month, where a date says it better. A countdown rounds up
- * to the next minute (`up`: "Expires in 2 min" from 61 s), so it never
- * says less time is left than there is. A moment ahead rounds down to the
- * minute ("In 1 min" from 61 s to 119 s) and keeps its minutes ("In 1 hr
- * 59 min"), where one in the past keeps only its largest unit ("1 hr ago"
- * for 1 hr 59 min). */
+ * `null` past a month, where a date says it better. Under a day a
+ * countdown rounds up to the next minute (`up`: "Expires in 2 min" from
+ * 61 s), so it never says less time is left than there is. From 24 hours
+ * on, it says whole days, rounded down ("1 day" for 47 hr 59 min), as
+ * every span does. A moment ahead rounds down to the minute ("In 1 min"
+ * from 61 s to 119 s) and keeps its minutes ("In 1 hr 59 min"), where one
+ * in the past keeps only its largest unit ("1 hr ago" for 1 hr 59 min). */
 function span(ms: number, up = true): string | null {
   const minutes = Math.max(1, (up ? Math.ceil : Math.floor)(ms / MINUTE));
   if (minutes < 60) return `${minutes} min`;

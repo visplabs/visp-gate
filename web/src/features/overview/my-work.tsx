@@ -50,7 +50,9 @@ function Requester({ approval }: { approval: Approval }) {
         kind="agent"
         name={`${approval.agent.name}${approval.agent.id ? '' : ' (deleted)'}`}
       />
-      <span className="ov-owner">for {approval.requester.name}</span>
+      <span className="ov-owner" title={`for ${approval.requester.name}`}>
+        for {approval.requester.name}
+      </span>
     </span>
   ) : (
     <ActorBadge kind="human" name={approval.requester.name} />
@@ -248,13 +250,19 @@ function ActivityRow({
           {actor.kind === 'agent' ? (
             <>
               <ActorBadge kind="agent" name={actor.name} />
-              <span className="ov-owner">for {actor.owner}</span>
+              {/* Cut at its column: the whole words on hover, and in
+                  the link's name. */}
+              <span className="ov-owner" title={`for ${actor.owner}`}>
+                for {actor.owner}
+              </span>
             </>
           ) : (
             <>
               <ActorBadge kind="human" name={actor.name} />
               {actor.onBehalf && (
-                <span className="ov-owner">for {actor.onBehalf}</span>
+                <span className="ov-owner" title={`for ${actor.onBehalf}`}>
+                  for {actor.onBehalf}
+                </span>
               )}
             </>
           )}

@@ -376,9 +376,22 @@
   min-width: 0;
 }
 .ov-activity-who > .ov-owner {
-  min-width: 0;
+  /* Never cut to nothing: "for M…" at least, the whole on hover. */
+  min-width: 4.5em;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* An agent's name and its owner both stay readable: where one line of the
+   column cannot hold the badge and "for …", the owner takes a second line
+   of its own (only an agent's row grows), and the badge the whole first. */
+.ov-activity-who:has(> .actor-badge[data-actor='agent']) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+/* A person's row keeps one line: the person's badge leaves the owner its
+   room, and the name in it is cut first. */
+.ov-activity-who > .actor-badge[data-actor='human']:has(+ .ov-owner) {
+  max-width: calc(100% - 4.5em - 6px);
 }
 .ov-activity-row .ov-cluster {
   grid-area: cluster;

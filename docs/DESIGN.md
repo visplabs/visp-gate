@@ -54,7 +54,7 @@ independent palettes.
 | Warning soft      | `--env-staging-soft` | `#FBF0D9` | `#33290F` |
 | Danger (status)   | `--env-prod`         | `#C22F3C` | `#FF9AA0` |
 | Danger soft       | `--env-prod-soft`    | `#FBE9EB` | `#3A1D22` |
-| Production action | `--env-prod-action`  | `#C22F3C` | `#FF8087` |
+| Dialog danger     | `--env-prod-action`  | `#C22F3C` | `#FF8087` |
 | Env: production   | `--env-prod-fill`    | `#1D242D` | `#E4E9EF` |
 | Env: staging      | `--env-staging-fill` | `#E3E8EE` | `#26303B` |
 | Env: staging text | `--env-staging-ink`  | `#2F3A47` | `#D5DCE4` |
@@ -115,14 +115,20 @@ security policy does not allow inline scripts.
   only opens such a confirmation and may stay quiet; a destructive menu
   item is red text. An action that is undone in one step (Pause, Resume) is
   not destructive, nor is stopping a query the person is running (the
-  console's Cancel): those buttons are neutral. A confirmation names its action ("Delete cluster",
-  "Revoke grant", never "Confirm") and says the same while it works
-  ("Deleting…"); a destructive one starts with the focus on Cancel, so
-  Enter alone does not destroy, and says why its button waits when it
-  does. While it waits or works, a destructive button is not faded like
-  other disabled buttons: it turns slate (text 2 on the subtle fill) with a
-  dashed edge in the risk colour, so its label stays readable.
-  A pressed button moves down 1px.
+  console's Cancel): those buttons are neutral. A confirmation names its
+  action ("Delete cluster", "Revoke grant", never "Confirm") and says the
+  same while it works ("Deleting…"); a destructive one starts with the
+  focus on Cancel, so Enter alone does not destroy, and says why its button
+  waits when it does. While it waits or works, a destructive button is not
+  faded like other disabled buttons: it turns slate (text 2 on the subtle
+  fill) with a dashed edge in the risk colour, so its label stays readable.
+  A pressed button moves down 1px. The chosen segment or tab is bold, and
+  every segment's label and every label in a page's tab strip (its words
+  and its count each, the count also for a "+" it may lose) keeps room for
+  its bold, so choosing one moves no other (a count that gains or loses a
+  digit may still move the tabs). The one exception is the console's query
+  tabs, which the person names: they are not bold, and the chosen one
+  drops its 1px side edge, so the tabs after it move by 1px.
 - **Materials.** Sidebar, top bar, menus, popovers, tooltips, toasts and the
   command palette use a translucent material (`saturate(180%) blur(20px)` over
   80% surface) with an opaque fallback for no support and for
@@ -145,9 +151,12 @@ security policy does not allow inline scripts.
   notices, network rules, a cluster's connection) asks before it is left by
   a link, Back, another tab or logging out. A tab opens on a click, Enter or
   Space; arrow keys only move between tabs, so they never leave such a page.
-  The bar's main button is not disabled for a value that cannot be saved:
-  the bar says "Fix the marked values first", and the button moves the
-  focus to the first marked value, which says why at its field.
+  On the safety policy the bar's main button is not disabled for a value
+  that cannot be saved: the bar says "Fix the marked values first", and the
+  button moves the focus to the first marked value, which says why at its
+  field. Notices and network rules disable their button while a value is
+  wrong and say beside it what to fix; a cluster's connection disables Save
+  until it has what it needs.
 
 ## Environment frame
 
@@ -244,8 +253,8 @@ view.
   to wait.
 - **Users and Access** use list rows with quiet badges; destructive actions live
   in a row menu with confirmation; _Added by_ shows a person or "—".
-- **Settings, Preferences, Login, command palette, dialogs, toasts, empty states,
-  skeletons and errors** all use the shared primitives.
+- **Settings (Profile among its tabs), Login, command palette, dialogs, toasts,
+  empty states, skeletons and errors** all use the shared primitives.
 - **An empty list says why.** Nothing there yet and nothing matching are two
   states: the second names what hides the rows and offers "Clear filters"
   ("Clear search" when a search is all there is). Clearing is one step that
@@ -285,12 +294,13 @@ Each kind of time has one form, the same on every page:
   and always for an expiry, a last sign-in or a creation.
 - **Units** are "min", "hr" and "day"/"days", in every relative time and
   countdown; a count of hours is never written as "720h 0m".
-- **Rounding**: a countdown rounds up to the next minute ("Expires in 2
-  min" from 61 s), so it never says less time is left than there is. A
-  moment ahead rounds down to the minute ("In 1 min" from 61 s to 119 s)
-  and keeps its minutes ("In 1 hr 59 min"); a moment in the past rounds
-  down to its largest unit ("1 hr ago" for 1 hr 59 min). Within a minute
-  either way is "Just now".
+- **Rounding**: under a day a countdown rounds up to the next minute
+  ("Expires in 2 min" from 61 s), so it never says less time is left than
+  there is. From 24 hours on, every relative time and countdown says whole
+  days, rounded down ("1 day" for 47 hr 59 min). A moment ahead rounds down
+  to the minute ("In 1 min" from 61 s to 119 s) and keeps its minutes
+  ("In 1 hr 59 min"); a moment in the past rounds down to its largest unit
+  ("1 hr ago" for 1 hr 59 min). Within a minute either way is "Just now".
 - **A relative time keeps its exact time at hand** ("Dec 5, 2026, 03:08:15
   GMT+5:30"). It is in the time's text for a screen reader, after the
   words. On the page the time is a tab stop and shows the exact time in a
@@ -316,52 +326,52 @@ Computed from the token values with the WCAG 2 formula (lowest first per
 theme). Every pair meets AA for normal text (4.5:1). The browser tests also
 scan the rendered screens with axe in both themes.
 
-| Theme | Pair                      | Text      | Background | Ratio   | AA   |
-| ----- | ------------------------- | --------- | ---------- | ------- | ---- |
-| Dark  | tertiary on surface       | `#8794A2` | `#141920`  | 5.71:1  | Pass |
-| Dark  | syntax comment            | `#8794A2` | `#141920`  | 5.71:1  | Pass |
-| Dark  | danger button, hover      | `#FAAAB0` | `#522C31`  | 6.49:1  | Pass |
-| Dark  | development on its soft   | `#5FD0B3` | `#12302B`  | 7.52:1  | Pass |
-| Dark  | production on its soft    | `#FF9AA0` | `#3A1D22`  | 7.53:1  | Pass |
-| Dark  | secondary on raised       | `#AAB4C0` | `#1B222B`  | 7.63:1  | Pass |
-| Dark  | danger button, waiting    | `#AAB4C0` | `#1B222B`  | 7.63:1  | Pass |
-| Dark  | text on production button | `#0E1217` | `#FF8087`  | 7.78:1  | Pass |
-| Dark  | staging on its soft       | `#EDB95E` | `#33290F`  | 7.99:1  | Pass |
-| Dark  | action on surface         | `#8FB0FF` | `#141920`  | 8.26:1  | Pass |
-| Dark  | syntax keyword            | `#8FB0FF` | `#141920`  | 8.26:1  | Pass |
-| Dark  | secondary on surface      | `#AAB4C0` | `#141920`  | 8.40:1  | Pass |
-| Dark  | production button, hover  | `#0E1217` | `#FB8F96`  | 8.47:1  | Pass |
-| Dark  | production on surface     | `#FF9AA0` | `#141920`  | 8.73:1  | Pass |
-| Dark  | action on ground          | `#8FB0FF` | `#0E1217`  | 8.79:1  | Pass |
-| Dark  | text on action button     | `#0E1217` | `#8FB0FF`  | 8.79:1  | Pass |
-| Dark  | secondary on ground       | `#AAB4C0` | `#0E1217`  | 8.95:1  | Pass |
-| Dark  | syntax number             | `#C7B0F2` | `#141920`  | 9.18:1  | Pass |
-| Dark  | syntax string             | `#E2C08D` | `#141920`  | 10.22:1 | Pass |
-| Dark  | text on selected row      | `#E4E9EF` | `#1C2740`  | 12.17:1 | Pass |
-| Dark  | text on raised            | `#E4E9EF` | `#1B222B`  | 13.13:1 | Pass |
-| Dark  | text on surface           | `#E4E9EF` | `#141920`  | 14.46:1 | Pass |
-| Dark  | text on ground            | `#E4E9EF` | `#0E1217`  | 15.39:1 | Pass |
-| Light | production on its soft    | `#C22F3C` | `#FBE9EB`  | 4.77:1  | Pass |
-| Light | development on its soft   | `#17755F` | `#E2F3EE`  | 4.88:1  | Pass |
-| Light | syntax string             | `#8C6A2F` | `#FFFFFF`  | 4.98:1  | Pass |
-| Light | danger button, hover      | `#A02C39` | `#F4D3D6`  | 5.19:1  | Pass |
-| Light | staging on its soft       | `#8A5A0B` | `#FBF0D9`  | 5.23:1  | Pass |
-| Light | tertiary on surface       | `#5F6B79` | `#FFFFFF`  | 5.43:1  | Pass |
-| Light | syntax comment            | `#5F6B79` | `#FFFFFF`  | 5.43:1  | Pass |
-| Light | production on surface     | `#C22F3C` | `#FFFFFF`  | 5.58:1  | Pass |
-| Light | text on production button | `#FFFFFF` | `#C22F3C`  | 5.58:1  | Pass |
-| Light | action on ground          | `#3559C7` | `#F4F6F9`  | 5.70:1  | Pass |
-| Light | action on surface         | `#3559C7` | `#FFFFFF`  | 6.17:1  | Pass |
-| Light | text on action button     | `#FFFFFF` | `#3559C7`  | 6.17:1  | Pass |
-| Light | syntax keyword            | `#3559C7` | `#FFFFFF`  | 6.17:1  | Pass |
-| Light | syntax number             | `#6B4FB0` | `#FFFFFF`  | 6.23:1  | Pass |
-| Light | danger button, waiting    | `#4A5665` | `#E9EDF2`  | 6.35:1  | Pass |
-| Light | production button, hover  | `#FFFFFF` | `#AA2D3A`  | 6.68:1  | Pass |
-| Light | secondary on ground       | `#4A5665` | `#F4F6F9`  | 6.90:1  | Pass |
-| Light | secondary on surface      | `#4A5665` | `#FFFFFF`  | 7.47:1  | Pass |
-| Light | text on selected row      | `#17202B` | `#E8EDFB`  | 14.04:1 | Pass |
-| Light | text on ground            | `#17202B` | `#F4F6F9`  | 15.18:1 | Pass |
-| Light | text on surface           | `#17202B` | `#FFFFFF`  | 16.43:1 | Pass |
+| Theme | Pair                    | Text      | Background | Ratio   | AA   |
+| ----- | ----------------------- | --------- | ---------- | ------- | ---- |
+| Dark  | tertiary on surface     | `#8794A2` | `#141920`  | 5.71:1  | Pass |
+| Dark  | syntax comment          | `#8794A2` | `#141920`  | 5.71:1  | Pass |
+| Dark  | danger button, hover    | `#FAAAB0` | `#522C31`  | 6.49:1  | Pass |
+| Dark  | development on its soft | `#5FD0B3` | `#12302B`  | 7.52:1  | Pass |
+| Dark  | production on its soft  | `#FF9AA0` | `#3A1D22`  | 7.53:1  | Pass |
+| Dark  | secondary on raised     | `#AAB4C0` | `#1B222B`  | 7.63:1  | Pass |
+| Dark  | danger button, waiting  | `#AAB4C0` | `#1B222B`  | 7.63:1  | Pass |
+| Dark  | text on dialog danger   | `#0E1217` | `#FF8087`  | 7.78:1  | Pass |
+| Dark  | staging on its soft     | `#EDB95E` | `#33290F`  | 7.99:1  | Pass |
+| Dark  | action on surface       | `#8FB0FF` | `#141920`  | 8.26:1  | Pass |
+| Dark  | syntax keyword          | `#8FB0FF` | `#141920`  | 8.26:1  | Pass |
+| Dark  | secondary on surface    | `#AAB4C0` | `#141920`  | 8.40:1  | Pass |
+| Dark  | dialog danger, hover    | `#0E1217` | `#FB8F96`  | 8.47:1  | Pass |
+| Dark  | production on surface   | `#FF9AA0` | `#141920`  | 8.73:1  | Pass |
+| Dark  | action on ground        | `#8FB0FF` | `#0E1217`  | 8.79:1  | Pass |
+| Dark  | text on action button   | `#0E1217` | `#8FB0FF`  | 8.79:1  | Pass |
+| Dark  | secondary on ground     | `#AAB4C0` | `#0E1217`  | 8.95:1  | Pass |
+| Dark  | syntax number           | `#C7B0F2` | `#141920`  | 9.18:1  | Pass |
+| Dark  | syntax string           | `#E2C08D` | `#141920`  | 10.22:1 | Pass |
+| Dark  | text on selected row    | `#E4E9EF` | `#1C2740`  | 12.17:1 | Pass |
+| Dark  | text on raised          | `#E4E9EF` | `#1B222B`  | 13.13:1 | Pass |
+| Dark  | text on surface         | `#E4E9EF` | `#141920`  | 14.46:1 | Pass |
+| Dark  | text on ground          | `#E4E9EF` | `#0E1217`  | 15.39:1 | Pass |
+| Light | production on its soft  | `#C22F3C` | `#FBE9EB`  | 4.77:1  | Pass |
+| Light | development on its soft | `#17755F` | `#E2F3EE`  | 4.88:1  | Pass |
+| Light | syntax string           | `#8C6A2F` | `#FFFFFF`  | 4.98:1  | Pass |
+| Light | danger button, hover    | `#A02C39` | `#F4D3D6`  | 5.19:1  | Pass |
+| Light | staging on its soft     | `#8A5A0B` | `#FBF0D9`  | 5.23:1  | Pass |
+| Light | tertiary on surface     | `#5F6B79` | `#FFFFFF`  | 5.43:1  | Pass |
+| Light | syntax comment          | `#5F6B79` | `#FFFFFF`  | 5.43:1  | Pass |
+| Light | production on surface   | `#C22F3C` | `#FFFFFF`  | 5.58:1  | Pass |
+| Light | text on dialog danger   | `#FFFFFF` | `#C22F3C`  | 5.58:1  | Pass |
+| Light | action on ground        | `#3559C7` | `#F4F6F9`  | 5.70:1  | Pass |
+| Light | action on surface       | `#3559C7` | `#FFFFFF`  | 6.17:1  | Pass |
+| Light | text on action button   | `#FFFFFF` | `#3559C7`  | 6.17:1  | Pass |
+| Light | syntax keyword          | `#3559C7` | `#FFFFFF`  | 6.17:1  | Pass |
+| Light | syntax number           | `#6B4FB0` | `#FFFFFF`  | 6.23:1  | Pass |
+| Light | danger button, waiting  | `#4A5665` | `#E9EDF2`  | 6.35:1  | Pass |
+| Light | dialog danger, hover    | `#FFFFFF` | `#AA2D3A`  | 6.68:1  | Pass |
+| Light | secondary on ground     | `#4A5665` | `#F4F6F9`  | 6.90:1  | Pass |
+| Light | secondary on surface    | `#4A5665` | `#FFFFFF`  | 7.47:1  | Pass |
+| Light | text on selected row    | `#17202B` | `#E8EDFB`  | 14.04:1 | Pass |
+| Light | text on ground          | `#17202B` | `#F4F6F9`  | 15.18:1 | Pass |
+| Light | text on surface         | `#17202B` | `#FFFFFF`  | 16.43:1 | Pass |
 
 ## Agents and the database setup check
 

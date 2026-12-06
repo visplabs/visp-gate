@@ -202,6 +202,11 @@ input::placeholder,
 textarea::placeholder {
   color: var(--label-secondary);
 }
+/* A placeholder too long for its field ends in an ellipsis as well, also
+   where the browser draws the placeholder apart from the value. */
+input::placeholder {
+  text-overflow: ellipsis;
+}
 .badge.badge {
   border: 0;
   font-weight: 400;
@@ -313,6 +318,29 @@ textarea::placeholder {
 .tabs .tab[data-state='active'] {
   color: var(--ink);
   font-weight: 600;
+}
+/* Each label keeps room for its bold: a hidden bold copy under it sets its
+   width, so choosing a segment or tab moves none of the others. The second
+   selector outweighs the rule for a tab's label of words and a count, whose
+   gap would otherwise open between the words and their hidden copy and
+   lift the words 2 px. */
+.steady-label,
+.tabs .tab > .steady-label {
+  display: inline-grid;
+  justify-items: center;
+  gap: 0;
+}
+/* A count kept room for its "+" stands next to its words, not centred. */
+.steady-label[data-room] {
+  justify-items: start;
+}
+.steady-label::after {
+  content: attr(data-label);
+  font-weight: 600;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  user-select: none;
 }
 .tabs .tab[data-state='active'] {
   background: transparent;
@@ -809,6 +837,18 @@ td.numeric {
   border: 0;
   border-radius: 3px;
   background: var(--surface);
+  /* A long value wraps inside the field: its Remove button stays in reach
+     on a phone (policy patterns, the network allowlist). */
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+/* A value the field refuses ("the marked ones"): an outline and a sign,
+   in the neutral ink of generic feedback. */
+.chip.invalid {
+  box-shadow: inset 0 0 0 var(--stroke) var(--ink);
+}
+.chip.invalid > svg {
+  flex-shrink: 0;
 }
 .empty {
   padding: 24px 12px;
@@ -1336,26 +1376,20 @@ textarea {
   --band-height: 2px;
   /* Environment slate, never a verdict hue (see tokens.css). */
   --band-fill: var(--env-rail-dev);
-  /* The band is drawn below the top bar (::before): the page itself takes
-     no room for it, so a page filtered by a cluster keeps its place. */
-  border-image: none;
 }
+/* The band is drawn below the top bar (::before): the page itself takes no
+   room for it, so a page filtered by a cluster keeps its place. The older
+   top border (styles.css) is gone with its width. */
 .environment-frame[data-environment] {
   border-top-width: 0;
 }
 .environment-frame[data-environment='production'] {
   --band-height: 8px;
   --band-fill: var(--env-rail-prod);
-  border-image: none;
-  border-top-color: transparent;
 }
 .environment-frame[data-environment='staging'] {
   --band-height: 4px;
   --band-fill: var(--env-rail-staging);
-  border-top-color: transparent;
-}
-.environment-frame[data-environment='development'] {
-  border-top-color: transparent;
 }
 .environment-frame::before {
   content: '';
@@ -1685,6 +1719,9 @@ body {
 }
 
 /* An agent's sessions and the steps of one session. */
+/* The first task is the agent's own sentence and can be long: past 320px
+   (about 45 characters) it is cut, so the sessions table keeps its other
+   columns in view; the whole task is in the cell's title. */
 .session-task {
   max-width: 320px;
   overflow: hidden;
@@ -2216,12 +2253,6 @@ body {
   flex-basis: 100%;
   min-width: 0;
   color: inherit;
-}
-/* A pattern too long for its line wraps in the field: its Remove button
-   stays in reach on a phone. */
-.policy-patterns .chip {
-  max-width: 100%;
-  overflow-wrap: anywhere;
 }
 .policy-error .form-error {
   padding: 4px 8px;

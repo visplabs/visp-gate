@@ -25,7 +25,7 @@ import {
   historyCsv,
   historyState,
   kindLabel,
-  notRun,
+  triedOnly,
   rowsLabel,
   runStatusWords,
 } from '../../lib/history';
@@ -307,7 +307,7 @@ export function HistoryTable({
                               did not run was run by nobody. */}
                           {entry.kind === 'approved_write' && (
                             <span className="muted">
-                              {notRun(entry) ? 'Tried by' : 'Run by'}
+                              {triedOnly(entry) ? 'Tried by' : 'Run by'}
                             </span>
                           )}
                           <Who entry={entry} agents={agents} me={me} />

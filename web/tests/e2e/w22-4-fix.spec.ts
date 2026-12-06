@@ -273,12 +273,18 @@ test.describe('W22.4 fix: what each W22.4 change does, tested', () => {
     await answerWith(
       page,
       `if (/^\\/clusters\\/[^/]+\\/health/.test(path) && value?.current) value = { ...value, current: { ...value.current, checked_at: 'yesterday' } };
-      if (/agent-login/.test(path) && value && 'checked_at' in value) value = { ...value, checked_at: '0000-00-00' };`,
+      if (/\\/agent-login$/.test(path.split('?')[0]) && value && typeof value === 'object' && 'configured' in value) value = { configured: true, username: 'vda_agent', status: 'ok', findings: [], checked_at: '0000-00-00', stale: false, needs_password: false };`,
     );
     await signIn(page);
     await go(page, `/clusters/${POSTGRES}?tab=health`);
     await expect(page.locator('main')).toContainText('Check time unknown');
     await expect(page.locator('main')).not.toContainText('Unknown ago');
+    // The agent login's check time too.
+    await go(page, `/clusters/${POSTGRES}?tab=agent-login`);
+    const state = page.locator('.agent-login-state');
+    await expect(state).toContainText('vda_agent');
+    await expect(state).toContainText('Check time unknown');
+    await expect(state).not.toContainText('Checked Unknown');
   });
 
   test('the overview says "No databases" for an agent without any', async ({

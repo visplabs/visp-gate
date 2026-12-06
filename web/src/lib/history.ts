@@ -44,9 +44,19 @@ export function endingTone(
 }
 
 /** An approved write the gateway did not run, because the row limit was
- * lowered after the approval: nothing ran, and nothing waits. The
- * Approvals page says "Not run" too. */
-export const notRun = (entry: Pick<HistoryEntry, 'status' | 'kind'>) =>
+ * lowered after the approval (its verdict stays "requires approval"):
+ * nothing ran, and nothing waits. The Approvals page says "Not run" too.
+ * One the policy now denies, or the cost limit stops, reads Blocked. */
+export const notRun = (
+  entry: Pick<HistoryEntry, 'status' | 'kind' | 'verdict'>,
+) =>
+  entry.kind === 'approved_write' &&
+  entry.status === 'blocked' &&
+  entry.verdict === 'requires_approval';
+
+/** An approved write the gateway refused when it was to run, for any
+ * reason: nobody ran it, it was only tried. */
+export const triedOnly = (entry: Pick<HistoryEntry, 'status' | 'kind'>) =>
   entry.kind === 'approved_write' && entry.status === 'blocked';
 
 /** The Status cell. A run that failed, was cancelled or has no known

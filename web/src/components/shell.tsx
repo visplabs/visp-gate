@@ -509,7 +509,7 @@ export function Shell() {
                     <Dropdown.Item
                       onSelect={() => navigate('/settings?tab=preferences')}
                     >
-                      Preferences
+                      Profile
                     </Dropdown.Item>
                     <Dropdown.Item onSelect={() => setShortcuts(true)}>
                       Keyboard shortcuts <kbd>?</kbd>

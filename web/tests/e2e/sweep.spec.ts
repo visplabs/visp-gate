@@ -1666,7 +1666,7 @@ test('D07: at 1024 the agent badge stays inside the Who column', async ({
   expect(fit.badge).toBeLessThanOrEqual(fit.cell);
 });
 
-test('D07: on a phone an agent’s row says which agent before its SQL', async ({
+test('D07: on a phone an agent’s row says which agent, after its SQL', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1687,6 +1687,9 @@ test('D07: on a phone an agent’s row says which agent before its SQL', async (
   await expect(row.locator('.history-phone-who')).toContainText(
     'for member@visp.dev',
   );
+  // The agent's line comes after the SQL, not before it.
+  const sql = (await row.locator('.sql-summary').boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(sql.y + sql.height - 1);
   // Expanded, the row says who ran it and why.
   await row.locator('button[aria-expanded]').click();
   await expect(row.locator('.history-ran-by')).toContainText(
@@ -3450,38 +3453,57 @@ test('D12: when a confirmed action removes its own control, the focus goes to a 
   ).toBeFocused();
 });
 
-test('D12: Remove address is a destructive button', async ({ page }) => {
-  await signIn(page);
-  const notices = await api<Record<string, unknown>>(page, '/settings/notices');
-  await api(
+for (const theme of ['Dark', 'Light'] as const)
+  test(`D12: Remove address is a destructive button (${theme})`, async ({
     page,
-    '/settings/notices',
-    put({
-      enabled: false,
-      format: notices.format,
-      url: 'https://hooks.example.com/services/x',
-      events: notices.events,
-      include_reason: notices.include_reason,
-      include_row_count: notices.include_row_count,
-    }),
-  );
-  await go(page, '/settings?tab=notices');
-  const remove = page.getByRole('button', {
-    name: 'Remove address',
-    exact: true,
+  }) => {
+    await signIn(page);
+    await setTheme(page, theme);
+    const notices = await api<Record<string, unknown>>(
+      page,
+      '/settings/notices',
+    );
+    await api(
+      page,
+      '/settings/notices',
+      put({
+        enabled: false,
+        format: notices.format,
+        url: 'https://hooks.example.com/services/x',
+        events: notices.events,
+        include_reason: notices.include_reason,
+        include_row_count: notices.include_row_count,
+      }),
+    );
+    await go(page, '/settings?tab=notices');
+    const remove = page.getByRole('button', {
+      name: 'Remove address',
+      exact: true,
+    });
+    // It opens a confirmation in the risk colour, so it says so itself.
+    const colours = await remove.evaluate((element) => {
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--danger)';
+      document.body.append(probe);
+      const danger = getComputedStyle(probe).color;
+      probe.remove();
+      return { text: getComputedStyle(element).color, danger };
+    });
+    expect(colours.text).toBe(colours.danger);
+    expect(await contrastOf(remove)).toBeGreaterThanOrEqual(4.5);
+    // A cue besides hue: an edge a neutral button does not have.
+    const edge = (name: string) =>
+      page.getByRole('button', { name, exact: true }).evaluate((element) => {
+        const style = getComputedStyle(element);
+        return style.borderTopWidth !== '0px' &&
+          style.borderTopStyle !== 'none' &&
+          !/rgba\(.*, 0\)$|transparent/.test(style.borderTopColor)
+          ? 'edge'
+          : 'none';
+      });
+    expect(await edge('Remove address')).toBe('edge');
+    expect(await edge('Send test')).toBe('none');
   });
-  // It opens a confirmation in the risk colour, so it says so itself.
-  const colours = await remove.evaluate((element) => {
-    const probe = document.createElement('span');
-    probe.style.color = 'var(--danger)';
-    document.body.append(probe);
-    const danger = getComputedStyle(probe).color;
-    probe.remove();
-    return { text: getComputedStyle(element).color, danger };
-  });
-  expect(colours.text).toBe(colours.danger);
-  expect(await contrastOf(remove)).toBeGreaterThanOrEqual(4.5);
-});
 
 test('D12: every destructive confirmation names its action and starts on Cancel', async ({
   page,
@@ -4583,10 +4605,7 @@ test('D22: settings tabs, the connect wizard and an error page name the tab', as
   for (const [path, title] of [
     ['/settings?tab=notices', 'Notices · Settings — visp gate'],
     ['/settings?tab=discovery', 'Cloud discovery · Settings — visp gate'],
-    [
-      '/settings?tab=preferences',
-      'Profile and preferences · Settings — visp gate',
-    ],
+    ['/settings?tab=preferences', 'Profile · Settings — visp gate'],
     ['/settings', 'Settings — visp gate'],
     ['/agents?connect=true', 'Connect an agent · Agents — visp gate'],
   ] as const) {
@@ -4888,8 +4907,13 @@ test('D24: on a phone the search button is a whole touch target', async ({
 
 for (const [width, height] of [
   [1440, 900],
+  // Either side of the widths where the page's sides change.
+  [1101, 900],
+  [1100, 900],
   [1024, 768],
   [768, 1024],
+  [601, 844],
+  [600, 844],
   [390, 844],
 ] as const)
   for (const [cluster, kind] of [
@@ -4919,16 +4943,16 @@ for (const [width, height] of [
         await settled(page);
         tops.set(
           tab,
-          // Where the heading and the tab strip stand: not higher or
-          // lower, nor to one side.
+          // Where the heading, the tab strip and each tab in it stand: not
+          // higher or lower, nor to one side, nor wider when it is chosen.
           await page.evaluate(() => {
             const heading = document.querySelector('h1')!;
             const strip = heading
               .closest('main')!
               .querySelector('[role="tablist"]')!;
-            return [heading, strip]
+            return [heading, strip, ...strip.querySelectorAll('[role="tab"]')]
               .map((element) => element.getBoundingClientRect())
-              .map((box) => `${box.left},${box.top}`)
+              .map((box) => `${box.left},${box.top},${box.width}`)
               .join(' ');
           }),
         );

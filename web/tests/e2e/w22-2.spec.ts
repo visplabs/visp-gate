@@ -183,18 +183,6 @@ test.describe('W22.2 Approvals', () => {
     await expect(field).toHaveValue('maya');
   });
 
-  test('fast typing in the clusters search keeps every key', async ({
-    page,
-  }) => {
-    await signIn(page);
-    await go(page, '/clusters');
-    const field = page.getByLabel('Search clusters');
-    await expect(field).toBeVisible();
-    await field.pressSequentially('commerce-primary', { delay: 0 });
-    await expect(field).toHaveValue('commerce-primary');
-    await expect(page).toHaveURL(/q=commerce-primary/);
-  });
-
   test('a search starting with "all" keeps every key, typed slowly or fast', async ({
     page,
   }) => {
@@ -258,6 +246,27 @@ test.describe('W22.2 Approvals', () => {
     await expect(page.locator('.ar-row')).toHaveCount(50);
   });
 
+  test('a request that does not load names the tab so', async ({ page }) => {
+    await signIn(page);
+    await go(page, `/approvals?tab=all&id=${id(899999)}`);
+    await expect.poll(() => page.title()).not.toBe('Approvals — visp gate');
+    await expect.poll(() => page.title()).toMatch(/^Request not loaded/);
+  });
+});
+
+test.describe('W22.2 Clusters', () => {
+  test('fast typing in the clusters search keeps every key', async ({
+    page,
+  }) => {
+    await signIn(page);
+    await go(page, '/clusters');
+    const field = page.getByLabel('Search clusters');
+    await expect(field).toBeVisible();
+    await field.pressSequentially('commerce-primary', { delay: 0 });
+    await expect(field).toHaveValue('commerce-primary');
+    await expect(page).toHaveURL(/q=commerce-primary/);
+  });
+
   test('the clusters search keeps a name starting with "all"', async ({
     page,
   }) => {
@@ -298,11 +307,23 @@ test.describe('W22.2 Approvals', () => {
     await expect(none).toBeVisible();
   });
 
-  test('a request that does not load names the tab so', async ({ page }) => {
+  test('"all" for the project in the address is no filter', async ({
+    page,
+  }) => {
     await signIn(page);
-    await go(page, `/approvals?tab=all&id=${id(899999)}`);
-    await expect.poll(() => page.title()).not.toBe('Approvals — visp gate');
-    await expect.poll(() => page.title()).toMatch(/^Request not loaded/);
+    await go(page, '/clusters');
+    const rows = page.getByRole('row', { name: /^Open / });
+    await expect(rows.first()).toBeVisible();
+    const every = await rows.count();
+    const none = page.getByRole('heading', {
+      name: 'No clusters match these filters',
+    });
+    // A project that matches nothing first, so the change is seen.
+    await go(page, `/clusters?project_id=${'0'.repeat(8)}`);
+    await expect(none).toBeVisible();
+    await go(page, '/clusters?project_id=all');
+    await expect(none).toHaveCount(0);
+    await expect(rows).toHaveCount(every);
   });
 });
 

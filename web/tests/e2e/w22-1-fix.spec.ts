@@ -135,7 +135,23 @@ test.describe('W22.1-r1', () => {
     await expect(activity(page).locator('li').first()).toBeVisible({
       timeout: 20_000,
     });
-    await expect(activity(page)).not.toContainText("'Closed account'");
+    // No entry the list links to is a dry run: the history's dry runs,
+    // the preview's among them, are not among the activity's links.
+    const dry = (
+      (await api(page, '/history?kind=dry_run&limit=200')).ok as {
+        items: { id: string }[];
+      }
+    ).items.map((entry) => entry.id);
+    expect(dry.length).toBeGreaterThan(0);
+    const linked = await activity(page)
+      .locator('a[href*="entry="]')
+      .evaluateAll((links) =>
+        links.map((link) =>
+          new URL((link as HTMLAnchorElement).href).searchParams.get('entry'),
+        ),
+      );
+    expect(linked.length).toBeGreaterThan(0);
+    expect(linked.filter((entry) => dry.includes(entry!))).toEqual([]);
     await expect(activity(page).locator('li').first()).not.toContainText(
       'UPDATE · users',
     );

@@ -19,6 +19,7 @@ import {
   ErrorPanel,
   Picker,
   Skeleton,
+  SteadyLabel,
   TabBar,
   SegmentedControl,
 } from '../../components/ui';
@@ -66,7 +67,10 @@ export function Clusters() {
     setView = (value: string) => update('view', value);
   const adding = params.get('add') === 'true',
     setAdding = (value: boolean) => update('add', value ? 'true' : '');
-  const projectId = params.get('project_id');
+  // "all" in the address, typed by hand or from an old bookmark, is no
+  // filter, as for the other filters.
+  const projectId =
+    params.get('project_id') === 'all' ? null : params.get('project_id');
   const searchField = useRef<HTMLInputElement>(null);
   const searchText = useAddressText(search, setSearch);
   const clearFilters = useClearFilters(
@@ -173,7 +177,7 @@ export function Clusters() {
                   value: 'discovered',
                   label: (
                     <span className="inline">
-                      Discovered{' '}
+                      <SteadyLabel>Discovered</SteadyLabel>{' '}
                       <Badge tone="info">
                         {discovered.data?.counts.new ?? '—'}
                       </Badge>

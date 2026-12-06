@@ -123,12 +123,12 @@ change the API and storage schema; migrations run automatically at startup.
   while keeping the link: hidden by the dates or the filters, older than the
   loaded rows, or not in the list.
 - History shows which agent ran a query, as in Approvals ("Agent
-  support-assistant for its owner"), also on a phone before the SQL, and the
-  agent's task under the SQL, cut to the width of its cell. The expanded row
-  says who ran it and gives the whole task. The Who column no longer comes
-  and goes with the rows loaded. The CSV export adds the verdict, a readable
-  status, the error, the task, and the agent as `agent_id` and `agent_name`
-  (empty when the name is not known).
+  support-assistant for its owner"), also on a phone on a line after the
+  SQL, and the agent's task under the SQL, cut to the width of its cell. The
+  expanded row says who ran it and gives the whole task. The Who column no
+  longer comes and goes with the rows loaded. The CSV export adds the
+  verdict, a readable status, the error, the task, and the agent as
+  `agent_id` and `agent_name` (empty when the name is not known).
 - Revoking an agent's token asks first, like revoking a grant or deleting an
   agent, and the question names the agent whose client loses access. A
   paused agent's tokens read Paused, not a green Active, with the reason on
@@ -146,9 +146,9 @@ change the API and storage schema; migrations run automatically at startup.
   control.
   "JSON details" stays on one line.
 - Wording: "1 grant", "1 second", "1 row", "1 unsaved change" and "This
-  change takes effect" in the singular, wherever a count is said; "Your
-  database answers the gate"; the policy review names each setting with its
-  unit instead of "max rows 50 49"; an agent's request says "Your agent …
+  change takes effect" in the singular; "Your database answers the gate";
+  the policy review names each setting with its unit instead of "max rows
+  50 49"; an agent's request says "Your agent …
   asked for this", and "or withdraw it" is said only to the person who can;
   the connect wizard, the new-token dialog and Add cluster describe their
   own buttons and fields. Avatar initials are capitals, from the first and
@@ -254,14 +254,14 @@ change the API and storage schema; migrations run automatically at startup.
   page but not when a page's filter updates its address, is a combobox
   with a list of options that says how many it found (or that it found
   none), and its button is a whole touch target on a phone.
-- Layout: the cluster header no longer moves between the Console tab and
-  the other tabs, at any width, and a page filtered by a cluster keeps its
-  heading in place; the expand chevrons in History stand in one column;
-  cluster names in Agents no longer break inside a word on a phone, and
-  lead to the cluster; search placeholders and the console's cluster picker
-  are not cut, and a field's text too long for it ends in an ellipsis; an
-  empty list in a picker says why (no projects, no clusters, still
-  loading), once; the avatar button has the focus ring of the other
+- Layout: the cluster header no longer moves between the Console tab and the
+  other tabs in a window wider than 600 px, and a page filtered by a cluster
+  keeps its heading in place; the expand chevrons in History stand in one
+  column; cluster names in Agents no longer break inside a word on a phone,
+  and lead to the cluster; search placeholders and the console's cluster
+  picker are not cut, and a field's text too long for it ends in an
+  ellipsis; an empty list in a picker says why (no projects, no clusters,
+  still loading), once; the avatar button has the focus ring of the other
   controls; long SQL lines wrap on a phone.
 - The documentation now says what happens to queued audit events at
   shutdown: the queue has five seconds to drain, and an event not written by
@@ -357,6 +357,31 @@ change the API and storage schema; migrations run automatically at startup.
   demo signs in with an email in any case, as the server does. The
   overview says "No databases" for an agent without any, as the Agents
   list does, and "24 hours" as its sentences do.
+- Smaller fixes in the web console: an approved write that the policy now
+  denies reads a red Blocked in History and on the overview again, and
+  History's opened row says "Tried by" for its person; only one the lowered
+  row limit stopped reads "Not run". A refused login is told by its phrases
+  ("is not permitted to log in", "no pg_hba.conf entry" and the others), so
+  a table named `login_events` is no longer taken for one, and a reason the
+  console does not know with no message no longer points at a message above.
+  On the overview an agent's name and "for …" beside it both stay readable:
+  when one line cannot hold both, "for …" takes a second line, and cut, it
+  ends in an ellipsis and gives its whole text on hover, as an agent
+  session's long first task and an agent's name cut in its badge now do too.
+  A CIDR or pattern that is not valid is marked by a sign and the words "not
+  valid", not by colour alone, and a long one wraps inside its list on a
+  phone. A chosen segment, or a chosen tab in a page's tab strip (Settings,
+  a cluster, Clusters, Approvals), no longer widens and moves the others,
+  also when a count loses its "+" as its view is read to its end; a count
+  that gains a digit may still move the tabs, and the console's query tabs,
+  which are not bold, still move by 1 px. In a window wider than 600 px a
+  page keeps room for a scroll bar, so a cluster's tabs stay put also where
+  scroll bars take room. The Settings tab "Profile and preferences" is
+  "Profile", and so is its item in the user menu. A placeholder too long for
+  its field ends in an ellipsis. On Clusters `project_id=all` in the address
+  is no filter, as "all" is for the other filters. A busy server's words get
+  no full stop after a colon or an ellipsis, and only the word "wait" (not
+  "awaiting") counts as advice to wait.
 
 ## [0.2.4] - 2026-12-06
 

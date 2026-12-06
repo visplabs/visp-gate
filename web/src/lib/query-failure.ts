@@ -117,9 +117,11 @@ function reasonOf(details: unknown): Reason | undefined {
   if (typeof reason !== 'string') return undefined;
   return REASONS.includes(reason) ? (reason as Reason) : 'other';
 }
-/** The database refused the gateway's login: words of a refused password
- * or account, as PostgreSQL and MySQL say them. */
-const REFUSED_LOGIN = /password|authentication|login|access denied/i;
+/** The database refused the gateway's login: a refused password or
+ * account, in PostgreSQL's and MySQL's own phrases (never a single word,
+ * which a table such as "login_events" could hold). */
+const REFUSED_LOGIN =
+  /password authentication failed|authentication failed for user|access denied for user|is not permitted to log in|no pg_hba\.conf entry|password is required|account is locked/i;
 /** The reason an answer without `details.reason` stands for, from the
  * gateway's fixed texts. */
 function reasonOfText(text: string): Reason {
@@ -199,7 +201,9 @@ function upstream(message: string, given: Reason | undefined): QueryFailure {
     case 'other':
       return failed(
         'The query failed',
-        'The gateway gave a reason this console does not know. Its message is above. Run the query again, or check the database’s health.',
+        text
+          ? 'The gateway gave a reason this console does not know. Its message is above. Run the query again, or check the database’s health.'
+          : 'The gateway gave a reason this console does not know, and no message. Run the query again, or check the database’s health.',
         ['run', 'health'],
         text || null,
       );

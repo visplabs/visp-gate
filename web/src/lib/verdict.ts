@@ -80,7 +80,14 @@ export function verdictOfHistory(
 ): GateVerdict | undefined {
   switch (entry.status) {
     case 'blocked':
-      if (entry.kind === 'approved_write') return undefined;
+      // An approved write stopped by the lowered row limit is "Not run"
+      // (lib/history.ts); one the policy denies or the cost limit stops
+      // is Blocked.
+      if (
+        entry.kind === 'approved_write' &&
+        entry.verdict === 'requires_approval'
+      )
+        return undefined;
       return entry.verdict === 'requires_approval' ? 'held' : 'blocked';
     case 'ok':
     case 'running':

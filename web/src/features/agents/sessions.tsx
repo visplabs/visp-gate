@@ -95,7 +95,11 @@ export function SessionList({ agent }: { agent: Agent }) {
                 <td data-label="Refused" className="numeric">
                   {session.refusals.toLocaleString('en')}
                 </td>
-                <td data-label="First task" className="session-task">
+                <td
+                  data-label="First task"
+                  className="session-task"
+                  title={session.first_task ?? undefined}
+                >
                   {session.first_task ?? (
                     <span className="muted">No task given</span>
                   )}

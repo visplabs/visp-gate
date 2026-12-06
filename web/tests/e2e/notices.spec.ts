@@ -755,7 +755,7 @@ test('on a phone the settings tabs do not overlap and a toast does not cover a d
     'General',
     'Notices',
     'Cloud discovery',
-    'Profile and preferences',
+    'Profile',
   ]);
   clean(settings);
   await expect(page.getByRole('tab', { name: 'Notices' })).toHaveAttribute(
@@ -763,7 +763,7 @@ test('on a phone the settings tabs do not overlap and a toast does not cover a d
     'active',
   );
   // The tabs still work, and the other tab bars are clean as well.
-  await page.getByRole('tab', { name: 'Profile and preferences' }).click();
+  await page.getByRole('tab', { name: 'Profile', exact: true }).click();
   await expect(
     page.getByRole('heading', { name: 'Your settings' }),
   ).toBeVisible();

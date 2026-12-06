@@ -39,7 +39,7 @@ export function SettingsPage() {
           { value: 'discovery', label: 'Cloud discovery' },
         ]
       : []),
-    { value: 'preferences', label: 'Profile and preferences' },
+    { value: 'preferences', label: 'Profile' },
   ];
   // The browser tab names the settings tab: "Notices · Settings".
   const label = tabs.find((item) => item.value === tab)?.label;

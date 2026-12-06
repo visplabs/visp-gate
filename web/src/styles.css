@@ -1031,6 +1031,7 @@ td .inline {
   color: var(--muted);
   font-size: var(--text-data);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .tab[data-state='active'] {
   color: var(--ink);
@@ -2039,12 +2040,6 @@ mark {
   min-width: 150px;
 }
 @media (max-width: 768px) {
-  .discovery-status {
-    overflow-x: auto;
-  }
-  .discovery-status .tab {
-    white-space: nowrap;
-  }
   .discovery-test .inline {
     flex-wrap: wrap;
   }
@@ -2116,13 +2111,6 @@ td small {
 }
 .filterbar input {
   min-width: 0;
-}
-.tabs {
-  overflow-x: auto;
-}
-.tab {
-  flex-shrink: 0;
-  white-space: nowrap;
 }
 .safety-panel .issue,
 .analysis-facts,
@@ -2564,6 +2552,15 @@ td small {
 .page {
   min-height: 0;
   overflow: auto;
+}
+/* Where a scroll bar takes room (a desktop window), the room is kept
+   whether or not the page scrolls, so a tab with a longer page does not
+   move the header and tabs. A phone's scroll bar takes none, and its
+   screen keeps its whole width. */
+@media (min-width: 601px) {
+  .page {
+    scrollbar-gutter: stable;
+  }
 }
 .button.button {
   font-family: var(--font-ui);

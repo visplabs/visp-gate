@@ -95,6 +95,33 @@ export function SwitchRow({
     </div>
   );
 }
+/**
+ * A segment's or tab's label that keeps room for its own bold, so the
+ * chosen one, drawn bold, does not widen its column and move the others.
+ * Plain words only; a label with a count gives each part its own (the
+ * count's room changes only when its number of digits does). `room` is
+ * the widest text the label may show, when that is not its own (a count
+ * that may lose its "+"); the words then start at the left of that room.
+ */
+export function SteadyLabel({
+  children,
+  room,
+}: {
+  children: ReactNode;
+  room?: string;
+}) {
+  return typeof children === 'string' ? (
+    <span
+      className="steady-label"
+      data-label={room ?? children}
+      data-room={room === undefined ? undefined : ''}
+    >
+      {children}
+    </span>
+  ) : (
+    <>{children}</>
+  );
+}
 /** View/filter selector; arrow keys move selection and the ink-free surface slides. */
 export function SegmentedControl({
   value,
@@ -150,7 +177,7 @@ export function SegmentedControl({
             )?.focus();
           }}
         >
-          {item.label}
+          <SteadyLabel>{item.label}</SteadyLabel>
         </button>
       ))}
     </div>
@@ -805,7 +832,7 @@ export function TabBar({
       >
         {items.map((item) => (
           <Tabs.Trigger key={item.value} value={item.value} className="tab">
-            {item.label}
+            <SteadyLabel>{item.label}</SteadyLabel>
           </Tabs.Trigger>
         ))}
       </Tabs.List>
@@ -1040,21 +1067,29 @@ export function ChipInput({
   return (
     <Field label={label} hint={help}>
       <div className="chips">
-        {value.map((chip, i) => (
-          <span
-            className={`chip ${validate && !validate(chip) ? 'invalid' : ''}`}
-            key={`${chip}-${i}`}
-          >
-            {chip}
-            <button
-              type="button"
-              aria-label={`Remove ${chip}`}
-              onClick={() => onChange(value.filter((_, index) => i !== index))}
+        {value.map((chip, i) => {
+          const wrong = !!validate && !validate(chip);
+          return (
+            <span
+              className={`chip ${wrong ? 'invalid' : ''}`}
+              key={`${chip}-${i}`}
             >
-              <X size={12} />
-            </button>
-          </span>
-        ))}
+              {/* Marked by a sign and words, not by colour alone. */}
+              {wrong && <AlertCircle size={12} aria-hidden="true" />}
+              {chip}
+              {wrong && <span className="sr-only"> (not valid)</span>}
+              <button
+                type="button"
+                aria-label={`Remove ${chip}`}
+                onClick={() =>
+                  onChange(value.filter((_, index) => i !== index))
+                }
+              >
+                <X size={12} />
+              </button>
+            </span>
+          );
+        })}
         <input
           aria-label={`Add ${label}`}
           aria-invalid={invalid || undefined}

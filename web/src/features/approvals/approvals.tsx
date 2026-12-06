@@ -22,6 +22,7 @@ import {
   Picker,
   RiskMeter,
   Skeleton,
+  SteadyLabel,
   TabBar,
   keepFocus,
 } from '../../components/ui';
@@ -341,10 +342,19 @@ export function ApprovalsPage() {
             value,
             label: (
               <span>
-                {tabLabel(value)}{' '}
+                {/* Words and count each keep room for their bold. With
+                    more requests than the newest fifty, any view's count
+                    may read "N+" until its view is read to its end, as a
+                    chosen view is: then it keeps room for the "+" it may
+                    lose, so choosing moves no tab. With all read, every
+                    count is exact and keeps none. */}
+                <SteadyLabel>{tabLabel(value)}</SteadyLabel>{' '}
                 <span className="muted">
-                  {counts.data || exact ? count : '—'}
-                  {counts.data && !exact ? '+' : ''}
+                  <SteadyLabel
+                    room={counts.data?.next_cursor ? `${count}+` : undefined}
+                  >
+                    {`${counts.data || exact ? count : '—'}${counts.data && !exact ? '+' : ''}`}
+                  </SteadyLabel>
                 </span>
               </span>
             ),
