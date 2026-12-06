@@ -1092,6 +1092,11 @@ td.numeric {
 }
 .date-range-popover {
   width: 280px;
+  /* On a short window the custom range scrolls inside the popover, which
+     never runs past the window's edge. */
+  max-height: var(--radix-popover-content-available-height, 80vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .date-range-presets {
   display: flex;

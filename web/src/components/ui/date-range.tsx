@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { CalendarDays, Check } from 'lucide-react';
 import { Button, Field, FormError } from '.';
@@ -59,7 +59,11 @@ export function DateRange({
       </Popover.Trigger>
       {error && <FormError id={errorId}>{error}</FormError>}
       <Popover.Portal>
-        <Popover.Content className="popover date-range-popover" align="end">
+        <Popover.Content
+          className="popover date-range-popover"
+          align="end"
+          collisionPadding={8}
+        >
           <div className="date-range-presets">
             {[
               { days: 1, label: 'Today' },
@@ -129,8 +133,14 @@ function CustomRange({
   const [partial, setPartial] = useState({ from: false, to: false });
   const [editing, setEditing] = useState<End | null>(null);
   // A year still being typed (0002, 0020, 0202 on the way to 2026) is not
-  // a date yet either.
-  const short = (value: string) => !!value && Number(value.slice(0, 4)) < 1000;
+  // a date yet either, nor one with a fifth digit (20201): a day is
+  // YYYY-MM-DD.
+  const short = (value: string) =>
+    !!value && (value.length !== 10 || Number(value.slice(0, 4)) < 1000);
+  const fields = {
+    from: useRef<HTMLInputElement>(null),
+    to: useRef<HTMLInputElement>(null),
+  };
   const unfinished = {
     from: partial.from || short(draft.from),
     to: partial.to || short(draft.to),
@@ -143,7 +153,14 @@ function CustomRange({
    * leaving the field are read too. */
   const read = (key: End, field: HTMLInputElement) => {
     const next = { ...draft, [key]: field.value };
-    const half = { ...partial, [key]: field.validity.badInput };
+    // The other field is read too: what it holds is its own, and a change
+    // here must not leave its note stale.
+    const other: End = key === 'from' ? 'to' : 'from';
+    const half = {
+      ...partial,
+      [key]: field.validity.badInput,
+      [other]: fields[other].current?.validity.badInput ?? partial[other],
+    };
     if (next[key] !== draft[key]) setDraft(next);
     if (half[key] !== partial[key]) setPartial(half);
     if (half.from || half.to || short(next.from) || short(next.to)) return;
@@ -152,7 +169,12 @@ function CustomRange({
     if (next.from !== from || next.to !== to) onChange(next);
   };
   const field = (key: End) => ({
+    ref: fields[key],
     type: 'date',
+    // Four digits of year at most; the other field's date is not a limit
+    // here (a start after the end is said in words), so typing in one
+    // field never changes what the other one holds.
+    max: '9999-12-31',
     value: draft[key],
     onChange: (event: { currentTarget: HTMLInputElement }) =>
       read(key, event.currentTarget),
@@ -175,10 +197,10 @@ function CustomRange({
   return (
     <div className="date-custom">
       <Field label="From date">
-        <input {...field('from')} max={draft.to || undefined} />
+        <input {...field('from')} />
       </Field>
       <Field label="Through date">
-        <input {...field('to')} min={draft.from || undefined} />
+        <input {...field('to')} />
       </Field>
       {inverted && (
         <FormError id="date-range-error">

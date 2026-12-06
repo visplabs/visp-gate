@@ -25,7 +25,7 @@ import {
 import { AddCluster } from './forms';
 import { ClusterCollection } from './collection';
 import { cloudName, engineName } from '../../lib/cloud';
-import { useClearFilters } from '../../lib/filters';
+import { useAddressText, useClearFilters } from '../../lib/filters';
 const healthOrder = ['down', 'degraded', 'unknown', 'healthy'];
 export function Clusters() {
   const [params, setParams] = useSearchParams();
@@ -46,7 +46,8 @@ export function Clusters() {
       : 'managed';
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(params);
-    if (value === 'all' || value === '') next.delete(key);
+    // "all" is a picker's "no filter"; typed in the search it is a search.
+    if (value === '' || (value === 'all' && key !== 'q')) next.delete(key);
     else next.set(key, value);
     setParams(next, { replace: true });
   };
@@ -67,6 +68,7 @@ export function Clusters() {
     setAdding = (value: boolean) => update('add', value ? 'true' : '');
   const projectId = params.get('project_id');
   const searchField = useRef<HTMLInputElement>(null);
+  const searchText = useAddressText(search, setSearch);
   const clearFilters = useClearFilters(
     ['q', 'environment', 'engine', 'provider', 'health', 'project_id'],
     () => searchField.current,
@@ -193,8 +195,7 @@ export function Clusters() {
                   ref={searchField}
                   aria-label="Search clusters"
                   placeholder="Search name or host…"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  {...searchText}
                 />
               </div>
               <Picker

@@ -8,7 +8,7 @@ import {
 } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Approval, Cluster, Page } from '../../api/types';
-import { request } from '../../api/client';
+import { params, request } from '../../api/client';
 import { useAction, useResource } from '../../lib/query';
 import {
   ActorBadge,
@@ -47,7 +47,7 @@ import { ApprovalResult } from './result';
 import { ChecksSection, StatementSection } from './statement';
 import { nextStep, timelineOf, type Step } from './decision';
 import { useRemembered, useRequestList } from './request-list';
-import { useClearFilters } from '../../lib/filters';
+import { useAddressText, useClearFilters } from '../../lib/filters';
 import { isMissing } from '../../lib/missing';
 import { usePageTitle } from '../../lib/page-title';
 
@@ -89,7 +89,6 @@ export function ApprovalsPage() {
     user = useUser(),
     navigate = useNavigate(),
     location = useLocation();
-  const counts = useResource<Page<Approval>>('/approvals?limit=50');
   const selected = searchParams.get('id');
   // A link that names a request but no view (the Permalink) opens the view
   // that holds it, so its row shows and is selected.
@@ -121,7 +120,9 @@ export function ApprovalsPage() {
     { push = false }: { push?: boolean } = {},
   ) => {
     const next = new URLSearchParams(searchParams);
-    if (!value || (value === 'all' && key !== 'tab')) next.delete(key);
+    // "all" is a picker's "no filter"; typed in the search it is a search.
+    if (!value || (value === 'all' && key !== 'tab' && key !== 'q'))
+      next.delete(key);
     else next.set(key, value);
     // The step that opens a request from the list says so, and keeps
     // saying so while that step is rewritten in place.
@@ -137,6 +138,21 @@ export function ApprovalsPage() {
       update('id', value, { push: !!value && narrow });
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
   const clusterId = clusterFilter === 'all' ? undefined : clusterFilter;
+  // The newest fifty of every view, of the chosen cluster, read again as
+  // the lists are: a decision made elsewhere moves the counts too.
+  const counts = useResource<Page<Approval>>(
+    `/approvals${params({ cluster_id: clusterId, limit: 50 })}`,
+    true,
+    5000,
+  );
+  // The open request as last read: a decision made here counts at once,
+  // also for a request older than the newest fifty.
+  const opened = useQuery({
+    queryKey: ['api', `/approvals/${selected}`],
+    queryFn: ({ signal }) =>
+      request<Approval>(`/approvals/${selected}`, { signal }),
+    enabled: false,
+  }).data;
   const query = useRequestList(tab, clusterId);
   const loaded = useMemo(() => query.data ?? [], [query.data]);
   const inTab = useMemo(
@@ -154,8 +170,9 @@ export function ApprovalsPage() {
     const byId = new Map<string, Approval>();
     for (const item of [...(counts.data?.items ?? []), ...loaded])
       byId.set(item.id, item);
+    if (opened && opened.id === selected) byId.set(opened.id, opened);
     return [...byId.values()];
-  }, [counts.data, loaded]);
+  }, [counts.data, loaded, opened, selected]);
   const known = useRemembered(fresh);
   // With a cluster chosen, the counts and the matches are that cluster's.
   const inCluster = (item: Approval) =>
@@ -198,6 +215,7 @@ export function ApprovalsPage() {
     </Button>
   );
   const searchField = useRef<HTMLInputElement>(null);
+  const searchText = useAddressText(typed, (text) => update('q', text));
   const clearFilters = useClearFilters(
     ['q', 'cluster_id'],
     () => searchField.current,
@@ -212,14 +230,24 @@ export function ApprovalsPage() {
   // to another tab). Focus never falls to the page.
   const returnTo = useRef<string | null>(null);
   const listPane = useRef<HTMLDivElement>(null);
+  // The request a step back is already closing: the address says so only
+  // once the browser has gone back, and a second close before then would
+  // go back again, off the page.
+  const closing = useRef<string | null>(null);
+  useEffect(() => {
+    closing.current = null;
+  }, [selected]);
   const back = () => {
+    if (closing.current !== null && closing.current === selected) return;
     returnTo.current = selected;
     // Opened from this list: go back the step that opened it, so Back in
     // the browser does not open it again. Only that step knows the list
     // is the one before it: a request reached another way (a link, the
     // Permalink) is closed in place.
-    if (openedFromList(location.state) && view === 'detail') navigate(-1);
-    else setSelected(null);
+    if (openedFromList(location.state) && view === 'detail') {
+      closing.current = selected;
+      navigate(-1);
+    } else setSelected(null);
   };
   // On a narrow screen the request is a sheet over the list: Escape closes
   // it, as it closes the other sheets, unless a dialog or menu is open.
@@ -281,8 +309,7 @@ export function ApprovalsPage() {
             aria-label="Search loaded approvals"
             placeholder="Search requests"
             type="search"
-            value={typed}
-            onChange={(event) => update('q', event.target.value)}
+            {...searchText}
           />
           <Picker
             label="Approval cluster"
@@ -332,7 +359,7 @@ export function ApprovalsPage() {
                   ? 'Requests are unavailable.'
                   : `${
                       search
-                        ? `${items.length} of ${inTab.length} match “${search}”`
+                        ? `${items.length} of ${inTab.length} ${items.length === 1 ? 'matches' : 'match'} “${search}”`
                         : `${inTab.length} ${inTab.length === 1 ? 'request' : 'requests'}`
                     }${query.hasNextPage ? ` in the ${loaded.length} loaded` : ''}`}
             </p>
@@ -369,6 +396,9 @@ export function ApprovalsPage() {
                       {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
                     </Button>
                     {showInAll}
+                    {filtered && (
+                      <Button onClick={clearFilters}>Clear filters</Button>
+                    )}
                   </>
                 }
               />
@@ -376,7 +406,12 @@ export function ApprovalsPage() {
               <Empty
                 title={`No requests in ${tabLabel(tab)} match “${search}”`}
                 description={`${elsewhere} ${elsewhere === 1 ? 'request matches' : 'requests match'} in other views.`}
-                action={showInAll}
+                action={
+                  <>
+                    {showInAll}
+                    <Button onClick={clearFilters}>Clear filters</Button>
+                  </>
+                }
               />
             ) : items.length === 0 && filtered ? (
               <Empty
@@ -430,7 +465,12 @@ export function ApprovalsPage() {
               <Button
                 className="ar-more"
                 disabled={query.isFetchingNextPage}
-                onClick={() => void query.fetchNextPage()}
+                onClick={(event) => {
+                  // After the last page it goes: the focus stays in the
+                  // pane, never on the page.
+                  keepFocus(event.currentTarget);
+                  void query.fetchNextPage();
+                }}
               >
                 {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
               </Button>
@@ -586,7 +626,13 @@ function ApprovalDetail({
       query.state.data?.status === 'executing' ? 2000 : false,
   });
   // The request on its own names the tab: "Request 3f2a91c0 · Approvals".
-  usePageTitle(approval.data ? `Request ${id.slice(0, 8)} · Approvals` : null);
+  usePageTitle(
+    approval.data
+      ? `Request ${id.slice(0, 8)} · Approvals`
+      : approval.error
+        ? 'Request not loaded · Approvals'
+        : null,
+  );
   const user = useUser();
   // Re-render once at the moment of expiry so review/execute controls are
   // withdrawn on time; the visible countdown lives in <ExpiryNotice />.

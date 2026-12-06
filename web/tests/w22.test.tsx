@@ -8,6 +8,7 @@ import { ApiError } from '../src/api/errors';
 import type {
   AgentStep,
   Approval,
+  AuditIntegrity,
   HistoryEntry,
   Policy,
   QueryResult,
@@ -23,6 +24,7 @@ import { analyzeDemo, preflightDemo } from '../src/api/mock-guard';
 import { lastQueried } from '../src/features/clusters/collection';
 import { policySummary } from '../src/lib/policy';
 import { matchingOf } from '../src/lib/utils';
+import { actionScope, integrityView } from '../src/lib/audit';
 
 const entry = (fields: Partial<HistoryEntry>): HistoryEntry => ({
   id: 'h1',
@@ -347,5 +349,38 @@ describe('W22.1 counts of matching rows are formatted on both sides', () => {
     expect(matchingOf(1, 1, 'loaded event')).toBe(
       '1 matching of 1 loaded event',
     );
+  });
+});
+
+describe('W22.2 Audit wording', () => {
+  it('says nothing about all events before any are loaded', () => {
+    const note = actionScope(
+      { text: 'approval', prefix: true },
+      { more: false, linked: false, actor: null, loaded: false },
+    );
+    expect(note).not.toContain('all events');
+    expect(note).toContain('Actions that start with “approval”');
+  });
+  it('one row sealed with another key is "it", not "them"', () => {
+    const view = integrityView({
+      head: null,
+      key_id: 'k',
+      sealed: 3,
+      unsealed: 0,
+      oldest_unsealed_at: null,
+      oldest_unsealed_seconds: null,
+      verification: {
+        status: 'partial',
+        checked_at: '2026-11-21T10:01:00Z',
+        key_id: 'k',
+        links: 3,
+        verified: 2,
+        unverifiable: [{ key_id: 'old', first_position: 1, last_position: 1 }],
+        problem: null,
+        running: null,
+      },
+    } as unknown as AuditIntegrity);
+    expect(view.notes[0]).toContain('1 row of 3 was sealed');
+    expect(view.notes[0]).toContain('Check it with that key');
   });
 });

@@ -99,7 +99,7 @@ export function integrityView(integrity: AuditIntegrity): IntegrityView {
   const foreign = unverifiableRows(verification.unverifiable);
   if (verification.status === 'partial')
     notes.push(
-      `${rows(foreign)} of ${count(verification.links)} ${foreign === 1 ? 'was' : 'were'} sealed with another master key and cannot be checked with the current one. Check them with that key and the verify-audit command.`,
+      `${rows(foreign)} of ${count(verification.links)} ${foreign === 1 ? 'was' : 'were'} sealed with another master key and cannot be checked with the current one. Check ${foreign === 1 ? 'it' : 'them'} with that key and the verify-audit command.`,
     );
   const problem = verification.problem
     ? {
@@ -320,10 +320,19 @@ export function actionNames(seen: readonly string[]) {
  * named, because the events of the others are not in the list. */
 export function actionScope(
   filter: { text: string; prefix: boolean; server?: string },
-  list: { more: boolean; linked: boolean; actor: string | null },
+  list: {
+    more: boolean;
+    linked: boolean;
+    actor: string | null;
+    /** False while the first page loads or after it failed: how far the
+     * events go is not known yet. */
+    loaded?: boolean;
+  },
 ) {
   const by = list.actor ? ` by ${list.actor}` : '';
   if (filter.prefix) {
+    if (list.loaded === false)
+      return ` Actions that start with “${filter.text}”${by}.`;
     const start = ` Actions that start with “${filter.text}”, among`;
     if (list.more)
       return `${start} the loaded events${by} only: load more to look further.`;

@@ -88,7 +88,7 @@ export function DiscoveredResources() {
     setFilters((filters) => ({ ...filters, [key]: value }));
   const debouncedQ = useDebounced(filters.q.trim());
   const q = filters.q.trim() ? debouncedQ : '';
-  const path = `/discovery/resources${params({ ...Object.fromEntries(Object.entries({ ...filters, q }).map(([key, value]) => [key, value === 'all' ? '' : value])), limit: 20 })}`;
+  const path = `/discovery/resources${params({ ...Object.fromEntries(Object.entries({ ...filters, q }).map(([key, value]) => [key, value === 'all' && key !== 'q' ? '' : value])), limit: 20 })}`;
   const query = useDiscoveryPages<DiscoveredResource, ResourcePage>(path);
   const counts = query.data?.pages[0]?.counts;
   return (

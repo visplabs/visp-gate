@@ -780,7 +780,7 @@ test('D17: approval search reads the SQL as it is shown', async ({ page }) => {
   // Stored as status = 'paused' and shown so: spacing does not matter.
   await search.fill("status='paused'");
   await expect(page.locator('.ar-count')).toHaveText(
-    /^[1-9]\d* of \d+ match “status='paused'”$/,
+    /^[1-9]\d* of \d+ match(?:es)? “status='paused'”$/,
   );
   // The requester's email is searched too.
   await search.fill('member@visp.dev');
@@ -1029,7 +1029,7 @@ test('D17: spaces alone are not a search', async ({ page }) => {
   await expect(count).toHaveText(all!);
   // Spaces around the words are not part of them.
   await search.fill(' Cancel subscription 5 ');
-  await expect(count).toHaveText(/^1 of \d+ match “Cancel subscription 5”$/);
+  await expect(count).toHaveText(/^1 of \d+ matches “Cancel subscription 5”$/);
 });
 
 /** Sixty newer requests, all waiting: every seeded one is past the first page. */
@@ -1073,7 +1073,7 @@ test('D17: beyond the first 50, a search with no match here offers to load more'
   await loadMore(page).click();
   await expect(page.locator(`#row-${EXECUTED}`)).toBeVisible();
   await expect(page.locator('.ar-count')).toHaveText(
-    /^[1-9]\d* of \d+ match “UPDATE”$/,
+    /^[1-9]\d* of \d+ match(?:es)? “UPDATE”$/,
   );
   // The button went with the empty state: the focus is on the list's pane.
   await expect(page.locator('.ar-list-pane')).toBeFocused();
@@ -3685,6 +3685,15 @@ for (const [width, height] of [
       await detail.locator('.ar-title').focus();
       for (let step = 0; step < 45; step++) {
         await page.keyboard.press(key);
+        // A key typed at a text field: one of the list's filters would
+        // take it and change the address.
+        if (
+          await page.evaluate(
+            () =>
+              (document.activeElement as HTMLInputElement)?.type === 'search',
+          )
+        )
+          await page.keyboard.type('z');
         stops.push(
           await page.evaluate(() => {
             const at = document.activeElement;

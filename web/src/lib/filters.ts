@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 /**
@@ -24,4 +25,33 @@ export function useClearFilters(
 /** Focus `focus` once the list has drawn again. */
 export function focusSoon(focus: () => HTMLElement | null | undefined) {
   requestAnimationFrame(() => focus()?.focus());
+}
+
+/**
+ * A text field whose value lives in the address (a search). The field
+ * keeps its own text, so keys typed faster than the address comes back
+ * are not undone by an older address; a change of the address from
+ * elsewhere (Back, a link, Clear filters) is put into the field.
+ */
+export function useAddressText(
+  inAddress: string,
+  write: (text: string) => void,
+) {
+  const [text, setText] = useState(inAddress);
+  // What the field wrote and has not seen come back yet.
+  const wrote = useRef<string[]>([]);
+  useEffect(() => {
+    const own = wrote.current.lastIndexOf(inAddress);
+    wrote.current = own < 0 ? [] : wrote.current.slice(own + 1);
+    if (own < 0) setText(inAddress);
+  }, [inAddress]);
+  return {
+    value: text,
+    onChange: (event: { target: { value: string } }) => {
+      const next = event.target.value;
+      setText(next);
+      wrote.current.push(next);
+      write(next);
+    },
+  };
 }

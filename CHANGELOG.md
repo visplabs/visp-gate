@@ -291,6 +291,17 @@ change the API and storage schema; migrations run automatically at startup.
   name no longer widens the Who column, Load more and a failed Try again
   no longer move the focus or the screen, and a Ctrl-click on "Link to
   query" no longer stops a later link from opening its query.
+- Approvals: the counts on the views are those of the chosen cluster,
+  follow a decision made elsewhere within seconds, and move at once after
+  you decide an old request; fast typing in the search (also on Clusters)
+  keeps every key; one match reads "1 of 4 matches"; an empty search offers
+  Clear filters; two quick closes of a request on a phone stay on
+  Approvals; the last Load more keeps the focus in the list; a request
+  that does not load names the browser tab so. Audit: the filter note no
+  longer speaks of all events while loading, a leading space typed in the
+  action filter goes, and "Check it" is said of one row. The custom date
+  range no longer drops a five-digit year or the other half-typed date,
+  and fits a short window.
 - One time policy: every date and time in the console is written the same
   way on every page, in English whatever the browser's language, in the
   browser's time zone (or UTC, from Preferences), 24-hour, with the zone

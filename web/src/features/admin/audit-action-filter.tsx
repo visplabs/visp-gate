@@ -12,6 +12,7 @@ export function ActionFilter({
   names,
   onType,
   onPick,
+  onLeave,
   describedBy,
 }: {
   value: string;
@@ -19,6 +20,8 @@ export function ActionFilter({
   names: readonly string[];
   onType: (text: string) => void;
   onPick: (name: string) => void;
+  /** The focus left the field. */
+  onLeave?: () => void;
   describedBy?: string;
 }) {
   const id = useId();
@@ -74,6 +77,7 @@ export function ActionFilter({
         onBlur={() => {
           setOpen(false);
           setActive(-1);
+          onLeave?.();
         }}
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {

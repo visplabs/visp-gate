@@ -273,6 +273,9 @@ export function AuditPage() {
             setActionInput(name);
             setAction('action', name);
           }}
+          // Spaces around the text are not part of the filter: once the
+          // field is left, it shows what is filtered.
+          onLeave={() => setActionInput((text) => text.trim())}
           describedBy="audit-action-help"
         />
         <Picker
@@ -312,6 +315,7 @@ export function AuditPage() {
             : `${matchingOf(items.length, loaded.length, 'loaded event')}. Export includes these rows only.`}
         <span id="audit-action-help">
           {actionScope(actionFilter, {
+            loaded: !!query.data,
             more: query.hasNextPage,
             linked: !!searchParams.get('cursor'),
             actor:
