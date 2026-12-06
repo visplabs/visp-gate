@@ -1079,6 +1079,21 @@ td.numeric {
 .login-subtitle {
   margin-bottom: 32px;
 }
+/* The alert keeps the fields' 16px on both sides (the button adds its
+   own 8px). */
+.login-card .form-error {
+  margin-bottom: 8px;
+}
+/* A time's exact words are for a screen reader: a copied row reads as it
+   is seen. */
+.moment-detail {
+  user-select: none;
+}
+/* The full stop between a paused token's two sentences is for a screen
+   reader; a copied row reads as it is seen. */
+.agent-token-why > .sr-only {
+  user-select: none;
+}
 .demo-note {
   background: transparent;
   border: 0;

@@ -1,5 +1,5 @@
 import { modifierLabel } from '../../lib/platform';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Badge,
@@ -26,10 +26,10 @@ import {
 import { VERDICTS } from '../../lib/verdict';
 import { useToast } from './toast';
 import { BrandMark } from './brand';
+import { usePageTitle } from '../../lib/page-title';
 export function KitchenSink() {
-  useEffect(() => {
-    document.title = 'Components — visp gate';
-  }, []);
+  // Named as every page is: through the shell.
+  usePageTitle('Components');
   const [params] = useSearchParams(),
     [enabled, setEnabled] = useState(true),
     [modal, setModal] = useState(false),

@@ -16,6 +16,7 @@ import {
   Skeleton,
   TabBar,
   SwitchRow,
+  FormError,
 } from '../../components/ui';
 import { isCidr } from '../../lib/utils';
 type Network = { allowed_cidrs: string[]; trust_proxy_headers: boolean };
@@ -120,9 +121,9 @@ function NetworkForm({ original }: { original: Network }) {
           would lock out your current IP.
         </div>
         {invalid && (
-          <p className="error-text" role="alert">
+          <FormError>
             Remove or correct the highlighted CIDRs before saving.
-          </p>
+          </FormError>
         )}
         <Button
           variant="primary"

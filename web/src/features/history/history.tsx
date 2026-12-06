@@ -37,7 +37,7 @@ import {
 import { RelativeTime, useToday } from '../../components/ui/time';
 import { download, latencyText, matchingOf } from '../../lib/utils';
 import { statementSummary } from '../../lib/activity';
-import { dayKey, dayLabel, zoneDates } from '../../lib/time';
+import { dayKey, dayLabel, noonOf, zoneDates } from '../../lib/time';
 import { SqlPreview } from '../../components/ui/sql-preview';
 import { useClearFilters } from '../../lib/filters';
 /** Who ran a row: an agent for its owner, or a person ("You" for oneself),
@@ -698,7 +698,7 @@ export function HistoryPage() {
         />
       </div>
       <p className="loaded-note" role="status" tabIndex={-1} ref={count}>
-        {zoneDates()} ·{' '}
+        {zoneDates(undefined, noonOf(from))} ·{' '}
         {query.isPending
           ? 'Loading queries…'
           : !query.data

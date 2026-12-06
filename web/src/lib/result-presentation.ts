@@ -35,8 +35,10 @@ export function presentCell(value: unknown, column: Column) {
 export function sampleWidths(result: QueryResult): number[] {
   return result.columns.map((column, index) => {
     if (/uuid/i.test(column.type_name)) return 172;
-    // "2026-12-05 03:08:00 GMT+5:30" whole.
-    if (/timestamp|datetime|^date$/i.test(column.type_name)) return 244;
+    // The longest time the console writes, whole: microseconds and a zone
+    // such as "GMT+10:30" ("2026-12-05 03:08:00.123456 GMT+10:30").
+    if (/timestamp|datetime/i.test(column.type_name)) return 284;
+    if (/^date$/i.test(column.type_name)) return 244;
     if (/json/i.test(column.type_name)) return 224;
     const length = Math.max(
       column.name.length + 5,

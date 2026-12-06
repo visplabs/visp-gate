@@ -3,9 +3,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { request, json } from '../api/client';
 import type { User } from '../api/types';
 import { useUser } from '../features/auth/session';
-import { Button, Field, Modal } from './ui';
+import { Button, Field, FormError, Modal } from './ui';
 import { loginMessage } from '../lib/utils';
-import { rememberConsolePage } from '../lib/page-title';
+import { holdConsolePage, rememberConsolePage } from '../lib/page-title';
 /** Reauthenticates the same identity without unloading the current route or editor. */
 export function SessionRecovery() {
   const user = useUser(),
@@ -20,6 +20,7 @@ export function SessionRecovery() {
     const expire = () => {
         setExpired(true);
         rememberConsolePage(null);
+        holdConsolePage(true);
       },
       unreachable = () => setOffline(true);
     window.addEventListener('vda:session-expired', expire);
@@ -27,6 +28,8 @@ export function SessionRecovery() {
     return () => {
       window.removeEventListener('vda:session-expired', expire);
       window.removeEventListener('vda:unreachable', unreachable);
+      // Signed out from here: a new session remembers its pages again.
+      holdConsolePage(false);
     };
   }, []);
   useEffect(() => {
@@ -95,6 +98,7 @@ export function SessionRecovery() {
               }
               cache.setQueryData(['api', '/auth/me'], value);
               const { pathname, search, hash } = window.location;
+              holdConsolePage(false);
               rememberConsolePage(`${pathname}${search}${hash}`);
               setExpired(false);
               void cache.invalidateQueries();
@@ -116,11 +120,7 @@ export function SessionRecovery() {
               autoComplete="current-password"
             />
           </Field>
-          {error && (
-            <p className="error-text" role="alert">
-              {error}
-            </p>
-          )}
+          {error && <FormError>{error}</FormError>}
           <div className="dialog-actions">
             <Button type="submit" variant="primary" disabled={busy}>
               {busy ? 'Signing in…' : 'Resume session'}

@@ -13,12 +13,12 @@ export type TokenState = 'Active' | 'Expired' | 'Revoked';
 export const tokenState = (
   token: Pick<AgentToken, 'revoked_at' | 'expires_at'>,
   now = Date.now(),
-): TokenState =>
-  token.revoked_at
-    ? 'Revoked'
-    : Date.parse(token.expires_at) <= now
-      ? 'Expired'
-      : 'Active';
+): TokenState => {
+  if (token.revoked_at) return 'Revoked';
+  // An expiry that is not a time cannot be said to have passed.
+  const ends = instant(token.expires_at);
+  return ends !== null && ends <= now ? 'Expired' : 'Active';
+};
 
 /** The newest use of any of the agent's tokens, when the server sent one. */
 export const lastActive = (agent: Pick<Agent, 'tokens'>) =>
@@ -66,8 +66,11 @@ export function activeTokens(
   const live = agent.tokens.filter(
     (token) => tokenState(token, now) === 'Active',
   );
+  // A token whose expiry is not a time has no countdown, and does not hide
+  // the countdown of the others.
   const soonest = live
     .map((token) => token.expires_at)
-    .sort((a, b) => (instant(a) ?? 0) - (instant(b) ?? 0))[0];
+    .filter((at) => instant(at) !== null)
+    .sort((a, b) => instant(a)! - instant(b)!)[0];
   return { count: live.length, endsAt: soonest };
 }

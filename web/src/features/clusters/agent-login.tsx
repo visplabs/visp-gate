@@ -14,6 +14,7 @@ import {
 } from '../../components/ui';
 import { useToast } from '../../components/ui/toast';
 import { RelativeTime } from '../../components/ui/time';
+import { instant } from '../../lib/time';
 import { useCopy } from '../../lib/clipboard';
 import { message } from '../../lib/utils';
 
@@ -97,7 +98,9 @@ export function AgentLoginPage({ cluster }: { cluster: Cluster }) {
             </Badge>
             <strong className="identifier">{login.username}</strong>
             <span className="muted">
-              {login.checked_at ? (
+              {login.checked_at && instant(login.checked_at) === null ? (
+                'Check time unknown'
+              ) : login.checked_at ? (
                 <>
                   Checked <RelativeTime value={login.checked_at} sentence />
                 </>

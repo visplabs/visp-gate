@@ -402,8 +402,12 @@ export function createMockTransport({
       : {};
     validateText(body);
     if (resource === 'auth' && id === 'login') {
+      // As the server: the email is trimmed and compared in lower case.
+      const email = String(body.email ?? '')
+        .trim()
+        .toLowerCase();
       const user = state.users.find(
-        (user) => user.email === body.email && !user.disabled,
+        (user) => user.email === email && !user.disabled,
       );
       if (!user || passwords.get(user.id) !== body.password)
         fail('unauthenticated', 'Email or password is incorrect.', 401);
@@ -500,13 +504,13 @@ export function createMockTransport({
       admin();
       if (method === 'GET') return { items: state.users };
       if (method === 'POST') {
-        // The server compares emails without case, as it stores them.
-        const email = String(body.email).toLowerCase();
-        if (state.users.some((user) => user.email.toLowerCase() === email))
+        // The server stores an email trimmed and in lower case.
+        const email = String(body.email).trim().toLowerCase();
+        if (state.users.some((user) => user.email === email))
           fail('conflict', 'Email already exists.', 409);
         const user: User = {
           id: crypto.randomUUID(),
-          email: String(body.email),
+          email,
           name: String(body.name),
           org_role: body.org_role === 'admin' ? 'admin' : 'member',
           disabled: false,

@@ -3,6 +3,7 @@
 // Pure functions of what the API sends; the screen only lays them out.
 import type { Analysis, Approval, Issue, RowSample } from '../../api/types';
 import { sqlParts } from '../../lib/activity';
+import { pastMoment } from '../../lib/approval-presentation';
 import {
   APPROVED_NOT_RUN,
   verdictOfApproval,
@@ -283,7 +284,9 @@ export type Step = {
   note?: string | null;
 };
 
-/** One timeline of a request: asked, previewed, reviewed, run, receipt. */
+/** One timeline of a request: asked, previewed, reviewed, run, receipt.
+ * A step's time is left out when it is not a real time or not yet come
+ * ("Ran Jan 1, 2099" cannot be), as on the request's row and header. */
 export function timelineOf(
   approval: Pick<
     Approval,
@@ -299,6 +302,7 @@ export function timelineOf(
     | 'expires_at'
   >,
   live: boolean,
+  now = Date.now(),
 ): Step[] {
   const { status, preview } = approval;
   const open = (status === 'pending' || status === 'approved') && live;
@@ -306,7 +310,7 @@ export function timelineOf(
     key: 'asked',
     label: 'Asked',
     state: 'done',
-    at: approval.created_at,
+    at: pastMoment(approval.created_at, now),
     by: approval.agent
       ? `Agent ${approval.agent.name} for ${approval.requester.name}`
       : approval.requester.name,
@@ -345,7 +349,7 @@ export function timelineOf(
       key: 'review',
       label: 'Rejected',
       state: 'ended',
-      at: approval.reviewed_at,
+      at: pastMoment(approval.reviewed_at, now),
       by: approval.reviewer?.name,
       note: approval.review_note,
     };
@@ -354,7 +358,7 @@ export function timelineOf(
       key: 'review',
       label: 'Approved',
       state: 'done',
-      at: approval.reviewed_at,
+      at: pastMoment(approval.reviewed_at, now),
       by: approval.reviewer?.name,
       note: approval.review_note,
     };
@@ -370,7 +374,7 @@ export function timelineOf(
       key: 'review',
       label: 'Expired',
       state: 'ended',
-      at: approval.expires_at,
+      at: pastMoment(approval.expires_at, now),
       text: 'Nobody reviewed it in time. It will not run.',
     };
   else
@@ -385,7 +389,7 @@ export function timelineOf(
     key: 'run',
     label: 'Expired',
     state: 'ended',
-    at: approval.expires_at,
+    at: pastMoment(approval.expires_at, now),
     text: 'It was not run in time. It will not run.',
   };
   let run: Step;
@@ -395,7 +399,7 @@ export function timelineOf(
         key: 'run',
         label: 'Ran',
         state: 'done',
-        at: approval.executed_at,
+        at: pastMoment(approval.executed_at, now),
       };
       break;
     case 'executing':
@@ -411,7 +415,7 @@ export function timelineOf(
         key: 'run',
         label: 'Failed',
         state: 'ended',
-        at: approval.executed_at,
+        at: pastMoment(approval.executed_at, now),
       };
       break;
     case 'approved':

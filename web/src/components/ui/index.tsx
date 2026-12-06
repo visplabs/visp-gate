@@ -17,6 +17,7 @@ import {
   Component,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   isValidElement,
@@ -302,7 +303,9 @@ export function Modal({
             // hides): the dialog's own way back, or the page, unless the
             // page has already placed the focus itself.
             const gone =
-              !element?.isConnected || element.getClientRects().length === 0;
+              !element?.isConnected ||
+              element.getClientRects().length === 0 ||
+              getComputedStyle(element).visibility === 'hidden';
             const active = document.activeElement;
             if (
               gone &&
@@ -351,13 +354,18 @@ export function Modal({
     </Dialog.Root>
   );
 }
-// A control that is only `aria-disabled` (busy) keeps focus by design: it
-// says it is busy and ignores clicks, but it can still be focused.
+// A control that can take the focus: on the page, not disabled, drawn, and
+// not hidden. A hidden one (the phone's closed sidebar is
+// `visibility: hidden`, moved aside) still has a box, but the browser
+// refuses it the focus, which would then fall to the page. A control that
+// is only `aria-disabled` (busy) keeps focus by design: it says it is busy
+// and ignores clicks, but it can still be focused.
 const usable = (element: HTMLElement | null): element is HTMLElement =>
   !!element &&
   element.isConnected &&
   !element.matches(':disabled') &&
-  element.getClientRects().length > 0;
+  element.getClientRects().length > 0 &&
+  getComputedStyle(element).visibility !== 'hidden';
 /**
  * Give focus back to the control that opened a dialog. The action the dialog
  * confirmed may then remove or disable that control (a request that was
@@ -680,16 +688,37 @@ export function Tip({
   text,
   children,
   steady,
+  said,
 }: {
   text: string;
   children: ReactNode;
   /** Stays open while its trigger has the focus, also when the page or a
    * table scrolls to show it (a tab stop below the fold or off to the side
-   * on a phone); Escape, leaving it or blur closes it. */
+   * on a phone); Escape, leaving it, blur or another tip opening closes
+   * it. */
   steady?: boolean;
+  /** The trigger's own words already say the tip's text to a screen
+   * reader: the tip is for the eyes only, so it is not heard twice. */
+  said?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const dismissed = useRef(false);
+  const shown = useRef(false);
+  useLayoutEffect(() => {
+    shown.current = open;
+  });
+  // One tip at a time: one shown for the focus gives way to one opened by
+  // the pointer (it opens again when the focus comes back).
+  useEffect(() => {
+    if (!steady) return;
+    const other = () => {
+      if (!shown.current) return;
+      dismissed.current = true;
+      setOpen(false);
+    };
+    document.addEventListener('tooltip.open', other);
+    return () => document.removeEventListener('tooltip.open', other);
+  }, [steady]);
   // The trigger is the child (asChild), whatever element it is.
   const trigger = useRef<HTMLButtonElement | null>(null);
   const state = steady
@@ -713,6 +742,7 @@ export function Tip({
       <Tooltip.Trigger
         asChild
         ref={trigger}
+        {...(said ? { 'aria-describedby': undefined } : {})}
         onFocus={(event) => {
           dismissed.current = false;
           // Radix skips opening when the event is already handled.

@@ -41,10 +41,6 @@ export function rememberProject(user: string | undefined, project: string) {
   }
   listeners.forEach((listener) => listener());
 }
-/** Forget this person's choice (they log out). */
-export const forgetProject = (user: string | undefined) =>
-  rememberProject(user, 'all');
-
 /** This person's remembered project, or `all` when none was chosen or the
  * project is gone (or not one this person can see). */
 export function useRememberedProject() {

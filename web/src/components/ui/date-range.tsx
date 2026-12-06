@@ -7,6 +7,7 @@ import {
   datePreset,
   chosenZone,
   isDay,
+  noonOf,
   zoneDates,
 } from '../../lib/time';
 /** The date range an address asks for (`from`, `to`). Anyone can write an
@@ -215,7 +216,9 @@ function CustomRange({
           yet, so the range has not changed. Finish it or clear it.
         </p>
       )}
-      <p className="muted">{zoneDates()} · loaded records only</p>
+      <p className="muted">
+        {zoneDates(undefined, noonOf(from))} · loaded records only
+      </p>
       {/* A range that is not applied cannot be closed as if it were. */}
       <Button onClick={onDone} disabled={inverted || waiting}>
         Done

@@ -21,6 +21,7 @@ import {
   Skeleton,
   EnvBadge,
   Badge,
+  FormError,
 } from '../../components/ui';
 import {
   DateRange,
@@ -29,7 +30,7 @@ import {
 } from '../../components/ui/date-range';
 import { DateTime, RelativeTime, useToday } from '../../components/ui/time';
 import { csvCell, download, matchingOf, message } from '../../lib/utils';
-import { dayKey, dayLabel, zoneDates } from '../../lib/time';
+import { dayKey, dayLabel, noonOf, zoneDates } from '../../lib/time';
 import {
   actionNames,
   actionScope,
@@ -307,7 +308,7 @@ export function AuditPage() {
         />
       </div>
       <p className="loaded-note" role="status">
-        {zoneDates()} ·{' '}
+        {zoneDates(undefined, noonOf(from))} ·{' '}
         {query.isPending
           ? 'Loading events…'
           : !query.data
@@ -503,10 +504,10 @@ function Integrity() {
           Reading the state of the hash chain…
         </p>
       ) : integrity.error || !view ? (
-        <p className="error-text" role="alert">
+        <FormError>
           The state of the hash chain could not be read.{' '}
           {message(integrity.error)}
-        </p>
+        </FormError>
       ) : view.problem ? (
         <div className="callout danger integrity-broken" role="alert">
           <AlertTriangle size={18} aria-hidden="true" />

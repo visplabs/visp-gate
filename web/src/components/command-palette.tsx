@@ -165,7 +165,7 @@ export function CommandPalette({
           autoFocus
           role="combobox"
           aria-label="Search pages and clusters"
-          aria-expanded="true"
+          aria-expanded={items.length > 0}
           aria-autocomplete="list"
           aria-controls="command-results"
           aria-activedescendant={
@@ -186,9 +186,12 @@ export function CommandPalette({
                   items.length) %
                 Math.max(1, items.length);
               setCursor(next);
-              document
-                .getElementById(`command-${next}`)
-                ?.scrollIntoView({ block: 'nearest' });
+              // Back at the first: its group's name shows too.
+              const option = document.getElementById(`command-${next}`);
+              (next === 0
+                ? (option?.parentElement?.firstElementChild ?? option)
+                : option
+              )?.scrollIntoView({ block: 'nearest' });
             }
             if (event.key === 'Enter') {
               event.preventDefault();
@@ -203,7 +206,8 @@ export function CommandPalette({
         {items.length ? counted(items.length, 'result') : 'No matches.'}
       </p>
       {items.length === 0 && (
-        <p className="muted command-empty">
+        // Said once, by the status above.
+        <p className="muted command-empty" aria-hidden="true">
           No matches. Try a page or cluster name.
         </p>
       )}

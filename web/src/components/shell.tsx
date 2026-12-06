@@ -35,7 +35,7 @@ import { SessionRecovery } from './session-recovery';
 import { PopoverLayerContext } from '../lib/popover-layer';
 import { PageTitleContext, rememberConsolePage } from '../lib/page-title';
 import { useMedia } from '../lib/media';
-import { modifierLabel } from '../lib/platform';
+import { isApplePlatform, modifierLabel } from '../lib/platform';
 import { initials } from '../lib/utils';
 import { clusterListPath } from '../lib/workspace';
 import {
@@ -133,7 +133,10 @@ export function Shell() {
         event.target instanceof Element &&
         !!event.target.closest('[role="listbox"]:not(#command-results)');
       if (mobileOpen || dialog || list) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      // The shortcut's own modifier: on a Mac, Ctrl K belongs to the text
+      // field (it deletes to the end of the line).
+      const modifier = isApplePlatform() ? event.metaKey : event.ctrlKey;
+      if (modifier && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setCommand((value) => !value);
       }
@@ -142,7 +145,9 @@ export function Shell() {
         !(
           event.target instanceof HTMLElement &&
           (event.target.matches('input,textarea,select') ||
-            event.target.isContentEditable)
+            event.target.isContentEditable ||
+            // Not over the open palette (its Close button has the focus).
+            !!event.target.closest('.palette-dialog'))
         )
       ) {
         event.preventDefault();

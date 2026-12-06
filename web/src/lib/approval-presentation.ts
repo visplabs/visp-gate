@@ -1,5 +1,6 @@
 // Plain words for approval requests, their previews and their receipts.
 import type { Approval, Preview, ReceiptCheck, RowSample } from '../api/types';
+import { instant } from './time';
 
 /** "Asked by agent support-assistant for Jordan Lee". A deleted agent keeps its name. */
 export function agentLabel(approval: Pick<Approval, 'agent' | 'requester'>) {
@@ -206,12 +207,15 @@ export const awaitsAction = (approval: Pick<Approval, 'status'>) =>
   approval.status === 'pending' || approval.status === 'approved';
 
 /** How a request that can no longer run ended, and when; null when there is
- * nothing to add to its status (running, withdrawn) or the time is unknown. */
+ * nothing to add to its status (running, withdrawn), or the time is unknown,
+ * not a time, or ahead of the clock (an end cannot be in the future: "Ran
+ * Jan 1, 2099", "Expired in 2 min" would only confuse). */
 export function endedAt(
   approval: Pick<
     Approval,
     'status' | 'executed_at' | 'reviewed_at' | 'expires_at'
   >,
+  now = Date.now(),
 ): { label: string; at: string } | null {
   const ended = {
     executed: ['Ran', approval.executed_at],
@@ -223,7 +227,31 @@ export function endedAt(
     approval.status in ended
       ? ended[approval.status as keyof typeof ended]
       : null;
-  return entry?.[1] ? { label: entry[0], at: entry[1] } : null;
+  const at = pastMoment(entry?.[1], now);
+  if (!entry || !at) return null;
+  return { label: entry[0], at };
+}
+
+/** `value` when it is a real time that has come, else undefined: what has
+ * happened cannot have happened at no time, or later than now. A minute of
+ * difference between the clocks is allowed. */
+export function pastMoment(
+  value: string | null | undefined,
+  now = Date.now(),
+): string | undefined {
+  const at = instant(value);
+  return value && at !== null && at <= now + 60_000 ? value : undefined;
+}
+
+/** What a screen reader is told about a request's expiry without asking:
+ * only when it matters (under 5 minutes left, expired). The words change
+ * only then, so each is said once. */
+export function expiryNews(expiresAt: string, now = Date.now()): string {
+  const at = instant(expiresAt);
+  if (at === null) return '';
+  if (at <= now) return 'This request has expired.';
+  if (at - now < 5 * 60_000) return 'Less than 5 minutes left on this request.';
+  return '';
 }
 
 /** The first and last eight characters of a digest. */

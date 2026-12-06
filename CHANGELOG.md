@@ -333,6 +333,30 @@ change the API and storage schema; migrations run automatically at startup.
   and one row with a broken time no longer replaces all of History or the
   audit log with "Invalid time value". The Health tab says how long ago
   its check ran, as the agent login does.
+- Shell and shared pieces: on a Mac only ⌘ K opens the command palette
+  (Ctrl K stays the text field's); "?" over the open palette no longer
+  opens the shortcuts; with no match the palette says "No matches" once
+  and no longer says its list is open, and going round to the first
+  result shows its group's name. A dialog opened from a sidebar link that
+  a narrower window then hides gives the focus back to a control or the
+  page heading. Back or Forward while the session-expired dialog is open no
+  longer changes the page the next sign-in returns to. A focused time is
+  heard once, one time tip shows at a time, a list's clock times (an
+  agent session's steps) show their whole moment on focus as other times
+  do, and a copied row no longer carries the hidden words. A time just
+  over a minute ahead reads "In 1 min"; a date filter names the zone as
+  its rows do ("EDT" for a July filter); a request's end that is not a
+  real time or is in the future is no longer said ("Ran Jan 1, 2099"), on
+  its row, in its header or in its timeline, and a check time that is not
+  a real time reads "Check time unknown". A request's countdown is no
+  longer read out every minute: a screen reader hears when under 5
+  minutes remain and when it expires. A console result's time column
+  shows a whole time with microseconds and a zone such as "GMT+5:30". The
+  sign-in alert sits 16 px from the fields on both sides and gives the
+  server's advice once ("Too many login attempts; try again later."); the
+  demo signs in with an email in any case, as the server does. The
+  overview says "No databases" for an agent without any, as the Agents
+  list does, and "24 hours" as its sentences do.
 
 ## [0.2.4] - 2026-12-06
 

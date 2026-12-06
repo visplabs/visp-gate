@@ -34,7 +34,7 @@ export type GateTile = {
   verdict: GateVerdict;
   count: number;
   /** The time the count covers, said on the tile. */
-  window: '24 h' | 'Now';
+  window: '24 hours' | 'Now';
   /** One line under the number, in the users' words. */
   meaning: string;
   /** Where the matching list is. */
@@ -60,7 +60,7 @@ export function gateTiles(data: Overview): GateTile[] {
     {
       verdict: 'allowed',
       count: allowed,
-      window: '24 h',
+      window: '24 hours',
       meaning: allowed
         ? 'let through, and did not fail'
         : 'Nothing ran in 24 hours',
@@ -84,7 +84,7 @@ export function gateTiles(data: Overview): GateTile[] {
     {
       verdict: 'blocked',
       count: data.blocked_24h,
-      window: '24 h',
+      window: '24 hours',
       meaning: data.blocked_24h
         ? 'stopped by the guard'
         : 'Nothing blocked in 24 hours',

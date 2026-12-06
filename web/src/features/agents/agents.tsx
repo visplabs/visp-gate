@@ -21,7 +21,12 @@ import {
   VerdictChip,
 } from '../../components/ui';
 import { CloudLabel } from '../../components/ui/cluster-heading';
-import { DateTime, Moment, RelativeTime } from '../../components/ui/time';
+import {
+  DateTime,
+  Moment,
+  RelativeTime,
+  useNow,
+} from '../../components/ui/time';
 import { timeLeft } from '../../lib/time';
 import { counted } from '../../lib/utils';
 import { useUser } from '../auth/session';
@@ -234,9 +239,11 @@ function AgentRow({
   agent: Agent;
   clusters: Map<string, Cluster>;
 }) {
-  const tokens = activeTokens(agent);
+  // The countdown moves with the clock, as the others do.
+  const now = useNow();
+  const tokens = activeTokens(agent, now);
   // Within a week, how long the first token has left.
-  const left = tokens.endsAt && timeLeft(tokens.endsAt, Date.now(), 7);
+  const left = tokens.endsAt && timeLeft(tokens.endsAt, now, 7);
   const used = lastActive(agent);
   return (
     <tr>
@@ -723,6 +730,8 @@ function Tokens({
                         {shownState(state)}
                         {agent.paused && state === 'Active' && (
                           <span className="agent-token-why">
+                            {/* Two sentences to a screen reader too. */}
+                            <span className="sr-only">. </span>
                             Refused until the agent is resumed.
                           </span>
                         )}

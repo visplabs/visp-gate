@@ -112,7 +112,7 @@ describe('E21: relative times', () => {
   it('the future never reads "Just now"', () => {
     // Seconds ahead is the gateway's clock running ahead of the browser's.
     expect(relativeTime(ahead(5_000), now)).toBe('Just now');
-    expect(relativeTime(ahead(90_000), now)).toBe('In 2 min');
+    expect(relativeTime(ahead(90_000), now)).toBe('In 1 min');
     expect(relativeTime(ahead(2 * HOUR), now)).toBe('In 2 hr');
     expect(relativeTime(ahead(2 * HOUR + 5 * MIN), now)).toBe('In 2 hr 5 min');
     expect(relativeTime(ahead(3 * DAY), now)).toBe('In 3 days');

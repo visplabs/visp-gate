@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
+import * as Tooltip from '@radix-ui/react-tooltip';
 import type { AgentStep, Cluster } from '../src/api/types';
 import {
   approvalText,
@@ -173,7 +174,10 @@ describe('a step of the trail', () => {
   ) =>
     renderToStaticMarkup(
       <MemoryRouter>
-        <StepRow step={s} cluster={cluster} approval={approval} />
+        {/* A step's time shows its whole moment in a tip. */}
+        <Tooltip.Provider>
+          <StepRow step={s} cluster={cluster} approval={approval} />
+        </Tooltip.Provider>
       </MemoryRouter>,
     );
   it('marks a refused step with its verdict, why and the exact words the agent read', () => {

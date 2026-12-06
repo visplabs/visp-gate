@@ -754,13 +754,19 @@ describe('D30: audit targets and time values', () => {
     expect(b).toMatch(/^2026-11-0[23] \d{2}:\d{2}:32 /);
     // Short and compact offsets read the same as long ones.
     expect(timeValue('2026-11-20 19:58:32.099966+00')).toBe(
-      timeValue('2026-11-20T19:58:32Z'),
+      timeValue('2026-11-20T19:58:32.099966Z'),
     );
     expect(timeValue('2026-11-21 01:28:32+0530')).toBe(
       timeValue('2026-11-20T19:58:32Z'),
     );
-    // Without a zone: its own clock, the fraction trimmed.
-    expect(timeValue('2026-11-20 19:58:32.099966')).toBe('2026-11-20 19:58:32');
+    // Without a zone: its own clock, with its fraction of a second (W23:
+    // two values a fraction apart do not read the same).
+    expect(timeValue('2026-11-20 19:58:32.099966')).toBe(
+      '2026-11-20 19:58:32.099966',
+    );
+    expect(timeValue('2026-11-20 19:58:32.5+00')).not.toBe(
+      timeValue('2026-11-20 19:58:32.1+00'),
+    );
     // Not a real date: shown as sent.
     expect(timeValue('2026-02-30T10:00:00Z')).toBeNull();
     expect(timeValue('2026-02-30 10:00:00')).toBeNull();

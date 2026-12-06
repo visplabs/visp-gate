@@ -3855,7 +3855,10 @@ test('D30: a time in the approval preview reads whole, with the value as sent at
   expect(shown).not.toMatch(/T\d{2}:\d{2}:\d{2}/);
   // ...but every part of it: the year and the seconds.
   const time = changes.locator('time').first();
-  await expect(time).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+/);
+  // The fraction of a second as sent, when there is one.
+  await expect(time).toHaveText(
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? \S+/,
+  );
   // The value as sent is a focus away.
   const sent = (await time.getAttribute('datetime'))!;
   await time.focus();
@@ -5235,7 +5238,8 @@ test.describe('E14 E21: times in New York, the day summer time begins', () => {
     await signIn(page);
     await go(page, '/history');
     await expect(page.locator('.loaded-note')).toContainText(
-      'Dates in your time zone (GMT-5)',
+      // Named as the rows name it.
+      'Dates in your time zone (EST)',
     );
     // The newest rows are minutes old; then last evening; two are from
     // the day before, which needs no year in the year it is.
@@ -5330,7 +5334,7 @@ test('E21: one row with a bad time does not take History down', async ({
     `if (value?.items?.length > 3) value = { ...value, items: value.items.map((item, i) =>
       i === 1 ? { ...item, created_at: 'not a time' }
       : i === 2 ? { ...item, created_at: '' }
-      : i === 3 ? { ...item, created_at: new Date(Date.now() + 2 * 3600000 + 60000).toISOString() }
+      : i === 3 ? { ...item, created_at: new Date(Date.now() + 2 * 3600000 + 90000).toISOString() }
       : item) };`,
   );
   await signIn(page);

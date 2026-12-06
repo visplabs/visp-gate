@@ -26,7 +26,12 @@ import {
   keepFocus,
 } from '../../components/ui';
 import { useUser } from '../auth/session';
-import { DateTime, ExpiryTime, RelativeTime } from '../../components/ui/time';
+import {
+  DateTime,
+  ExpiryTime,
+  RelativeTime,
+  useNow,
+} from '../../components/ui/time';
 import { message } from '../../lib/utils';
 import { useMedia, useWidth } from '../../lib/media';
 import { RequestState } from './request-state';
@@ -37,6 +42,7 @@ import {
   matchesSearch,
   boundText,
   endedAt,
+  expiryNews,
   isEffectChanged,
   needsPreview,
   whatHappened,
@@ -597,10 +603,18 @@ function RequestEnd({ approval, id }: { approval: Approval; id: string }) {
 }
 
 function ExpiryNotice({ expiresAt }: { expiresAt: string }) {
+  const now = useNow(1000);
+  // The countdown ticks on screen and is read on demand; it is not a live
+  // region, or a screen reader would hear it every minute.
   return (
-    <span className="approval-expiry" role="status">
-      <ExpiryTime value={expiresAt} every={1000} />
-    </span>
+    <>
+      <span className="approval-expiry">
+        <ExpiryTime value={expiresAt} every={1000} />
+      </span>
+      <span className="sr-only" role="status">
+        {expiryNews(expiresAt, now)}
+      </span>
+    </>
   );
 }
 
@@ -911,14 +925,20 @@ function Decision({
             <span className="muted">
               Asked <RelativeTime value={data.created_at} sentence />
             </span>
-            <span className="ar-sep" aria-hidden="true" />
+            {/* A separator only before something. */}
             {awaitsAction(data) ? (
-              <ExpiryNotice expiresAt={data.expires_at} />
+              <>
+                <span className="ar-sep" aria-hidden="true" />
+                <ExpiryNotice expiresAt={data.expires_at} />
+              </>
             ) : (
               ended && (
-                <span className="approval-expiry">
-                  {ended.label} <DateTime value={ended.at} />
-                </span>
+                <>
+                  <span className="ar-sep" aria-hidden="true" />
+                  <span className="approval-expiry">
+                    {ended.label} <DateTime value={ended.at} />
+                  </span>
+                </>
               )
             )}
           </p>

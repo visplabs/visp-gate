@@ -20,10 +20,19 @@ export function usePageTitle(title: string | null) {
 /** The session key of the console page this browser tab showed last. */
 const LAST_CONSOLE_PAGE = 'vda.lastPage';
 
+/** While the session has expired and nobody has signed in again, a move
+ * of the page (Back, Forward) is not remembered: whoever signs in next may
+ * be someone else. */
+let held = false;
+export function holdConsolePage(hold: boolean) {
+  held = hold;
+}
+
 /** Records `path` as the console page this tab shows. Null forgets it: the
  * session has ended, and the next person to sign in in this tab must not be
  * sent to the page the last one was on. */
 export function rememberConsolePage(path: string | null) {
+  if (path !== null && held) return;
   try {
     if (path === null) sessionStorage.removeItem(LAST_CONSOLE_PAGE);
     else sessionStorage.setItem(LAST_CONSOLE_PAGE, path);

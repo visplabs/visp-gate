@@ -285,6 +285,12 @@ Each kind of time has one form, the same on every page:
   and always for an expiry, a last sign-in or a creation.
 - **Units** are "min", "hr" and "day"/"days", in every relative time and
   countdown; a count of hours is never written as "720h 0m".
+- **Rounding**: a countdown rounds up to the next minute ("Expires in 2
+  min" from 61 s), so it never says less time is left than there is. A
+  moment ahead rounds down to the minute ("In 1 min" from 61 s to 119 s)
+  and keeps its minutes ("In 1 hr 59 min"); a moment in the past rounds
+  down to its largest unit ("1 hr ago" for 1 hr 59 min). Within a minute
+  either way is "Just now".
 - **A relative time keeps its exact time at hand** ("Dec 5, 2026, 03:08:15
   GMT+5:30"). It is in the time's text for a screen reader, after the
   words. On the page the time is a tab stop and shows the exact time in a

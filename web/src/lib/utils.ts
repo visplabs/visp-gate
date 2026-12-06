@@ -20,12 +20,19 @@ export function matchingOf(
 export function counted(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 }
+/** Text that ends as a sentence does. */
+const sentence = (text: string) =>
+  /[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`;
 export function message(error: unknown): string {
   if (
     error instanceof ApiError &&
     (error.code === 'busy' || error.code === 'rate_limited')
   )
-    return `${error.message} Wait a moment before trying again.`;
+    // The server may already say when ("Too many login attempts; try
+    // again later"): the advice is given once.
+    return /try again|wait/i.test(error.message)
+      ? sentence(error.message)
+      : `${sentence(error.message)} Wait a moment before trying again.`;
   // fetch() rejects with a TypeError when the gateway cannot be reached;
   // its own words ("Failed to fetch") mean nothing to a person.
   if (

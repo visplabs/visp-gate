@@ -195,9 +195,14 @@ export function formatClock(
 }
 
 /** How long until a moment `ms` away: "45 min", "2 hr 5 min", "3 days";
- * `null` past a month, where a date says it better. */
-function span(ms: number): string | null {
-  const minutes = Math.max(1, Math.ceil(ms / MINUTE));
+ * `null` past a month, where a date says it better. A countdown rounds up
+ * to the next minute (`up`: "Expires in 2 min" from 61 s), so it never
+ * says less time is left than there is. A moment ahead rounds down to the
+ * minute ("In 1 min" from 61 s to 119 s) and keeps its minutes ("In 1 hr
+ * 59 min"), where one in the past keeps only its largest unit ("1 hr ago"
+ * for 1 hr 59 min). */
+function span(ms: number, up = true): string | null {
+  const minutes = Math.max(1, (up ? Math.ceil : Math.floor)(ms / MINUTE));
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60),
     rest = minutes % 60;
@@ -234,7 +239,7 @@ export function relativeTime(
   // Less than a minute ahead is the difference between the server's clock
   // and this browser's: now. Further ahead is never "Just now".
   if (at > now + SKEW) {
-    const until = span(at - now);
+    const until = span(at - now, false);
     return until ? words(`In ${until}`) : date();
   }
   const seconds = Math.floor((now - at) / 1000);
@@ -322,6 +327,12 @@ export function dayLabel(
     'UTC',
   ).format(Date.parse(`${day}T12:00:00Z`));
 }
+/** Noon of a calendar day (`YYYY-MM-DD`) in this browser's zone, or now:
+ * the moment whose zone name a filter of that day is said in. */
+export const noonOf = (day: string | undefined): number => {
+  const at = day ? Date.parse(`${day}T12:00:00`) : NaN;
+  return Number.isFinite(at) ? at : Date.now();
+};
 /** The last `days` calendar days, through today, in `zone`. */
 export function datePreset(
   days: number,
@@ -332,13 +343,18 @@ export function datePreset(
   return { from: shiftDay(to, -days + 1), to };
 }
 /** Words for the zone dates are in, said next to a date filter, with the
- * zone named ("GMT+5:30"). */
-export const zoneDates = (zone = chosenZone(), now = new Date()) => {
+ * zone named as the rows name it ("GMT+5:30", "EST"), on the day `on` (the
+ * first day of a filter): a July filter is in summer time. */
+export const zoneDates = (
+  zone = chosenZone(),
+  on: Date | number = new Date(),
+) => {
   if (zone === 'UTC') return 'UTC dates';
   const offset = new Intl.DateTimeFormat(LOCALE, {
-    timeZoneName: 'shortOffset',
+    timeZone: zone,
+    timeZoneName: 'short',
   })
-    .formatToParts(now)
+    .formatToParts(on)
     .find((part) => part.type === 'timeZoneName')?.value;
   return offset
     ? `Dates in your time zone (${offset})`
@@ -348,14 +364,15 @@ export const zoneDates = (zone = chosenZone(), now = new Date()) => {
 /** A timestamp with its zone, as databases send it
  * (`2026-11-20 19:58:32.099966+00`). */
 const ZONED =
-  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}(?::?\d{2})?)$/;
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}(?::?\d{2})?)$/;
 /** A timestamp without a zone (`timestamp without time zone`). */
-const LOCAL = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?$/;
+const LOCAL = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/;
 /**
  * A time as a database value, in a row of data (the console's results, an
  * approval's preview): `2026-11-02 19:58:32 UTC`, every part shown (year,
- * seconds) so two different values never read the same, in the chosen
- * zone; a time without a zone keeps its own clock, without the fraction.
+ * seconds, and the fraction of a second as sent) so two different values
+ * never read the same, in the chosen zone; a time without a zone keeps its
+ * own clock.
  * `null` when the value is not a real time (`2026-02-30`, which a parser
  * would roll over to March): it is then shown as sent.
  */
@@ -364,7 +381,7 @@ export function timeValue(value: string): string | null {
   if (local) return validDay(value) ? local[1]!.replace('T', ' ') : null;
   const zoned = ZONED.exec(value);
   if (!zoned) return null;
-  const [, y, mo, d, h, mi, s = '00', zone] = zoned;
+  const [, y, mo, d, h, mi, s = '00', fraction = '', zone] = zoned;
   // `+00` and `+0530` are read the same everywhere as `+00:00`, `+05:30`.
   const digits = zone === 'Z' ? '0000' : zone!.slice(1).replace(':', '');
   const offset =
@@ -385,7 +402,7 @@ export function timeValue(value: string): string | null {
       .formatToParts(at)
       .map((part) => [part.type, part.value]),
   );
-  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${parts.timeZoneName}`;
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}${fraction} ${parts.timeZoneName}`;
 }
 /** A date and time without a zone that exists on the calendar. */
 function validDay(value: string) {

@@ -108,7 +108,12 @@ function AgentRow({
             <EnvBadge environment={only.environment} />
           </span>
         ) : (
-          <span>{counted(agent.cluster_ids.length, 'database')}</span>
+          <span>
+            {/* As the Agents list says it. */}
+            {agent.cluster_ids.length
+              ? counted(agent.cluster_ids.length, 'database')
+              : 'No databases'}
+          </span>
         )}
         <span className="ov-owner">{levelText[agent.max_level]}</span>
       </div>

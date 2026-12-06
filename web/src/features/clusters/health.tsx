@@ -2,6 +2,7 @@ import type { Health, Cluster } from '../../api/types';
 import { useAction, useResource } from '../../lib/query';
 import { Button, ErrorPanel, HealthBadge, Skeleton } from '../../components/ui';
 import { RelativeTime } from '../../components/ui/time';
+import { instant } from '../../lib/time';
 import { tlsFailureHint } from '../../lib/tls';
 type HealthResponse = {
   current: Health;
@@ -56,7 +57,9 @@ export function HealthPage({ cluster }: { cluster: Cluster }) {
           <span className="muted">Current status</span>
           <HealthBadge status={current.status} latency={current.latency_ms} />
           <small>
-            {current.checked_at ? (
+            {current.checked_at && instant(current.checked_at) === null ? (
+              'Check time unknown'
+            ) : current.checked_at ? (
               <>
                 Checked <RelativeTime value={current.checked_at} sentence />
               </>

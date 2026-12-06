@@ -59,7 +59,8 @@ export function Moment({
   const words = (
     <>
       {text}
-      <span className="sr-only"> ({detail})</span>
+      {/* Not copied with the words: a copied row reads as it is seen. */}
+      <span className="sr-only moment-detail"> ({detail})</span>
     </>
   );
   if (inControl)
@@ -68,8 +69,10 @@ export function Moment({
         {words}
       </time>
     );
+  // The words hold the detail for a screen reader: the tip is not heard
+  // again.
   return (
-    <Tip text={detail} steady>
+    <Tip text={detail} steady said>
       <time dateTime={value} tabIndex={0}>
         {words}
       </time>
@@ -111,14 +114,11 @@ export function ExpiryTime({
   return <Moment value={value} text={text} inControl={inControl} />;
 }
 /** The time of day, for events listed under a heading that already gives
- * the day and the zone; the whole moment on hover. */
+ * the day and the zone; the whole moment on focus and hover, as for a
+ * relative time. */
 export function ClockTime({ value }: { value: string }) {
   if (instant(value) === null) return <>{formatClock(value)}</>;
-  return (
-    <time dateTime={value} title={formatExact(value)}>
-      {formatClock(value)}
-    </time>
-  );
+  return <Moment value={value} text={formatClock(value)} />;
 }
 /** A date and time in full: "Dec 5, 03:08 GMT+5:30", with the year when
  * it is not this year, or always (`year="always"`: an expiry, a sign-in, a

@@ -64,10 +64,20 @@ describe('hardened safety and errors', () => {
         ),
       ),
     ).toBe('Text contains prohibited control characters');
-    for (const code of ['busy', 'rate_limited'])
-      expect(message(new ApiError(code, 'Try again later', 429))).toContain(
-        'Wait a moment',
+    for (const code of ['busy', 'rate_limited']) {
+      // The server's own advice is given once, as a sentence.
+      expect(message(new ApiError(code, 'Try again later', 429))).toBe(
+        'Try again later.',
       );
+      expect(
+        message(
+          new ApiError(code, 'Too many login attempts; try again later', 429),
+        ),
+      ).toBe('Too many login attempts; try again later.');
+      expect(message(new ApiError(code, 'The gateway is busy', 503))).toBe(
+        'The gateway is busy. Wait a moment before trying again.',
+      );
+    }
     expect(
       loginMessage(
         new ApiError(

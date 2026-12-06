@@ -20,14 +20,14 @@ test('the gate tiles say their window, and each number is the list it opens', as
   const tiles = gate(page).getByRole('link');
   await expect(tiles).toHaveCount(3);
   await expect(tiles.nth(0)).toContainText('Allowed');
-  await expect(tiles.nth(0)).toContainText('24 h');
+  await expect(tiles.nth(0)).toContainText('24 hours');
   await expect(tiles.nth(0)).toContainText('28');
   await expect(tiles.nth(0)).toContainText('let through, and did not fail');
   await expect(tiles.nth(1)).toContainText('Held');
   await expect(tiles.nth(1)).toContainText('Now');
   await expect(tiles.nth(1)).toContainText('7');
   await expect(tiles.nth(2)).toContainText('Blocked');
-  await expect(tiles.nth(2)).toContainText('24 h');
+  await expect(tiles.nth(2)).toContainText('24 hours');
   await expect(tiles.nth(2)).toContainText('6');
   // No tile claims to hold another: Held is now, Blocked is 24 hours.
   await expect(gate(page)).not.toContainText('included');
