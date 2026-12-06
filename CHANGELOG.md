@@ -102,7 +102,15 @@ change the API and storage schema; migrations run automatically at startup.
   answers 409 when the person has signed in or anything records them
   (queries, requests, reviews, audit events, agents), and such an account
   can still only be disabled, as before. Nobody can delete their own
-  account, so the last administrator stays.
+  account, so the last administrator stays. `DELETE /users/:id` now
+  refuses any query other than one `permanent=true` or `permanent=false`
+  with 400 (`?x=1` used to be ignored), so a mistyped flag such as
+  `?Permanent=true` never disables the account instead.
+- The audit events `user.create`, `user.update` and `user.disable` record
+  the person's `email` in `details`, so the audit log still names a person
+  after the account is deleted. Older events, which recorded none, are
+  named by the email of another loaded event about the same person, such
+  as its `user.delete`.
 
 ### Fixed
 

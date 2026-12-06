@@ -30,6 +30,7 @@ export function UsersPage() {
       params.get('add') === 'true' ? 'new' : null,
     ),
     [disable, setDisable] = useState<User | null>(null),
+    [doomed, setDoomed] = useState<User | null>(null),
     [search, setSearch] = useState('');
   const searchField = useRef<HTMLInputElement>(null);
   const filtered = useMemo(() => {
@@ -41,6 +42,7 @@ export function UsersPage() {
     );
   }, [query.data, search]);
   const remove = useAction('User disabled and sessions revoked');
+  const erase = useAction('User deleted');
   return (
     <>
       <div className="page-heading">
@@ -142,6 +144,21 @@ export function UsersPage() {
                               },
                             ]
                           : []),
+                        // Only an account that never signed in can go for
+                        // good (the server also checks it left no trace).
+                        ...(user.last_login_at === null &&
+                        user.id !== current?.id
+                          ? [
+                              {
+                                label: 'Delete user',
+                                danger: true,
+                                onSelect: () => {
+                                  erase.reset();
+                                  setDoomed(user);
+                                },
+                              },
+                            ]
+                          : []),
                       ]}
                     />
                   </td>
@@ -186,6 +203,34 @@ export function UsersPage() {
           remove.mutate(
             { path: `/users/${disable?.id}`, method: 'DELETE' },
             { onSuccess: () => setDisable(null) },
+          )
+        }
+      />
+      <Confirm
+        open={!!doomed}
+        onOpenChange={(open) => {
+          if (!open) setDoomed(null);
+        }}
+        title={`Delete ${doomed?.name ?? 'this user'}?`}
+        confirmLabel="Delete user"
+        busyLabel="Deleting…"
+        description={`${doomed?.name} (${doomed?.email}) has never signed in. The account and its access are removed for good; this cannot be undone.`}
+        // Busy until it closes: deleted, it waits for the list to be read
+        // again, and the account is already gone.
+        busy={erase.isPending || erase.isSuccess}
+        danger
+        returnFocusTo={() => searchField.current}
+        onConfirm={() =>
+          erase.mutate(
+            {
+              path: `/users/${doomed?.id}?permanent=true`,
+              method: 'DELETE',
+            },
+            {
+              // Closed once the list no longer has the row, so the focus
+              // goes to the search field, not to a menu that is gone.
+              onSuccess: () => void query.refetch().then(() => setDoomed(null)),
+            },
           )
         }
       />

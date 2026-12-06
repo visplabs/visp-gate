@@ -36,6 +36,7 @@ import {
   actionScope,
   auditActionFilter,
   auditTarget,
+  recordedEmails,
   type TargetNames,
   auditSummary,
   integrityView,
@@ -210,8 +211,9 @@ export function AuditPage() {
       cluster: new Map(clusters.data?.items.map((c) => [c.id, c.name])),
       user: new Map(users.data?.items.map((u) => [u.id, u.email])),
       agent: new Map(agents.data?.items.map((a) => [a.id, a.name])),
+      recordedUser: recordedEmails(loaded),
     }),
-    [clusters.data, users.data, agents.data],
+    [clusters.data, users.data, agents.data, loaded],
   );
   const exportRows = () =>
     download(

@@ -736,6 +736,33 @@ describe('D30: audit targets and time values', () => {
       href: '/users',
     });
     expect(of('user', 'u9999999-0000').label).toBe('User u9999999');
+    // A deleted user (E24): the email its event recorded, no link.
+    expect(of('user', 'u9999999-0000', { email: 'riley@visp.dev' })).toEqual({
+      label: 'riley@visp.dev',
+      title: 'u9999999-0000',
+    });
+    // An older event about them recorded no email (the server wrote `{}`
+    // before): the email another loaded event recorded names them.
+    const known: TargetNames = {
+      ...names,
+      recordedUser: new Map([['u9999999-0000', 'riley@visp.dev']]),
+    };
+    expect(
+      auditTarget(
+        { target_type: 'user', target_id: 'u9999999-0000', details: {} },
+        known,
+      ),
+    ).toEqual({ label: 'riley@visp.dev', title: 'u9999999-0000' });
+    // A person still in the list keeps the link.
+    expect(
+      auditTarget(
+        { target_type: 'user', target_id: 'u1000000-0000', details: {} },
+        {
+          ...known,
+          recordedUser: new Map([['u1000000-0000', 'other@visp.dev']]),
+        },
+      ),
+    ).toMatchObject({ label: 'ana@visp.dev', href: '/users' });
     expect(of('approval', 'r1234567-89ab')).toEqual({
       label: 'Request r1234567',
       href: '/approvals?id=r1234567-89ab',

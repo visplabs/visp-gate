@@ -30,6 +30,17 @@ const fail = (
 const required = <T>(value: T | undefined): T =>
   value ?? fail('not_found', 'This item no longer exists.', 404);
 /** A session-isolated, in-memory implementation of the v1 contract. */
+/** The query of `DELETE /users/:id`, read as the server reads it: no query
+ * disables; `permanent=true` or `permanent=false`, given once and alone;
+ * anything else is refused, so a mistyped flag never disables. */
+function deleteForGood(query: URLSearchParams) {
+  const keys = [...query.keys()];
+  if (keys.length === 0) return false;
+  const value = query.get('permanent');
+  if (keys.length !== 1 || (value !== 'true' && value !== 'false'))
+    fail('validation', 'Invalid query parameters');
+  return value === 'true';
+}
 export function createMockTransport({
   delay = 180,
   // A new agent token gets its first call this long after it is made, so the
@@ -412,6 +423,8 @@ export function createMockTransport({
       if (!user || passwords.get(user.id) !== body.password)
         fail('unauthenticated', 'Email or password is incorrect.', 401);
       session = user;
+      // As the server: signing in is recorded on the account.
+      if (session) session.last_login_at = now();
       return { user };
     }
     if (!session || session.disabled)
@@ -525,9 +538,49 @@ export function createMockTransport({
         return user;
       }
       const user = required(state.users.find((user) => user.id === id));
+      if (method === 'DELETE' && deleteForGood(url.searchParams)) {
+        // As the server: only an account that never signed in and that
+        // nothing records goes; anyone else can only be disabled.
+        if (user.id === actor.id)
+          fail('validation', 'Cannot delete your own account');
+        const recorded =
+          state.history.some(
+            (entry) =>
+              entry.user_id === user.id || entry.executed_by === user.id,
+          ) ||
+          state.approvals.some(
+            (approval) =>
+              approval.requester.id === user.id ||
+              approval.reviewer?.id === user.id,
+          ) ||
+          state.audit.some((event) => event.actor?.id === user.id);
+        if (user.last_login_at)
+          fail(
+            'conflict',
+            'This person has signed in, so the account can only be disabled.',
+            409,
+          );
+        if (recorded)
+          fail(
+            'conflict',
+            'This account has history, so it can only be disabled.',
+            409,
+          );
+        const grants = state.grants.filter((g) => g.user.id === user.id);
+        state.grants = state.grants.filter((g) => g.user.id !== user.id);
+        state.users = state.users.filter((other) => other.id !== user.id);
+        passwords.delete(user.id);
+        audit('user.delete', 'user', user.id, {
+          email: user.email,
+          name: user.name,
+          org_role: user.org_role,
+          grants_removed: grants.length,
+        });
+        return undefined;
+      }
       if (method === 'DELETE') {
         user.disabled = true;
-        audit('user.disable', 'user', user.id, {});
+        audit('user.disable', 'user', user.id, { email: user.email });
         return undefined;
       }
       if (body.password) {

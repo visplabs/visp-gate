@@ -443,6 +443,19 @@ recent_queries: HistoryEntry[] (≤10), unhealthy_clusters: Cluster[]}`
 - `POST /users` `{email, name, password, org_role}` → `User` (org admin)
 - `PATCH /users/:id` `{name?, org_role?, disabled?, password?}` → `User` (org admin)
 - `DELETE /users/:id` → `204` (org admin; soft: disables + revokes sessions)
+- `DELETE /users/:id?permanent=true` → `204` (org admin): removes an account that never
+  signed in and that nothing records (no query history, approval request or review, audit
+  event as actor, or agent), with its grants. Audited as `user.delete` with the email, name,
+  role and number of grants removed. `409 conflict` when the person has signed in or is
+  recorded (disable the account instead); `400 validation` for your own account or a
+  malformed flag. The last active organization admin is never removed.
+  `permanent` is `true` or `false`, given once; any other query (another value, a second
+  `permanent`, another key such as `?x=1` or a misspelt `?Permanent=true`) is `400
+  validation` and changes nothing, so a mistyped flag never disables the account instead.
+  Up to 0.2.4 a plain `DELETE` ignored its query.
+- The audit events `user.create`, `user.update` and `user.disable` carry the person's
+  `email` in `details`, so the audit log can still name a person after the account is
+  deleted.
 
 ### Projects
 

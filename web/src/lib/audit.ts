@@ -270,6 +270,7 @@ export const AUDIT_ACTIONS: readonly string[] = [
   'user.bootstrap',
   'user.create',
   'user.create_admin',
+  'user.delete',
   'user.disable',
   'user.update',
 ];
@@ -364,7 +365,28 @@ export function suggestActions(names: readonly string[], text: string) {
 export type TargetNames = Record<
   'cluster' | 'user' | 'agent',
   Map<string, string>
->;
+> & {
+  /** People by the email that loaded events about them recorded. */
+  recordedUser?: Map<string, string>;
+};
+/** The email each person's loaded events recorded, by id. The server
+ * records it on every event about a person (older events recorded it only
+ * on `user.delete`), so a deleted person is still named. */
+export function recordedEmails(
+  events: readonly Pick<AuditEvent, 'target_type' | 'target_id' | 'details'>[],
+) {
+  const emails = new Map<string, string>();
+  for (const event of events) {
+    const email = (event.details as Record<string, unknown> | null)?.email;
+    if (
+      event.target_type === 'user' &&
+      event.target_id &&
+      typeof email === 'string'
+    )
+      emails.set(event.target_id, email);
+  }
+  return emails;
+}
 /** What an event acted on, as the audit log shows it: a name where one is
  * known, linked to its page; otherwise the kind and a short id. The full id
  * is always the `title`. */
@@ -413,6 +435,13 @@ export function auditTarget(
       };
     case 'user': {
       const email = names.user.get(id);
+      // A deleted user is known by the email its events recorded: this
+      // one's, or another loaded one's (older events recorded none).
+      const recorded =
+        typeof details.email === 'string'
+          ? details.email
+          : names.recordedUser?.get(id);
+      if (!email && recorded) return { label: recorded, title: id };
       return {
         label: email ?? `User ${short}`,
         href: email ? '/users' : undefined,

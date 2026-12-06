@@ -1526,6 +1526,279 @@ async fn user_lookup_is_minimal_bounded_and_requires_unexpired_scope_admin() {
 }
 
 #[tokio::test]
+async fn only_an_account_that_never_signed_in_and_left_no_trace_can_be_deleted() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let user_count = |id: Uuid| {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users WHERE id=$1")
+            .bind(id)
+            .fetch_one(&f.db)
+    };
+    let invite = |email: &'static str, role: &'static str| {
+        let id = Uuid::new_v4();
+        let db = f.db.clone();
+        async move {
+            sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role) VALUES ($1,$2,'Invited',$3,$4)")
+                .bind(id).bind(email).bind("unused").bind(role).execute(&db).await.unwrap();
+            id
+        }
+    };
+    // Never signed in, a grant and nothing else: removed, with its grant, and audited.
+    let invited = invite("invited@harden.example", "member").await;
+    sqlx::query("INSERT INTO grants(id,user_id,scope,scope_id,level,expires_at) VALUES ($1,$2,'cluster',$3,'read',now()+interval '1 hour')")
+        .bind(Uuid::new_v4()).bind(invited).bind(f.cluster).execute(&f.db).await.unwrap();
+    let path = format!("/users/{invited}?permanent=true");
+    // Only an organization administrator may delete.
+    let (s, _) = f.request("DELETE", &path, &f.grantor_cookie, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(user_count(invited).await.unwrap(), 1);
+    let (s, v) = f.request("DELETE", &path, &f.admin_cookie, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    assert_eq!(user_count(invited).await.unwrap(), 0);
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM grants WHERE user_id=$1")
+        .bind(invited)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert_eq!(grants, 0);
+    let (actor, details): (Option<Uuid>, Value) = sqlx::query_as(
+        "SELECT actor_id,details FROM audit_log WHERE action='user.delete' AND target_id=$1",
+    )
+    .bind(invited)
+    .fetch_one(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(actor, Some(f.admin));
+    assert_eq!(details["email"], "invited@harden.example");
+    assert_eq!(details["grants_removed"], 1);
+    let (s, _) = f.request("DELETE", &path, &f.admin_cookie, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Signed in once: refused, the account stays as it was; DELETE without
+    // `permanent` still disables it, as before.
+    let signed_in = invite("signed-in@harden.example", "member").await;
+    sqlx::query("UPDATE users SET last_login_at=now() WHERE id=$1")
+        .bind(signed_in)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let (s, v) = f
+        .request(
+            "DELETE",
+            &format!("/users/{signed_in}?permanent=true"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "conflict");
+    assert_eq!(user_count(signed_in).await.unwrap(), 1);
+    let (s, _) = f
+        .request(
+            "DELETE",
+            &format!("/users/{signed_in}"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let disabled: bool = sqlx::query_scalar("SELECT disabled FROM users WHERE id=$1")
+        .bind(signed_in)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert!(disabled);
+
+    // Never signed in but recorded (a request someone made for them, an agent
+    // they own): refused, so no history loses its person.
+    let requester = invite("requester@harden.example", "member").await;
+    sqlx::query("INSERT INTO approvals(id,cluster_id,requester_id,sql,reason,analysis,status) VALUES ($1,$2,$3,'DELETE FROM t','Test','{}','pending')")
+        .bind(Uuid::new_v4()).bind(f.cluster).bind(requester).execute(&f.db).await.unwrap();
+    let owner = invite("owner@harden.example", "member").await;
+    sqlx::query("INSERT INTO agents(id,owner_id,name) VALUES ($1,$2,'Bot')")
+        .bind(Uuid::new_v4())
+        .bind(owner)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    // Ran someone else's approved write: the history and the request name them
+    // as the one who ran it.
+    let ran_history = invite("ran-history@harden.example", "member").await;
+    sqlx::query(
+        "INSERT INTO query_history(id,cluster_id,cluster_ref,cluster_name,user_id,user_email,sql,
+         verdict,status,row_count,kind,executed_by,executed_by_email)
+         VALUES ($1,$2,$2,'Cluster',$3,'admin@harden.example','DELETE FROM t','allow','ok',1,
+         'approved_write',$4,'ran-history@harden.example')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(f.cluster)
+    .bind(f.admin)
+    .bind(ran_history)
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let ran_request = invite("ran-request@harden.example", "member").await;
+    sqlx::query("INSERT INTO approvals(id,cluster_id,requester_id,sql,reason,analysis,status,executed_by) VALUES ($1,$2,$3,'DELETE FROM t','Test','{}','executed',$4)")
+        .bind(Uuid::new_v4()).bind(f.cluster).bind(f.admin).bind(ran_request).execute(&f.db).await.unwrap();
+    // Did something the audit log records (an invited administrator whose
+    // session was made without signing in).
+    let actor = invite("actor@harden.example", "admin").await;
+    let actor_cookie = Fixture::session(&f.db, actor).await;
+    let (s, v) = f
+        .request(
+            "POST",
+            "/projects",
+            &actor_cookie,
+            Some(json!({"name":"By the actor","description":""})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for id in [requester, owner, ran_history, ran_request, actor] {
+        let (s, v) = f
+            .request(
+                "DELETE",
+                &format!("/users/{id}?permanent=true"),
+                &f.admin_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{v}");
+        // Refused by the check, with its reason; not by a foreign key.
+        assert_eq!(
+            v["error"]["message"],
+            "This account has history, so it can only be disabled."
+        );
+        assert_eq!(user_count(id).await.unwrap(), 1);
+    }
+    // Who ran those writes is still recorded.
+    let ran: Option<Uuid> =
+        sqlx::query_scalar("SELECT executed_by FROM query_history WHERE executed_by=$1")
+            .bind(ran_history)
+            .fetch_optional(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(ran, Some(ran_history));
+    let ran: Option<Uuid> =
+        sqlx::query_scalar("SELECT executed_by FROM approvals WHERE executed_by=$1")
+            .bind(ran_request)
+            .fetch_optional(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(ran, Some(ran_request));
+    // The actor is disabled, so one active administrator is left below.
+    let (s, _) = f
+        .request("DELETE", &format!("/users/{actor}"), &f.admin_cookie, None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // An administrator never deletes their own account; another invited
+    // administrator can go, as the caller stays.
+    let (s, _) = f
+        .request(
+            "DELETE",
+            &format!("/users/{}?permanent=true", f.admin),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(user_count(f.admin).await.unwrap(), 1);
+    let second = invite("second-admin@harden.example", "admin").await;
+    let (s, _) = f
+        .request(
+            "DELETE",
+            &format!("/users/{second}?permanent=true"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let admins: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE org_role='admin' AND NOT disabled")
+            .fetch_one(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(admins, 1);
+    // A malformed flag is refused, not read as "disable". So is any other
+    // query: a misspelt flag (`Permanent`) must not disable the account.
+    for query in ["permanent=maybe", "Permanent=true", "x=1"] {
+        let (s, v) = f
+            .request(
+                "DELETE",
+                &format!("/users/{}?{query}", f.recipient),
+                &f.admin_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{query}: {v}");
+    }
+    let recipient_disabled: bool = sqlx::query_scalar("SELECT disabled FROM users WHERE id=$1")
+        .bind(f.recipient)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert!(!recipient_disabled);
+    f.close().await;
+}
+
+/// Every event about a person records their email, so the audit log can name
+/// them after the account is deleted.
+#[tokio::test]
+async fn user_events_record_the_email() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let (s, v) = f
+        .request(
+            "POST",
+            "/users",
+            &f.admin_cookie,
+            Some(json!({"email":" Named@Harden.Example ","name":"Named","password":"a-long-enough-password","org_role":"member"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    // A rename, then a role change (which also ends the person's agent tokens).
+    for body in [json!({"name":"Renamed"}), json!({"org_role":"admin"})] {
+        let (s, v) = f
+            .request(
+                "PATCH",
+                &format!("/users/{id}"),
+                &f.admin_cookie,
+                Some(body),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let (s, _) = f
+        .request("DELETE", &format!("/users/{id}"), &f.admin_cookie, None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let events: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT action,details FROM audit_log WHERE target_id=$1 ORDER BY created_at,id",
+    )
+    .bind(id)
+    .fetch_all(&f.db)
+    .await
+    .unwrap();
+    let actions: Vec<&str> = events.iter().map(|(a, _)| a.as_str()).collect();
+    assert_eq!(
+        actions,
+        ["user.create", "user.update", "user.update", "user.disable"]
+    );
+    for (action, details) in &events {
+        assert_eq!(details["email"], "named@harden.example", "{action}");
+    }
+    // What the events recorded before is still there: a rename revokes
+    // nothing and says nothing; a role change and a disable say how many.
+    assert!(events[1].1.get("agent_tokens_revoked").is_none());
+    assert!(events[2].1["agent_tokens_revoked"].is_number());
+    assert!(events[3].1["agent_tokens_revoked"].is_number());
+    f.close().await;
+}
+
+#[tokio::test]
 async fn master_key_change_reports_unreadable_credentials_and_new_password_recovers() {
     let Some(f) = Fixture::new().await else {
         return;
