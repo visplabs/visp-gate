@@ -31,7 +31,9 @@ left over. To report a vulnerability, see SECURITY.md.
 
 - Writes require a `write` grant, a policy with `allow_writes`, and by default a
   second person's approval. DDL requires `allow_ddl` and always requires
-  approval. Production defaults block writes and DDL entirely.
+  approval. On MySQL the gateway refuses DDL whatever the policy: MySQL commits
+  it by itself, outside the transaction that limits and rolls back a change.
+  Production defaults block writes and DDL entirely.
 - A reviewer can never approve their own request. Approvals expire after
   24 hours and are executed through an atomic single-use claim; both the
   requester's and the reviewer's grants are re-checked at execution time.
@@ -77,10 +79,59 @@ restricted views. It applies to returned column names (including
 table-qualified patterns when the query references the table), so aliases and
 computed expressions can still bypass it. Queries touching potentially masked
 tables can't serialize rows through JSON functions, row constructors or
-whole-row references, and their upstream error messages are hidden in responses
-and history. The same rules cover `RETURNING` on writes, including inside
+whole-row references. Their database error messages are hidden in responses
+and history unless the database refused the statement while preparing it
+(parsing it and resolving its names, which by itself reads no table row) with a name or
+syntax error on an allow-list (see `crates/vda-core/src/diagnostics.rs`). An
+error raised while the statement runs is always hidden there, whatever its
+code: a value cast to `regclass` or `regoper` comes back as a "name" in a
+name error. Only the primary message is ever kept, never the detail, which
+holds a unique violation's key, nor the hint, which can suggest a column.
+A shown message is built from the statement's text and catalog names and
+types. Through a view or a function that exposes a blocked table's row
+type, these can include that table's column names, column count and type
+name, which the catalog shows anyway. A statement that reads masked data
+only inside a function defined in the database names no masked table, so
+this rule does not apply to it: its errors are shown as the database gives
+them. Such code can also run while preparing: a domain's `CHECK` or a
+base type's input function runs when a literal is coerced to that type
+(`'{1}'::a_domain[]`), and an error from it is shown. Give such functions
+and types to no one who may not read the data.
+The same rules cover `RETURNING` on writes, including inside
 data-modifying CTEs: renamed or derived masked columns and whole-row returns
 are denied.
+
+The gateway's log never holds a target database's error message, for any
+query: it can quote a stored value, masked or not. Every error a target
+database reports is logged as `target statement failed` with its code and
+kind (a refused login too, such as `code="28P01"`); an error without a
+code, such as a value the driver could not decode, with its kind alone
+(`kind="column_decode"`). A target that cannot be reached is logged by what
+happened (`pool exhausted`, a timeout); only transport errors (I/O, TLS, a
+closed pool) are logged with their text, which comes from the network
+stack. A health probe that fails on a refused login or an unreachable
+target writes no log line: its error is kept in the health report. A probe
+whose pool cannot be built logs the gateway's own reason, never a database
+message, such as `target pool unavailable during health probe` with
+`error=validation: Target address is prohibited`. A PostgreSQL notice,
+which a function or a trigger can use to print a value, is never logged,
+whatever `RUST_LOG` says, directives on spans and fields included; the
+metadata database's notices are dropped too. The driver logs no statement
+of a target database, at any level and however slow.
+
+What can still reach the log: errors of the gateway's own metadata
+database, with their text; at the default level, a statement of the
+metadata database that takes longer than one second, logged as a warning
+with its SQL text (never its bound values), as happens during
+a migration; at `debug`, the SQL text of the metadata database's own
+statements (never their bound values) and, from the SQL parser, the whole
+text of every statement it checks, literals that a caller wrote included
+(also under a directive that turns on every event of a request, such as
+`info,[http]=trace`), so run with `RUST_LOG` at `info` or above in
+production, with no span or field directive; and, from the driver's pool, the text of an error in setting up, checking
+or resetting a target connection (`after_connect`, the ping before reuse,
+`after_release`). Those run fixed statements that read no table, so their
+messages are about the session, never about a row.
 
 ## Network and targets
 
@@ -275,7 +326,15 @@ through a bounded 4,096-event queue that waits at most 250 ms per event and may
 lose events in a crash; permanent failures log structured `audit_dead_letter`
 records. The queue is written in batches of up to 256 events, one statement
 each; a batch that the database refuses is written again event by event, so
-one bad event does not take the others with it. Records left `running` after
+one bad event does not take the others with it. At shutdown the queue has
+five seconds to drain; an event not written by then is logged in full as
+`audit_dead_letter` with the reason `shutdown deadline`, so it is in the
+table or in the log, never in neither. (An event of the batch that was being
+written when the five seconds ended can be in both.) That holds only while
+ERROR lines of the target `vda_core::audit` are logged (`RUST_LOG=off`, or a
+filter that leaves that target out, hides them), and only when the process is
+given the time: a SIGKILL before the HTTP drain and these five seconds end
+loses the queue with no log line, so the stop grace period must cover both. Records left `running` after
 a crash become `unknown` after the maximum statement timeout plus five minutes.
 
 ### A tamper-evident audit log
@@ -382,5 +441,7 @@ transaction ID is never sealed and shows as a row that waits for ever.
   [Agent steps, sessions and held rows](#agent-steps-sessions-and-held-rows).
 - MySQL's `max_execution_time` covers only `SELECT`; writes rely on the client
   deadline and lock timeouts. Rollback requires transactional storage (InnoDB),
-  MySQL DDL commits implicitly, and a connection lost during `COMMIT` leaves the
-  outcome uncertain.
+  and a connection lost during `COMMIT` leaves the outcome uncertain. MySQL
+  commits most DDL by itself, so the gateway refuses DDL on MySQL (issue
+  `mysql_schema_change`; DDL its parser does not know, as `parse_error`)
+  instead of running it.

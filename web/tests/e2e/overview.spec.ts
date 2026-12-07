@@ -20,14 +20,14 @@ test('the gate tiles say their window, and each number is the list it opens', as
   const tiles = gate(page).getByRole('link');
   await expect(tiles).toHaveCount(3);
   await expect(tiles.nth(0)).toContainText('Allowed');
-  await expect(tiles.nth(0)).toContainText('24 h');
+  await expect(tiles.nth(0)).toContainText('24 hours');
   await expect(tiles.nth(0)).toContainText('28');
   await expect(tiles.nth(0)).toContainText('let through, and did not fail');
   await expect(tiles.nth(1)).toContainText('Held');
   await expect(tiles.nth(1)).toContainText('Now');
   await expect(tiles.nth(1)).toContainText('7');
   await expect(tiles.nth(2)).toContainText('Blocked');
-  await expect(tiles.nth(2)).toContainText('24 h');
+  await expect(tiles.nth(2)).toContainText('24 hours');
   await expect(tiles.nth(2)).toContainText('6');
   // No tile claims to hold another: Held is now, Blocked is 24 hours.
   await expect(gate(page)).not.toContainText('included');
@@ -141,10 +141,14 @@ test('setup leads until it is dismissed, then the agents lead', async ({
   await signIn(page);
   const setup = page.getByRole('region', { name: 'Workspace setup' });
   await expect(setup).toContainText('4 of 5 done');
-  // The next unfinished step is the one main action.
+  // The next unfinished step is offered, but a waiting review is the one
+  // main action: a review outranks setup (the owner's order).
   await expect(
     setup.getByRole('link', { name: 'Review its safety policy' }),
-  ).toHaveClass(/primary/);
+  ).toHaveClass(/secondary/);
+  await expect(
+    page.locator('.ov-review').first().locator('.button.primary'),
+  ).toHaveCount(1);
   const setupTop = (await setup.boundingBox())!.y;
   expect(setupTop).toBeLessThan((await gate(page).boundingBox())!.y);
   await setup.getByRole('button', { name: 'Dismiss setup' }).click();
@@ -228,10 +232,31 @@ test('a workspace with everything done but an agent has one next step: connect o
   );
 });
 
-test('on a phone the first screen shows the next step and the agents, not only setup', async ({
+// When a review waits, Needs you comes first instead (needs-you-first.spec).
+test('on a phone, with no review waiting, the first screen shows the next step and the agents, not only setup', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/src/api/mock.ts*', async (route) => {
+    const response = await route.fetch();
+    const text = (await response.text()).replace(
+      'export function createMockTransport(',
+      'function createOriginalMockTransport(',
+    );
+    await route.fulfill({
+      response,
+      body:
+        text +
+        `\nexport function createMockTransport(options) {
+  const original = createOriginalMockTransport(options);
+  return async (path, init) => {
+    const value = await original(path, init);
+    if (path.startsWith('/approvals?')) return { items: [], next_cursor: null };
+    return value;
+  };
+}`,
+    });
+  });
   await signIn(page);
   const setup = page.getByRole('region', { name: 'Workspace setup' });
   await expect(setup.locator('li:visible')).toHaveCount(1);

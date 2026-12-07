@@ -3,6 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Clock, Lock } from 'lucide-react';
 import type {
+  Agent,
+  Page,
   AuditEvent,
   AuditIntegrity,
   AuditVerification,
@@ -19,24 +21,47 @@ import {
   Skeleton,
   EnvBadge,
   Badge,
+  FormError,
 } from '../../components/ui';
-import { DateRange, inDateRange } from '../../components/ui/date-range';
-import { RelativeTime } from '../../components/ui/time';
-import { csvCell, download, formatTime, message } from '../../lib/utils';
-import { dayLabel } from '../../lib/activity';
 import {
+  DateRange,
+  inDateRange,
+  readDateRange,
+} from '../../components/ui/date-range';
+import { DateTime, RelativeTime, useToday } from '../../components/ui/time';
+import { csvCell, download, matchingOf, message } from '../../lib/utils';
+import { dayKey, dayLabel, noonOf, zoneDates } from '../../lib/time';
+import {
+  actionNames,
+  actionScope,
+  auditActionFilter,
+  auditTarget,
+  recordedEmails,
+  type TargetNames,
   auditSummary,
   integrityView,
   problemPlace,
   verificationText,
   verifyRefusal,
 } from '../../lib/audit';
+import { ActionFilter } from './audit-action-filter';
+import { useClearFilters } from '../../lib/filters';
 export function AuditPage() {
+  // Day headings follow the clock past midnight.
+  const today = useToday();
   const [searchParams, setSearchParams] = useSearchParams();
-  const action = searchParams.get('action') ?? '',
+  const actionFilter = useMemo(
+    () =>
+      auditActionFilter({
+        exact: searchParams.get('action'),
+        start: searchParams.get('action_start'),
+      }),
+    [searchParams],
+  );
+  const action = actionFilter.text,
     actor = searchParams.get('actor_id') ?? 'all',
-    from = searchParams.get('from') ?? '',
-    to = searchParams.get('to') ?? '';
+    // The dates the address asks for, when they are a range at all.
+    { from, to, error: rangeError } = readDateRange(searchParams);
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams);
     if (value === 'all' || !value) next.delete(key);
@@ -46,27 +71,55 @@ export function AuditPage() {
     setSearchParams(next, { replace: true });
   };
   const setActor = (value: string) => update('actor_id', value);
-  // The server matches actions exactly, so wait for typing to pause before querying.
+  // A name chosen from the list is filtered by the server; typed text
+  // matches the start of the name in loaded events once typing pauses.
   const [actionInput, setActionInput] = useState(action);
-  const updateRef = useRef(update);
-  updateRef.current = update;
-  useEffect(() => setActionInput(action), [action]);
+  // What this field put in the address and has not seen come back yet.
+  const wrote = useRef<string[]>([]);
+  const setAction = (key: 'action' | 'action_start', value: string) => {
+    const text = value.trim();
+    if (text !== action) wrote.current.push(text);
+    const next = new URLSearchParams(searchParams);
+    next.delete('action');
+    next.delete('action_start');
+    if (text) next.set(key, text);
+    next.delete('cursor');
+    next.delete('event');
+    setSearchParams(next, { replace: true });
+  };
+  const setActionRef = useRef(setAction);
+  setActionRef.current = setAction;
+  // The address is put into the field only when something else changed it
+  // (a link, Back, Clear filters). The field's own text coming back is
+  // older than the field: echoing it would undo the keys pressed since,
+  // and a space typed last.
   useEffect(() => {
-    if (actionInput === action) return;
+    const own = wrote.current.lastIndexOf(action);
+    wrote.current = own < 0 ? [] : wrote.current.slice(own + 1);
+    if (own < 0) setActionInput(action);
+  }, [action]);
+  useEffect(() => {
+    if (actionInput.trim() === action) return;
     const timer = setTimeout(
-      () => updateRef.current('action', actionInput.trim()),
+      () => setActionRef.current('action_start', actionInput),
       300,
     );
     return () => clearTimeout(timer);
   }, [actionInput, action]);
+  const filterBar = useRef<HTMLDivElement>(null);
+  const clearFilters = useClearFilters(
+    ['action', 'action_start', 'actor_id', 'from', 'to', 'cursor', 'event'],
+    () => filterBar.current?.querySelector<HTMLElement>('input, button'),
+  );
   const users = useResource<{ items: User[] }>('/users');
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
   const sentinel = useRef<HTMLDivElement>(null);
+  const serverAction = actionFilter.server;
   const query = useInfiniteQuery({
-    queryKey: ['api', 'audit', action, actor, searchParams.get('cursor')],
+    queryKey: ['api', 'audit', serverAction, actor, searchParams.get('cursor')],
     queryFn: ({ pageParam, signal }) =>
       request<{ items: AuditEvent[]; next_cursor: string | null }>(
-        `/audit${params({ action, actor_id: actor === 'all' ? undefined : actor, limit: 50, cursor: pageParam })}`,
+        `/audit${params({ action: serverAction, actor_id: actor === 'all' ? undefined : actor, limit: 50, cursor: pageParam })}`,
         { signal },
       ),
     initialPageParam: searchParams.get('cursor') as string | null,
@@ -78,13 +131,22 @@ export function AuditPage() {
     isFetchNextPageError,
     fetchNextPage,
   } = query;
+  // While loaded events are filtered here (an action's start, a date
+  // range), more pages are loaded on request only: few matches would keep
+  // the end of the list in view and load the whole log.
+  const filteredHere = actionFilter.prefix || !!from || !!to;
+  // Read when the observer answers: the list can shrink into view before
+  // the effect below has stopped watching.
+  const filteredRef = useRef(filteredHere);
+  filteredRef.current = filteredHere;
   useEffect(() => {
     const element = sentinel.current;
-    if (!element) return;
+    if (!element || filteredHere) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (
           entries.some((entry) => entry.isIntersecting) &&
+          !filteredRef.current &&
           hasNextPage &&
           !isFetchingNextPage &&
           !isFetchNextPageError
@@ -95,15 +157,30 @@ export function AuditPage() {
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+  }, [
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    fetchNextPage,
+    filteredHere,
+  ]);
   const loaded = useMemo(
       () => query.data?.pages.flatMap((page) => page.items) ?? [],
       [query.data],
     ),
     items = useMemo(
-      () => loaded.filter((event) => inDateRange(event.created_at, from, to)),
-      [loaded, from, to],
+      () =>
+        loaded.filter(
+          (event) =>
+            actionFilter.matches(event.action) &&
+            inDateRange(event.created_at, from, to),
+        ),
+      [loaded, from, to, actionFilter],
     );
+  const actionChoices = useMemo(
+    () => actionNames(loaded.map((event) => event.action)),
+    [loaded],
+  );
   const eventLinks = useMemo(
     () =>
       Object.fromEntries(
@@ -123,6 +200,20 @@ export function AuditPage() {
   const clusterById = useMemo(
     () => new Map(clusters.data?.items.map((c) => [c.id, c])),
     [clusters.data],
+  );
+  const agents = useResource<Page<Agent>>(
+    '/agents?limit=200',
+    loaded.some((event) => event.target_type === 'agent'),
+  );
+  // Names of the things events point at, by type and id.
+  const names = useMemo(
+    () => ({
+      cluster: new Map(clusters.data?.items.map((c) => [c.id, c.name])),
+      user: new Map(users.data?.items.map((u) => [u.id, u.email])),
+      agent: new Map(agents.data?.items.map((a) => [a.id, a.name])),
+      recordedUser: recordedEmails(loaded),
+    }),
+    [clusters.data, users.data, agents.data, loaded],
   );
   const exportRows = () =>
     download(
@@ -176,12 +267,19 @@ export function AuditPage() {
         </Button>
       </div>
       <Integrity />
-      <div className="filterbar">
-        <input
+      <div className="filterbar" ref={filterBar}>
+        <ActionFilter
           value={actionInput}
-          onChange={(e) => setActionInput(e.target.value)}
-          aria-label="Filter audit action"
-          placeholder="Filter action, e.g. query.execute"
+          names={actionChoices}
+          onType={setActionInput}
+          onPick={(name) => {
+            setActionInput(name);
+            setAction('action', name);
+          }}
+          // Spaces around the text are not part of the filter: once the
+          // field is left, it shows what is filtered.
+          onLeave={() => setActionInput((text) => text.trim())}
+          describedBy="audit-action-help"
         />
         <Picker
           value={actor}
@@ -208,33 +306,53 @@ export function AuditPage() {
           }}
           from={from}
           to={to}
-          onFrom={(value) => update('from', value)}
-          onTo={(value) => update('to', value)}
+          error={rangeError}
         />
       </div>
       <p className="loaded-note" role="status">
-        UTC date range ·{' '}
+        {zoneDates(undefined, noonOf(from))} ·{' '}
         {query.isPending
           ? 'Loading events…'
           : !query.data
             ? 'Count unavailable.'
-            : `${items.length} matching of ${loaded.length} loaded events. Export includes these rows only.`}
+            : `${matchingOf(items.length, loaded.length, 'loaded event')}. Export includes these rows only.`}
+        <span id="audit-action-help">
+          {actionScope(actionFilter, {
+            loaded: !!query.data,
+            more: query.hasNextPage,
+            linked: !!searchParams.get('cursor'),
+            actor:
+              actor === 'all'
+                ? null
+                : (users.data?.items.find((user) => user.id === actor)?.name ??
+                  'the chosen actor'),
+          })}
+        </span>
       </p>
       {query.isPending ? (
         <Skeleton />
       ) : query.error ? (
         <ErrorPanel error={query.error} retry={() => void query.refetch()} />
+      ) : items.length === 0 && (action || actor !== 'all' || from || to) ? (
+        <Empty
+          title="No audit events match these filters"
+          // Typed text and dates only look in the loaded events.
+          description={
+            query.hasNextPage && filteredHere
+              ? 'None of the loaded events match. Load more to look in older events, or clear the filters.'
+              : 'Clear the filters to see more activity.'
+          }
+          action={<Button onClick={clearFilters}>Clear filters</Button>}
+        />
       ) : items.length === 0 ? (
         <Empty
-          title="No matching audit events"
-          description="Clear the filters to see more activity."
-          action={
-            <Button onClick={() => setSearchParams({})}>Clear filters</Button>
-          }
+          title="No audit events yet"
+          description="Sign-ins, queries and changes to the workspace are recorded here."
         />
       ) : (
         <div className="table-wrap">
-          <table>
+          {/* On a phone each row is a card: its cells name themselves. */}
+          <table className="audit-table phone-cards" aria-label="Audit events">
             <thead>
               <tr>
                 <th scope="col">Action</th>
@@ -254,11 +372,11 @@ export function AuditPage() {
                 return (
                   <Fragment key={event.id}>
                     {(index === 0 ||
-                      items[index - 1]?.created_at.slice(0, 10) !==
-                        event.created_at.slice(0, 10)) && (
+                      dayKey(items[index - 1]!.created_at) !==
+                        dayKey(event.created_at)) && (
                       <tr className="day-heading">
                         <th colSpan={7} scope="colgroup">
-                          {dayLabel(event.created_at)}
+                          {dayLabel(event.created_at, today)}
                         </th>
                       </tr>
                     )}
@@ -266,38 +384,31 @@ export function AuditPage() {
                       <td>
                         <AuditStatement event={event} />
                       </td>
-                      <td>{event.actor?.email ?? 'System'}</td>
-                      <td>
-                        {event.target_type === 'cluster' && event.target_id ? (
-                          <Link to={`/clusters/${event.target_id}`}>
-                            {clusterById.get(event.target_id)?.name ??
-                              'Cluster'}
-                          </Link>
-                        ) : (
-                          event.target_type
-                        )}
-                        {target ? (
+                      <td data-label="Actor">
+                        {event.actor?.email ?? 'System'}
+                      </td>
+                      <td data-label="Target">
+                        <AuditTarget event={event} names={names} />
+                        {target && (
                           <small>
                             <EnvBadge environment={target.environment} />
                           </small>
-                        ) : (
-                          <small
-                            className="mono"
-                            title={event.target_id ?? undefined}
-                          >
-                            {event.target_id ?? '—'}
-                          </small>
                         )}
                       </td>
-                      <td className="mono muted">{event.ip ?? '—'}</td>
-                      <td className="nowrap">
+                      <td data-label="IP address" className="mono muted">
+                        {event.ip ?? '—'}
+                      </td>
+                      <td data-label="Time" className="nowrap">
                         <RelativeTime value={event.created_at} />
                       </td>
-                      <td className="nowrap">
+                      <td data-label="Sealed" className="nowrap">
                         <SealMark sealed={event.sealed} />
                       </td>
-                      <td>
-                        <details open={searchParams.get('event') === event.id}>
+                      <td data-label="Details">
+                        <details
+                          className="audit-details"
+                          open={searchParams.get('event') === event.id}
+                        >
                           <summary>JSON details</summary>
                           <Link to={eventLinks[event.id] ?? '/audit'}>
                             Link to event
@@ -332,6 +443,25 @@ export function AuditPage() {
         )}
       </div>
     </>
+  );
+}
+
+/** What an event acted on: its name, linked where it has a page, or its
+ * kind and a short id; the full id on hover and in the export. */
+function AuditTarget({
+  event,
+  names,
+}: {
+  event: AuditEvent;
+  names: TargetNames;
+}) {
+  const target = auditTarget(event, names);
+  return target.href ? (
+    <Link to={target.href} title={target.title}>
+      {target.label}
+    </Link>
+  ) : (
+    <span title={target.title}>{target.label}</span>
   );
 }
 
@@ -381,10 +511,10 @@ function Integrity() {
           Reading the state of the hash chain…
         </p>
       ) : integrity.error || !view ? (
-        <p className="error-text" role="alert">
+        <FormError>
           The state of the hash chain could not be read.{' '}
           {message(integrity.error)}
-        </p>
+        </FormError>
       ) : view.problem ? (
         <div className="callout danger integrity-broken" role="alert">
           <AlertTriangle size={18} aria-hidden="true" />
@@ -426,9 +556,7 @@ function Integrity() {
             {checkedAt && view.state !== 'pending' && (
               <>
                 {' '}
-                <time dateTime={checkedAt} title={checkedAt}>
-                  {formatTime(checkedAt)}
-                </time>
+                <DateTime value={checkedAt} />
               </>
             )}
             {' · '}

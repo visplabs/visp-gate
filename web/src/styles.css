@@ -197,11 +197,6 @@ kbd {
 .button.primary:hover:not(:disabled) {
   background: var(--primary-hover);
 }
-.button.danger {
-  color: var(--danger);
-  border-color: var(--danger);
-  background: var(--danger-bg);
-}
 .button.ghost {
   background: transparent;
   border-color: transparent;
@@ -928,12 +923,36 @@ td .inline {
 }
 .history-expanded {
   margin-top: var(--space-2);
-  max-width: 350px;
+}
+/* The query a link points at: a quiet selected tint, as a selected row. */
+.history-table tr[data-linked] > td {
+  background: var(--action-soft);
+}
+/* The note about a linked query that is not on screen, and its way out:
+   on one line when there is room. */
+.linked-note {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.linked-note p {
+  flex: 1 1 280px;
+  margin: 0;
+}
+/* On the note's fill a button takes the surface, or it has no shape. */
+.linked-note .button:not(:hover) {
+  background: var(--surface);
 }
 .history-expanded pre {
   font-size: var(--text-xs);
 }
-.history-expanded .button {
+.history-expanded .history-error {
+  overflow-wrap: anywhere;
+}
+.history-expanded-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
   margin-top: var(--space-2);
 }
 .history-table td {
@@ -1012,6 +1031,7 @@ td .inline {
   color: var(--muted);
   font-size: var(--text-data);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .tab[data-state='active'] {
   color: var(--ink);
@@ -1938,14 +1958,10 @@ mark {
 .discovery-sources td:last-child {
   max-width: 235px;
 }
+/* The chosen status is marked by the segment's fill, as in every other
+   tab strip; its layout comes from the shared tab rules. */
 .discovery-status .tab[aria-pressed='true'] {
-  border-bottom: 2px solid var(--ink);
   color: var(--text);
-}
-.discovery-status .tab {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
 }
 .discovery-bulk {
   display: flex;
@@ -2024,12 +2040,6 @@ mark {
   min-width: 150px;
 }
 @media (max-width: 768px) {
-  .discovery-status {
-    overflow-x: auto;
-  }
-  .discovery-status .tab {
-    white-space: nowrap;
-  }
   .discovery-test .inline {
     flex-wrap: wrap;
   }
@@ -2101,13 +2111,6 @@ td small {
 }
 .filterbar input {
   min-width: 0;
-}
-.tabs {
-  overflow-x: auto;
-}
-.tab {
-  flex-shrink: 0;
-  white-space: nowrap;
 }
 .safety-panel .issue,
 .analysis-facts,
@@ -2550,6 +2553,15 @@ td small {
   min-height: 0;
   overflow: auto;
 }
+/* Where a scroll bar takes room (a desktop window), the room is kept
+   whether or not the page scrolls, so a tab with a longer page does not
+   move the header and tabs. A phone's scroll bar takes none, and its
+   screen keeps its whole width. */
+@media (min-width: 601px) {
+  .page {
+    scrollbar-gutter: stable;
+  }
+}
 .button.button {
   font-family: var(--font-ui);
   font-size: var(--text-sm);
@@ -2584,7 +2596,7 @@ tbody tr:hover {
   flex-direction: column;
   overflow: hidden;
   padding: 16px;
-  gap: 12px;
+  gap: var(--workspace-gap);
 }
 .cluster-heading-compact {
   display: flex;
@@ -2624,7 +2636,7 @@ tbody tr:hover {
   flex-shrink: 0;
 }
 .console-page-heading > .select {
-  max-width: 210px;
+  max-width: 320px;
 }
 .cluster-tabs {
   min-height: 0;
@@ -2900,7 +2912,6 @@ tbody tr:hover {
 @media (max-width: 600px) {
   .workspace-page {
     padding: 10px;
-    gap: 8px;
   }
   .cluster-heading-compact {
     gap: 6px;
@@ -3047,6 +3058,15 @@ tbody tr:hover {
 .schema-table-group:has([aria-expanded='true']) .schema-row-actions {
   opacity: 1;
   width: auto;
+}
+/* Format where it is not available (a MySQL cluster): drawn as disabled,
+   but it keeps the focus so its tip can say why. */
+.editor-toolbar .button[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+.editor-toolbar .button[aria-disabled='true']:hover {
+  background: var(--surface);
 }
 .editor-toolbar .query-library-toolbar {
   flex-direction: row;
@@ -3425,11 +3445,6 @@ summary:focus-visible,
   color: var(--graphite);
 }
 .wizard-steps li.complete {
-  border-color: var(--rule);
-}
-.button.danger {
-  color: var(--ink);
-  background: var(--subtle);
   border-color: var(--rule);
 }
 .risk-labels {

@@ -1,6 +1,7 @@
 // Plain facts about one agent, worked out from what `GET /agents` sends:
 // its tokens' states and times. Nothing here is guessed.
 import type { Agent, AgentToken } from '../../api/types';
+import { instant } from '../../lib/time';
 
 export const levelText = {
   read: 'Read only',
@@ -12,12 +13,12 @@ export type TokenState = 'Active' | 'Expired' | 'Revoked';
 export const tokenState = (
   token: Pick<AgentToken, 'revoked_at' | 'expires_at'>,
   now = Date.now(),
-): TokenState =>
-  token.revoked_at
-    ? 'Revoked'
-    : Date.parse(token.expires_at) <= now
-      ? 'Expired'
-      : 'Active';
+): TokenState => {
+  if (token.revoked_at) return 'Revoked';
+  // An expiry that is not a time cannot be said to have passed.
+  const ends = instant(token.expires_at);
+  return ends !== null && ends <= now ? 'Expired' : 'Active';
+};
 
 /** The newest use of any of the agent's tokens, when the server sent one. */
 export const lastActive = (agent: Pick<Agent, 'tokens'>) =>
@@ -57,22 +58,19 @@ export function byActivity<T extends Pick<Agent, 'tokens' | 'created_at'>>(
   );
 }
 
-const DAY = 86_400_000;
-
-/** Active tokens, and in how many days the first of them stops working. */
+/** Active tokens, and when the first of them stops working. */
 export function activeTokens(
   agent: Pick<Agent, 'tokens'>,
   now = Date.now(),
-): { count: number; endsInDays?: number } {
+): { count: number; endsAt?: string } {
   const live = agent.tokens.filter(
     (token) => tokenState(token, now) === 'Active',
   );
+  // A token whose expiry is not a time has no countdown, and does not hide
+  // the countdown of the others.
   const soonest = live
-    .map((token) => Date.parse(token.expires_at))
-    .sort((a, b) => a - b)[0];
-  return {
-    count: live.length,
-    endsInDays:
-      soonest === undefined ? undefined : Math.ceil((soonest - now) / DAY),
-  };
+    .map((token) => token.expires_at)
+    .filter((at) => instant(at) !== null)
+    .sort((a, b) => instant(a)! - instant(b)!)[0];
+  return { count: live.length, endsAt: soonest };
 }

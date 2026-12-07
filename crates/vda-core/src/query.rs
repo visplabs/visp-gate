@@ -206,6 +206,7 @@ pub async fn run(
         ip,
         (approved, None),
         Mode::Run,
+        None,
         &mut None,
     )
     .await
@@ -229,6 +230,7 @@ pub async fn run_traced(
         ip,
         (false, None),
         Mode::Run,
+        None,
         &mut recorded,
     )
     .await;
@@ -263,6 +265,7 @@ pub async fn dry_run(
         ip,
         (false, None),
         Mode::DryRun,
+        None,
         &mut None,
     )
     .await?;
@@ -284,26 +287,43 @@ pub async fn database_functions(
     }
     let policy = crate::records::policy(&core.db, cluster_id).await?;
     let pools = core.pools.get(core, &cluster, &policy).await?;
-    Ok(pools
+    // The check makes a temporary view of `select`. That coerces literals as
+    // a prepare does, so code a database administrator attached to a type (a
+    // domain's CHECK) runs, and can read rows. Its errors are not a prepare
+    // of the caller's statement and are rarely of use: on a cluster whose
+    // policy masks any column they are all hidden, whatever their code.
+    let masked = !policy.masked_columns.is_empty();
+    pools
         .primary
         .database_functions(select, target, &policy.limits(), CancellationToken::new())
-        .await?)
+        .await
+        .map_err(|error| {
+            let mut error = ApiError::from(error);
+            if masked {
+                crate::diagnostics::hide(&mut error);
+            }
+            error
+        })
 }
 
-/// Use the claim's timeout ceiling even if policy changes while approval work starts.
-pub async fn run_approved(
-    core: &Core,
-    actor: &Actor,
-    cluster_id: Uuid,
-    body: QueryInput,
-    ip: std::net::IpAddr,
-    timeout_ms: u64,
-) -> Result<QueryResult, ApiError> {
-    run_approved_bound(core, actor, cluster_id, body, ip, timeout_ms, None).await
+/// The person who runs an approved write, and the approval. History records
+/// the write as the requester's, run by this person, and names the agent
+/// whose request it was, if any.
+#[derive(Debug, Clone)]
+pub struct Executor {
+    pub approval_id: Uuid,
+    pub user_id: Uuid,
+    pub email: String,
+    /// The agent that asked for the write. Its hourly budget is not used: a
+    /// person approved and ran the write.
+    pub agent_id: Option<Uuid>,
 }
 
-/// Run an approved write, and with `expected` only if it still has the effect
-/// that was approved: the same rows and the same count.
+/// Run an approved write as the requester `actor`, and with `expected` only
+/// if it still has the effect that was approved: the same rows and the same
+/// count. The claim's timeout is the ceiling even if the policy changes while
+/// approval work starts.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_approved_bound(
     core: &Core,
     actor: &Actor,
@@ -312,6 +332,7 @@ pub async fn run_approved_bound(
     ip: std::net::IpAddr,
     timeout_ms: u64,
     expected: Option<vda_connectors::Expected>,
+    executor: Executor,
 ) -> Result<QueryResult, ApiError> {
     let mode = expected.map_or(Mode::Run, Mode::Bound);
     run_inner(
@@ -322,6 +343,7 @@ pub async fn run_approved_bound(
         ip,
         (true, Some(timeout_ms)),
         mode,
+        Some(executor),
         &mut None,
     )
     .await
@@ -336,6 +358,7 @@ async fn run_inner(
     ip: std::net::IpAddr,
     approval: (bool, Option<u64>),
     mode: Mode,
+    executor: Option<Executor>,
     recorded: &mut Option<Uuid>,
 ) -> Result<QueryResult, ApiError> {
     let (approved, timeout_ms) = approval;
@@ -401,7 +424,11 @@ async fn run_inner(
         cluster_name: c.name.clone(),
         user_id: actor.user_id,
         user_email: actor.email.clone(),
-        agent_id: actor.agent.as_ref().map(|a| a.agent_id),
+        agent_id: actor
+            .agent
+            .as_ref()
+            .map(|a| a.agent_id)
+            .or_else(|| executor.as_ref().and_then(|executor| executor.agent_id)),
         task: match (&mode, body.task.as_deref()) {
             (Mode::DryRun, Some(task)) => Some(format!("Dry run, rolled back: {}", task.trim())),
             (Mode::DryRun, None) => Some("Dry run, rolled back".into()),
@@ -419,6 +446,13 @@ async fn run_inner(
         } else {
             None
         },
+        kind: match (&mode, &executor) {
+            (Mode::DryRun, _) => "dry_run",
+            (_, Some(_)) => "approved_write",
+            (_, None) => "query",
+        },
+        approval_id: executor.as_ref().map(|executor| executor.approval_id),
+        executed_by: executor.map(|executor| (executor.user_id, executor.email)),
     };
     let intent = Event {
         id: Uuid::new_v4(),
@@ -439,9 +473,9 @@ async fn run_inner(
         )
     };
     let mut tx = core.db.begin().await.map_err(unavailable)?;
-    if let Some(agent_id) = history.agent_id {
+    if let Some(scope) = &actor.agent {
         // The budget is taken and the attempt recorded in one transaction.
-        crate::agents::reserve_budget(&mut tx, agent_id).await?;
+        crate::agents::reserve_budget(&mut tx, scope.agent_id).await?;
     }
     crate::audit::record_query(&mut tx, &history, &intent)
         .await
@@ -475,14 +509,13 @@ async fn run_inner(
             )
             .await
             .unwrap_or_else(|_| Err(vda_connectors::ConnectorError::Timeout.into()));
+            // A database message can quote a stored value. When the query
+            // touches masked data, only a name or syntax error raised while
+            // the statement was prepared, which by itself reads no table row, is
+            // shown.
             if crate::masking::touches_masked(&analysis, &policy.masked_columns) {
                 if let Err(error) = &mut result {
-                    if error.kind == crate::error::ErrorKind::Database {
-                        error.message =
-                            "Query failed (details hidden because the query touches masked data)"
-                                .into();
-                        error.details = Value::Null;
-                    }
+                    crate::diagnostics::guard(error, dialect(&c));
                 }
             }
             let status = match &result {
@@ -490,7 +523,10 @@ async fn run_inner(
                 Err(e)
                     if matches!(
                         e.code,
-                        "query_denied" | "approval_required" | "cost_exceeded"
+                        "query_denied"
+                            | "approval_required"
+                            | "cost_exceeded"
+                            | "approved_above_limit"
                     ) =>
                 {
                     "blocked"
@@ -520,7 +556,7 @@ async fn run_inner(
                 )
                 .bind(history_id)
                 .bind(status)
-                .bind(result.as_ref().ok().map(|r| r.row_count as i64))
+                .bind(result.as_ref().ok().map(recorded_rows))
                 .bind(start.elapsed().as_millis() as i64)
                 .bind(result.as_ref().err().map(|e| &e.message))
                 .execute(&core.db)
@@ -533,6 +569,15 @@ async fn run_inner(
     let result = task.await.map_err(|_| ApiError::internal())?;
     drop(cancel_on_drop);
     result
+}
+
+/// The rows history counts: those a read returned, those a write changed (or,
+/// in a dry run, would change).
+fn recorded_rows(result: &QueryResult) -> i64 {
+    match result.affected_rows {
+        Some(affected) => i64::try_from(affected).unwrap_or(i64::MAX),
+        None => i64::try_from(result.row_count).unwrap_or(i64::MAX),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -622,6 +667,7 @@ async fn pipeline(
                     "upstream",
                     "Query cost could not be determined",
                 )
+                .details(json!({"reason": "cost_unknown"}))
             })?;
             if cost > max_cost {
                 return Err(ApiError::new(

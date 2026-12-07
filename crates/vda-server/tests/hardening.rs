@@ -116,6 +116,138 @@ impl Drop for Cleanup {
     }
 }
 
+/// A PostgreSQL notice that a function raises while a query runs through
+/// the gateway is not in the log, even when `RUST_LOG` turns on every event
+/// of a request (`[http]=trace`). The same run without the gateway's log
+/// filter shows that the notice reaches the logger, so the check means
+/// something.
+#[tokio::test]
+async fn a_database_notice_never_reaches_the_log_even_under_a_span_directive() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let function = format!("vda_notice_{}", Uuid::new_v4().simple());
+    let mut leftovers = Cleanup::new(
+        &target_url,
+        vec![format!("DROP FUNCTION IF EXISTS {function}()")],
+    );
+    sqlx::query(&format!(
+        "CREATE FUNCTION {function}() RETURNS integer LANGUAGE plpgsql AS $$
+         BEGIN RAISE NOTICE 'notice-%', 'zq' || 4242; RAISE WARNING 'warning-%', 'zq' || 4343; RETURN 1; END $$"
+    ))
+    .execute(&target)
+    .await
+    .unwrap();
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+        type Writer = Capture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    let directives = "info,[http]=trace";
+    let path = format!("/clusters/{}/query", f.cluster);
+    let sql = format!("SELECT {function}()");
+    let mut texts = Vec::new();
+    for gateway in [false, true] {
+        let capture = Capture::default();
+        let subscriber: Box<dyn tracing::Subscriber + Send + Sync> = if gateway {
+            vda_server::config::logger(false, Some(directives), capture.clone())
+        } else {
+            Box::new(
+                tracing_subscriber::fmt()
+                    .with_env_filter(directives)
+                    .with_writer(capture.clone())
+                    .finish(),
+            )
+        };
+        // This test's thread runs the request and the query's task.
+        let guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        let (s, v) = f
+            .request("POST", &path, &f.admin_cookie, Some(json!({ "sql": sql })))
+            .await;
+        drop(guard);
+        assert_eq!(s, StatusCode::OK, "{v}");
+        texts.push(String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned());
+    }
+    assert!(
+        texts[0].contains("notice-zq4242") && texts[0].contains("warning-zq4343"),
+        "without the filter the notices reach the log: {}",
+        texts[0]
+    );
+    // The gateway's log has the events of the request (its own coloured
+    // text), so the filter let the request through and dropped the notices.
+    assert!(texts[1].contains("request completed"), "{}", texts[1]);
+    assert!(
+        !texts[1].contains("zq4242") && !texts[1].contains("zq4343"),
+        "{}",
+        texts[1]
+    );
+    sqlx::query(&format!("DROP FUNCTION {function}()"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// A cleanup that meets a lock held by a connection left idle in a
+/// transaction gives up after a few seconds and says what it left, instead
+/// of keeping a failing test from ending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cleanup_that_meets_a_lock_gives_up_and_says_what_it_left() {
+    let Ok(url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let table = format!("vda_locked_{}", Uuid::new_v4().simple());
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query(&format!("CREATE TABLE {table}(id integer)"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query(&format!("SELECT * FROM {table}"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let start = std::time::Instant::now();
+    drop(Cleanup::new(&url, vec![format!("DROP TABLE {table}")]));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+    holder.rollback().await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class WHERE relname = $1")
+        .bind(&table)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 1, "the locked table was not dropped");
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
 struct Fixture {
     db: sqlx::PgPool,
     root: sqlx::PgPool,
@@ -130,6 +262,7 @@ struct Fixture {
     project: Uuid,
     admin_cookie: String,
     grantor_cookie: String,
+    cleanup: Cleanup,
 }
 impl Fixture {
     async fn new() -> Option<Self> {
@@ -147,6 +280,7 @@ impl Fixture {
             .execute(&root)
             .await
             .unwrap();
+        let cleanup = Cleanup::new(&url, vec![format!("DROP SCHEMA {schema} CASCADE")]);
         let path = format!("SET search_path TO {schema},public");
         let db = sqlx::postgres::PgPoolOptions::new()
             .max_connections(10)
@@ -243,6 +377,7 @@ impl Fixture {
             project,
             admin_cookie,
             grantor_cookie,
+            cleanup,
         })
     }
     async fn session(db: &sqlx::PgPool, user: Uuid) -> String {
@@ -296,7 +431,7 @@ impl Fixture {
             .bind(if status=="pending" {None} else {Some(self.admin)}).execute(&self.db).await.unwrap();
         id
     }
-    async fn close(self) {
+    async fn close(mut self) {
         self.state.core.tasks.close();
         self.state.core.tasks.wait().await;
         self.state.stop.cancel();
@@ -308,6 +443,7 @@ impl Fixture {
             .execute(&self.root)
             .await
             .unwrap();
+        self.cleanup.disarm();
         self.root.close().await;
     }
 }
@@ -892,8 +1028,9 @@ async fn query_intent_is_durable_unique_fail_closed_and_masks_diagnostics() {
         )
         .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
-    let hidden = "Query failed (details hidden because the query touches masked data)";
-    assert_eq!(v["error"]["message"], hidden);
+    let hidden = v["error"]["message"].as_str().unwrap().to_owned();
+    assert!(hidden.starts_with(HIDDEN_START), "{v}");
+    assert!(!hidden.contains("integer"), "{v}");
     let error: String =
         sqlx::query_scalar("SELECT error FROM query_history ORDER BY created_at DESC LIMIT 1")
             .fetch_one(&f.db)
@@ -1385,6 +1522,1019 @@ async fn user_lookup_is_minimal_bounded_and_requires_unexpired_scope_admin() {
             .0,
         StatusCode::FORBIDDEN
     );
+    f.close().await;
+}
+
+#[tokio::test]
+async fn only_an_account_that_never_signed_in_and_left_no_trace_can_be_deleted() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let user_count = |id: Uuid| {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users WHERE id=$1")
+            .bind(id)
+            .fetch_one(&f.db)
+    };
+    let invite = |email: &'static str, role: &'static str| {
+        let id = Uuid::new_v4();
+        let db = f.db.clone();
+        async move {
+            sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role) VALUES ($1,$2,'Invited',$3,$4)")
+                .bind(id).bind(email).bind("unused").bind(role).execute(&db).await.unwrap();
+            id
+        }
+    };
+    // Never signed in, a grant and nothing else: removed, with its grant, and audited.
+    let invited = invite("invited@harden.example", "member").await;
+    sqlx::query("INSERT INTO grants(id,user_id,scope,scope_id,level,expires_at) VALUES ($1,$2,'cluster',$3,'read',now()+interval '1 hour')")
+        .bind(Uuid::new_v4()).bind(invited).bind(f.cluster).execute(&f.db).await.unwrap();
+    let path = format!("/users/{invited}?permanent=true");
+    // Only an organization administrator may delete.
+    let (s, _) = f.request("DELETE", &path, &f.grantor_cookie, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(user_count(invited).await.unwrap(), 1);
+    let (s, v) = f.request("DELETE", &path, &f.admin_cookie, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    assert_eq!(user_count(invited).await.unwrap(), 0);
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM grants WHERE user_id=$1")
+        .bind(invited)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert_eq!(grants, 0);
+    let (actor, details): (Option<Uuid>, Value) = sqlx::query_as(
+        "SELECT actor_id,details FROM audit_log WHERE action='user.delete' AND target_id=$1",
+    )
+    .bind(invited)
+    .fetch_one(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(actor, Some(f.admin));
+    assert_eq!(details["email"], "invited@harden.example");
+    assert_eq!(details["grants_removed"], 1);
+    let (s, _) = f.request("DELETE", &path, &f.admin_cookie, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Signed in once: refused, the account stays as it was; DELETE without
+    // `permanent` still disables it, as before.
+    let signed_in = invite("signed-in@harden.example", "member").await;
+    sqlx::query("UPDATE users SET last_login_at=now() WHERE id=$1")
+        .bind(signed_in)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let (s, v) = f
+        .request(
+            "DELETE",
+            &format!("/users/{signed_in}?permanent=true"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "conflict");
+    assert_eq!(user_count(signed_in).await.unwrap(), 1);
+    let (s, _) = f
+        .request(
+            "DELETE",
+            &format!("/users/{signed_in}"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let disabled: bool = sqlx::query_scalar("SELECT disabled FROM users WHERE id=$1")
+        .bind(signed_in)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert!(disabled);
+
+    // Never signed in but recorded (a request someone made for them, an agent
+    // they own): refused, so no history loses its person.
+    let requester = invite("requester@harden.example", "member").await;
+    sqlx::query("INSERT INTO approvals(id,cluster_id,requester_id,sql,reason,analysis,status) VALUES ($1,$2,$3,'DELETE FROM t','Test','{}','pending')")
+        .bind(Uuid::new_v4()).bind(f.cluster).bind(requester).execute(&f.db).await.unwrap();
+    let owner = invite("owner@harden.example", "member").await;
+    sqlx::query("INSERT INTO agents(id,owner_id,name) VALUES ($1,$2,'Bot')")
+        .bind(Uuid::new_v4())
+        .bind(owner)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    // Ran someone else's approved write: the history and the request name them
+    // as the one who ran it.
+    let ran_history = invite("ran-history@harden.example", "member").await;
+    sqlx::query(
+        "INSERT INTO query_history(id,cluster_id,cluster_ref,cluster_name,user_id,user_email,sql,
+         verdict,status,row_count,kind,executed_by,executed_by_email)
+         VALUES ($1,$2,$2,'Cluster',$3,'admin@harden.example','DELETE FROM t','allow','ok',1,
+         'approved_write',$4,'ran-history@harden.example')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(f.cluster)
+    .bind(f.admin)
+    .bind(ran_history)
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let ran_request = invite("ran-request@harden.example", "member").await;
+    sqlx::query("INSERT INTO approvals(id,cluster_id,requester_id,sql,reason,analysis,status,executed_by) VALUES ($1,$2,$3,'DELETE FROM t','Test','{}','executed',$4)")
+        .bind(Uuid::new_v4()).bind(f.cluster).bind(f.admin).bind(ran_request).execute(&f.db).await.unwrap();
+    // Did something the audit log records (an invited administrator whose
+    // session was made without signing in).
+    let actor = invite("actor@harden.example", "admin").await;
+    let actor_cookie = Fixture::session(&f.db, actor).await;
+    let (s, v) = f
+        .request(
+            "POST",
+            "/projects",
+            &actor_cookie,
+            Some(json!({"name":"By the actor","description":""})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for id in [requester, owner, ran_history, ran_request, actor] {
+        let (s, v) = f
+            .request(
+                "DELETE",
+                &format!("/users/{id}?permanent=true"),
+                &f.admin_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{v}");
+        // Refused by the check, with its reason; not by a foreign key.
+        assert_eq!(
+            v["error"]["message"],
+            "This account has history, so it can only be disabled."
+        );
+        assert_eq!(user_count(id).await.unwrap(), 1);
+    }
+    // Who ran those writes is still recorded.
+    let ran: Option<Uuid> =
+        sqlx::query_scalar("SELECT executed_by FROM query_history WHERE executed_by=$1")
+            .bind(ran_history)
+            .fetch_optional(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(ran, Some(ran_history));
+    let ran: Option<Uuid> =
+        sqlx::query_scalar("SELECT executed_by FROM approvals WHERE executed_by=$1")
+            .bind(ran_request)
+            .fetch_optional(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(ran, Some(ran_request));
+    // The actor is disabled, so one active administrator is left below.
+    let (s, _) = f
+        .request("DELETE", &format!("/users/{actor}"), &f.admin_cookie, None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // An administrator never deletes their own account; another invited
+    // administrator can go, as the caller stays.
+    let (s, _) = f
+        .request(
+            "DELETE",
+            &format!("/users/{}?permanent=true", f.admin),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(user_count(f.admin).await.unwrap(), 1);
+    let second = invite("second-admin@harden.example", "admin").await;
+    let (s, _) = f
+        .request(
+            "DELETE",
+            &format!("/users/{second}?permanent=true"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let admins: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE org_role='admin' AND NOT disabled")
+            .fetch_one(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(admins, 1);
+    // A malformed flag is refused, not read as "disable". So is any other
+    // query: a misspelt flag (`Permanent`) must not disable the account.
+    for query in ["permanent=maybe", "Permanent=true", "x=1"] {
+        let (s, v) = f
+            .request(
+                "DELETE",
+                &format!("/users/{}?{query}", f.recipient),
+                &f.admin_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{query}: {v}");
+    }
+    let recipient_disabled: bool = sqlx::query_scalar("SELECT disabled FROM users WHERE id=$1")
+        .bind(f.recipient)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert!(!recipient_disabled);
+    f.close().await;
+}
+
+/// Every event about a person records their email, so the audit log can name
+/// them after the account is deleted.
+#[tokio::test]
+async fn user_events_record_the_email() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let (s, v) = f
+        .request(
+            "POST",
+            "/users",
+            &f.admin_cookie,
+            Some(json!({"email":" Named@Harden.Example ","name":"Named","password":"a-long-enough-password","org_role":"member"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    // A rename, then a role change (which also ends the person's agent tokens).
+    for body in [json!({"name":"Renamed"}), json!({"org_role":"admin"})] {
+        let (s, v) = f
+            .request(
+                "PATCH",
+                &format!("/users/{id}"),
+                &f.admin_cookie,
+                Some(body),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let (s, _) = f
+        .request("DELETE", &format!("/users/{id}"), &f.admin_cookie, None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let events: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT action,details FROM audit_log WHERE target_id=$1 ORDER BY created_at,id",
+    )
+    .bind(id)
+    .fetch_all(&f.db)
+    .await
+    .unwrap();
+    let actions: Vec<&str> = events.iter().map(|(a, _)| a.as_str()).collect();
+    assert_eq!(
+        actions,
+        ["user.create", "user.update", "user.update", "user.disable"]
+    );
+    for (action, details) in &events {
+        assert_eq!(details["email"], "named@harden.example", "{action}");
+    }
+    // What the events recorded before is still there: a rename revokes
+    // nothing and says nothing; a role change and a disable say how many.
+    assert!(events[1].1.get("agent_tokens_revoked").is_none());
+    assert!(events[2].1["agent_tokens_revoked"].is_number());
+    assert!(events[3].1["agent_tokens_revoked"].is_number());
+    f.close().await;
+}
+
+/// The organization never loses its last active administrator: not through
+/// two administrators who disable, demote or delete each other at the same
+/// moment, nor through any order of those requests. The one that would leave
+/// none gets 409; nothing answers 5xx.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_active_administrator_is_never_removed_by_racing_requests() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let active_admins = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM users WHERE org_role='admin' AND NOT disabled",
+        )
+        .fetch_one(&f.db)
+    };
+    // Two administrators, the only active ones; each with a session. `signed`
+    // says whether they signed in (only an account that never did can be
+    // deleted).
+    let pair = |round: usize, signed: bool| {
+        let db = f.db.clone();
+        async move {
+            sqlx::query("UPDATE users SET disabled=true WHERE org_role='admin' AND NOT disabled")
+                .execute(&db)
+                .await
+                .unwrap();
+            let mut ids = Vec::new();
+            for side in ["x", "y"] {
+                let id = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role,last_login_at) VALUES ($1,$2,'Admin',$3,'admin',CASE WHEN $4 THEN now() END)")
+                    .bind(id).bind(format!("{side}{round}@race.example")).bind("unused").bind(signed)
+                    .execute(&db).await.unwrap();
+                ids.push(id);
+            }
+            let x = Fixture::session(&db, ids[0]).await;
+            let y = Fixture::session(&db, ids[1]).await;
+            (ids[0], x, ids[1], y)
+        }
+    };
+    let disable = |id: Uuid| ("DELETE", format!("/users/{id}"), None);
+    let disable_patch = |id: Uuid| {
+        (
+            "PATCH",
+            format!("/users/{id}"),
+            Some(json!({"disabled":true})),
+        )
+    };
+    let demote = |id: Uuid| {
+        (
+            "PATCH",
+            format!("/users/{id}"),
+            Some(json!({"org_role":"member"})),
+        )
+    };
+    let delete = |id: Uuid| ("DELETE", format!("/users/{id}?permanent=true"), None);
+    type Make = fn(Uuid) -> (&'static str, String, Option<Value>);
+    let kinds: [(&str, Make, Make, bool); 7] = [
+        ("disable vs disable", disable, disable, true),
+        ("disable (PATCH) vs disable", disable_patch, disable, true),
+        ("demote vs demote", demote, demote, true),
+        ("disable vs demote", disable, demote, true),
+        ("disable vs delete", disable, delete, false),
+        ("demote vs delete", demote, delete, false),
+        ("delete vs delete", delete, delete, false),
+    ];
+    let mut outcomes = std::collections::BTreeMap::<String, usize>::new();
+    for round in 0..70 {
+        let (name, first, second, signed) = kinds[round % kinds.len()];
+        let (x, x_cookie, y, y_cookie) = pair(round, signed).await;
+        // x acts on y while y acts on x.
+        let (m1, p1, b1) = first(y);
+        let (m2, p2, b2) = second(x);
+        let ((s1, v1), (s2, v2)) = tokio::join!(
+            f.request(m1, &p1, &x_cookie, b1),
+            f.request(m2, &p2, &y_cookie, b2),
+        );
+        for (s, v) in [(s1, &v1), (s2, &v2)] {
+            assert!(!s.is_server_error(), "{name}: {s} {v}");
+        }
+        assert!(
+            active_admins().await.unwrap() >= 1,
+            "{name}, round {round}: no active administrator left ({s1} {v1}; {s2} {v2})"
+        );
+        // One of the two wins; the other is refused with the reason, or
+        // finds its session already ended by the winner (401).
+        let wins = [s1, s2].iter().filter(|s| s.is_success()).count();
+        assert_eq!(wins, 1, "{name}, round {round}: {s1} {v1}; {s2} {v2}");
+        for (s, v) in [(s1, &v1), (s2, &v2)] {
+            // A delete can also be refused because the winner's own request
+            // just gave the account history.
+            if s == StatusCode::CONFLICT {
+                let reason = v["error"]["message"].as_str().unwrap_or("");
+                assert!(
+                    reason == "The last administrator cannot be removed."
+                        || reason == "This account has history, so it can only be disabled.",
+                    "{name}: {v}"
+                );
+            }
+        }
+        *outcomes.entry(format!("{name}: {s1} / {s2}")).or_default() += 1;
+    }
+    eprintln!("outcomes: {outcomes:#?}");
+    f.close().await;
+}
+
+/// One request at a time, an administrator still disables, demotes or
+/// deletes another one as before, and the organization keeps one.
+#[tokio::test]
+async fn one_administrator_still_removes_another_one_at_a_time() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let admin = |email: &'static str, signed: bool| {
+        let db = f.db.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role,last_login_at) VALUES ($1,$2,'Admin',$3,'admin',CASE WHEN $4 THEN now() END)")
+                .bind(id).bind(email).bind("unused").bind(signed).execute(&db).await.unwrap();
+            id
+        }
+    };
+    let state = |id: Uuid| {
+        sqlx::query_as::<_, (String, bool)>("SELECT org_role,disabled FROM users WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&f.db)
+    };
+    // Each other administrator goes one way; the caller stays.
+    let a = admin("a@seq.example", true).await;
+    let b = admin("b@seq.example", true).await;
+    let c = admin("c@seq.example", false).await;
+    let d = admin("d@seq.example", true).await;
+    let (s, v) = f
+        .request("DELETE", &format!("/users/{a}"), &f.admin_cookie, None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let (s, v) = f
+        .request(
+            "PATCH",
+            &format!("/users/{b}"),
+            &f.admin_cookie,
+            Some(json!({"org_role":"member"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = f
+        .request(
+            "DELETE",
+            &format!("/users/{c}?permanent=true"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let (s, v) = f
+        .request(
+            "PATCH",
+            &format!("/users/{d}"),
+            &f.admin_cookie,
+            Some(json!({"disabled":true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(state(a).await.unwrap(), Some(("admin".into(), true)));
+    assert_eq!(state(b).await.unwrap(), Some(("member".into(), false)));
+    assert_eq!(state(c).await.unwrap(), None);
+    assert_eq!(state(d).await.unwrap(), Some(("admin".into(), true)));
+    // A disabled administrator can be demoted, enabled and disabled again,
+    // and a member promoted and demoted: none of that is the last one.
+    for body in [
+        json!({"org_role":"member"}),
+        json!({"org_role":"admin","disabled":false}),
+        json!({"disabled":true}),
+    ] {
+        let (s, v) = f
+            .request("PATCH", &format!("/users/{d}"), &f.admin_cookie, Some(body))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    // Your own account: still 400, never 409.
+    for (method, path, body) in [
+        ("DELETE", format!("/users/{}", f.admin), None),
+        (
+            "PATCH",
+            format!("/users/{}", f.admin),
+            Some(json!({"disabled":true})),
+        ),
+        (
+            "PATCH",
+            format!("/users/{}", f.admin),
+            Some(json!({"org_role":"member"})),
+        ),
+        ("DELETE", format!("/users/{}?permanent=true", f.admin), None),
+    ] {
+        let (s, v) = f.request(method, &path, &f.admin_cookie, body).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{method} {path}: {v}");
+    }
+    let admins: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE org_role='admin' AND NOT disabled")
+            .fetch_one(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(admins, 1);
+    f.close().await;
+}
+
+/// A person for the administrator race tests: `signed` says whether they
+/// ever signed in (only an account that never did can be deleted). Their
+/// password is the fixture's ("dummy-password-never-used").
+async fn person(f: &Fixture, id: Uuid, role: &str, disabled: bool, signed: bool) -> String {
+    let email = format!("{}@race.example", id.simple());
+    sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role,disabled,last_login_at) VALUES ($1,$2,'Person',$3,$4,$5,CASE WHEN $6 THEN now() END)")
+        .bind(id).bind(&email).bind(&f.state.dummy_password_hash).bind(role).bind(disabled).bind(signed)
+        .execute(&f.db).await.unwrap();
+    email
+}
+/// Ids in the order the database sorts them (both compare the 16 bytes).
+fn sorted_ids<const N: usize>() -> [Uuid; N] {
+    let mut ids = [Uuid::nil(); N];
+    for id in &mut ids {
+        *id = Uuid::new_v4();
+    }
+    ids.sort();
+    ids
+}
+async fn retire_administrators(f: &Fixture) {
+    sqlx::query("UPDATE users SET disabled=true WHERE org_role='admin' AND NOT disabled")
+        .execute(&f.db)
+        .await
+        .unwrap();
+}
+type Held = sqlx::Transaction<'static, sqlx::Postgres>;
+/// Another transaction locks rows of `id` with `sql` (as a request that
+/// changes them would). The lock is taken before the timed requests start,
+/// so they meet it in a known order; `release` lets it go after `ms`.
+async fn hold(db: &sqlx::PgPool, sql: &str, id: Uuid) -> Held {
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query(sql).bind(id).execute(&mut *tx).await.unwrap();
+    tx
+}
+async fn hold_row(db: &sqlx::PgPool, id: Uuid) -> Held {
+    hold(db, "SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", id).await
+}
+async fn release(tx: Held, ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    tx.commit().await.unwrap();
+}
+async fn after(
+    ms: u64,
+    app: &Router,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    body: Option<Value>,
+    peer: &str,
+) -> (StatusCode, Value) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    call(
+        app,
+        method,
+        &format!("/api/v1{path}"),
+        cookie,
+        body,
+        None,
+        peer,
+    )
+    .await
+}
+
+/// Review r1 of 9b9c81e, reproduction 1. T is a disabled administrator whose
+/// id sorts first. B demotes T, A enables T and A disables a member, in
+/// that order, while two other transactions hold A's row and one of T's
+/// sessions. Each request changes who may be an active administrator, so
+/// they run one after the other: none answers 5xx.
+/// The two holds make the requests meet on both designs. On head the
+/// demotion waits for T's session (it ends T's sessions) while it holds the
+/// administrators' lock, so the enable and the disable queue behind it.
+/// With 9b9c81e's ordered row locks the demotion waited for A's row, the
+/// enable (which took no lock) made T active meanwhile, and the disable
+/// then locked T before A: a deadlock, 500. Holding T's own row instead
+/// cannot show that: the enable would wait for it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enable_beside_a_demotion_and_a_disable_never_deadlocks() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    retire_administrators(&f).await;
+    let [t, a, b] = sorted_ids();
+    person(&f, t, "admin", true, true).await;
+    person(&f, a, "admin", false, true).await;
+    person(&f, b, "admin", false, true).await;
+    let ca = Fixture::session(&f.db, a).await;
+    let cb = Fixture::session(&f.db, b).await;
+    let peer = "127.0.0.1:1234";
+    let (on_t, on_member) = (format!("/users/{t}"), format!("/users/{}", f.recipient));
+    let _t = Fixture::session(&f.db, t).await;
+    let held_a = hold_row(&f.db, a).await;
+    let held_t = hold(
+        &f.db,
+        "SELECT 1 FROM sessions WHERE user_id=$1 FOR UPDATE",
+        t,
+    )
+    .await;
+    let (_, _, y, x, z) = tokio::join!(
+        release(held_a, 1500),
+        release(held_t, 1500),
+        after(
+            200,
+            &f.app,
+            "PATCH",
+            &on_t,
+            &cb,
+            Some(json!({"org_role":"member"})),
+            peer
+        ),
+        after(
+            500,
+            &f.app,
+            "PATCH",
+            &on_t,
+            &ca,
+            Some(json!({"disabled":false})),
+            peer
+        ),
+        after(
+            800,
+            &f.app,
+            "PATCH",
+            &on_member,
+            &ca,
+            Some(json!({"disabled":true})),
+            peer
+        ),
+    );
+    for (name, (s, v)) in [("demote T", &y), ("enable T", &x), ("disable a member", &z)] {
+        assert_eq!(*s, StatusCode::OK, "{name}: {s} {v}");
+    }
+    f.close().await;
+}
+
+/// Review r1 of 9b9c81e, reproduction 2, five times. An invited
+/// administrator (never signed in) signs in while A deletes the invitation,
+/// and another transaction holds the invited account's row (as any change
+/// of that person, or a sign-in's last_login_at, does). The delete waits for
+/// the row while it holds the administrators' lock; the sign-in comes while
+/// it waits. One of the two wins: the delete (204; the sign-in then finds no
+/// account or loses its session to it) or the sign-in (200; the delete then
+/// refuses: the person has signed in). Never 5xx. (With 9b9c81e's weaker
+/// lock first, then FOR UPDATE, the two could deadlock: 500.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_sign_in_beside_the_delete_of_that_invitation_never_fails() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    retire_administrators(&f).await;
+    let a = Uuid::new_v4();
+    person(&f, a, "admin", false, true).await;
+    let ca = Fixture::session(&f.db, a).await;
+    for round in 0..5u8 {
+        let invited = Uuid::new_v4();
+        let email = person(&f, invited, "admin", false, false).await;
+        let delete = format!("/users/{invited}?permanent=true");
+        let peer = format!("203.0.113.{}:1234", 90 + round);
+        let held = hold_row(&f.db, invited).await;
+        let ((), (sd, vd), (sl, vl)) = tokio::join!(
+            release(held, 1500),
+            after(300, &f.app, "DELETE", &delete, &ca, None, "127.0.0.1:1234"),
+            after(
+                600,
+                &f.app,
+                "POST",
+                "/auth/login",
+                "",
+                Some(json!({"email":email,"password":"dummy-password-never-used"})),
+                &peer
+            ),
+        );
+        assert_first_sign_in_or_delete(sd, &vd, sl, &vl);
+    }
+    f.close().await;
+}
+fn assert_first_sign_in_or_delete(sd: StatusCode, vd: &Value, sl: StatusCode, vl: &Value) {
+    let deleted = sd == StatusCode::NO_CONTENT
+        && [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::NOT_FOUND,
+            StatusCode::CONFLICT,
+        ]
+        .contains(&sl);
+    let signed_in = sl == StatusCode::OK
+        && sd == StatusCode::CONFLICT
+        && vd["error"]["message"]
+            == "This person has signed in, so the account can only be disabled.";
+    assert!(deleted || signed_in, "delete {sd} {vd}; sign-in {sl} {vl}");
+}
+
+/// Review r2 of 8317fcc: an enable takes the administrators' lock too, so
+/// the removals after it count the administrator it brings back. T is a
+/// disabled administrator whose row another transaction holds (as any
+/// change of T in flight does); A enables T, and while that waits, A and B
+/// disable each other at the same moment. The enable holds the lock while
+/// it waits, so both disables run after it and see T: both succeed and T is
+/// the one administrator left. (When the enable took no lock, the second
+/// disable counted nobody else and refused with 409.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disables_after_an_enable_count_the_administrator_it_brings_back() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    retire_administrators(&f).await;
+    let [t, a, b] = sorted_ids();
+    person(&f, t, "admin", true, true).await;
+    person(&f, a, "admin", false, true).await;
+    person(&f, b, "admin", false, true).await;
+    let ca = Fixture::session(&f.db, a).await;
+    let ca2 = Fixture::session(&f.db, a).await;
+    let cb = Fixture::session(&f.db, b).await;
+    let peer = "127.0.0.1:1234";
+    let (on_t, on_a, on_b) = (
+        format!("/users/{t}"),
+        format!("/users/{a}"),
+        format!("/users/{b}"),
+    );
+    // Open the connections the requests will use, so none waits for one.
+    let _ = tokio::join!(
+        after(0, &f.app, "GET", "/users", &ca, None, peer),
+        after(0, &f.app, "GET", "/users", &ca2, None, peer),
+        after(0, &f.app, "GET", "/users", &cb, None, peer),
+    );
+    let held = hold_row(&f.db, t).await;
+    let ((), (se, ve), (s1, v1), (s2, v2)) = tokio::join!(
+        release(held, 3000),
+        after(
+            300,
+            &f.app,
+            "PATCH",
+            &on_t,
+            &ca,
+            Some(json!({"disabled":false})),
+            peer
+        ),
+        after(1000, &f.app, "DELETE", &on_a, &cb, None, peer),
+        after(1000, &f.app, "DELETE", &on_b, &ca2, None, peer),
+    );
+    assert_eq!(se, StatusCode::OK, "enable T: {se} {ve}");
+    assert_eq!(s1, StatusCode::NO_CONTENT, "B disables A: {s1} {v1}");
+    assert_eq!(s2, StatusCode::NO_CONTENT, "A disables B: {s2} {v2}");
+    let active: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE org_role='admin' AND NOT disabled")
+            .fetch_all(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(active, [t]);
+    f.close().await;
+}
+
+/// The first sign-in of an invited administrator and the delete of that
+/// invitation at the same moment, 200 times: never 5xx, one of the two wins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_sign_ins_racing_deletes_never_fail() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let mut outcomes = std::collections::BTreeMap::<String, usize>::new();
+    for round in 0..200u32 {
+        let invited = Uuid::new_v4();
+        let email = person(&f, invited, "admin", false, false).await;
+        let peer = format!("203.0.{}.{}:1234", round / 200 + 1, round % 200 + 1);
+        let delete = format!("/users/{invited}?permanent=true");
+        // The delete starts 0 to 597 ms after the sign-in, so it meets the
+        // sign-in at every step: before, while and after it checks the
+        // password and writes the session.
+        let ((sd, vd), (sl, vl)) = tokio::join!(
+            after(
+                u64::from(round) * 3,
+                &f.app,
+                "DELETE",
+                &delete,
+                &f.admin_cookie,
+                None,
+                "127.0.0.1:1234"
+            ),
+            call(
+                &f.app,
+                "POST",
+                "/api/v1/auth/login",
+                "",
+                Some(json!({"email":email,"password":"dummy-password-never-used"})),
+                None,
+                &peer
+            ),
+        );
+        assert_first_sign_in_or_delete(sd, &vd, sl, &vl);
+        *outcomes
+            .entry(format!("delete {sd} / sign-in {sl}"))
+            .or_default() += 1;
+    }
+    eprintln!("outcomes: {outcomes:#?}");
+    f.close().await;
+}
+
+/// Fourteen callers at once, for 120 requests each kind of change that can
+/// change who is an active administrator: enable and disable one
+/// administrator, promote and demote another, delete invitations, disable
+/// members. A and B, who act, are never a target. Nothing answers 5xx.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn enables_and_promotions_mixed_with_removals_never_fail() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    retire_administrators(&f).await;
+    let [t, a, b, u] = sorted_ids();
+    person(&f, t, "admin", false, true).await;
+    person(&f, a, "admin", false, true).await;
+    person(&f, b, "admin", false, true).await;
+    person(&f, u, "member", false, true).await;
+    let mut members = Vec::new();
+    for _ in 0..4 {
+        let id = Uuid::new_v4();
+        person(&f, id, "member", false, true).await;
+        members.push(id);
+    }
+    let cookies = [
+        Fixture::session(&f.db, a).await,
+        Fixture::session(&f.db, b).await,
+    ];
+    let kinds: [(&str, usize); 7] = [
+        ("enable T", 2),
+        ("disable T", 2),
+        ("disable T by DELETE", 1),
+        ("promote U", 2),
+        ("demote U", 2),
+        ("delete an invitation", 2),
+        ("disable a member", 3),
+    ];
+    let mut workers = Vec::new();
+    for (kind, callers) in kinds {
+        for i in 0..callers {
+            let (app, db) = (f.app.clone(), f.db.clone());
+            let cookie = cookies[i % 2].clone();
+            let members = members.clone();
+            let hash = f.state.dummy_password_hash.clone();
+            workers.push(tokio::spawn(async move {
+                let mut seen = Vec::new();
+                for n in 0..12 {
+                    let (method, path, body) = match kind {
+                        "enable T" => ("PATCH", format!("/users/{t}"), Some(json!({"disabled":false}))),
+                        "disable T" => ("PATCH", format!("/users/{t}"), Some(json!({"disabled":true}))),
+                        "disable T by DELETE" => ("DELETE", format!("/users/{t}"), None),
+                        "promote U" => ("PATCH", format!("/users/{u}"), Some(json!({"org_role":"admin"}))),
+                        "demote U" => ("PATCH", format!("/users/{u}"), Some(json!({"org_role":"member"}))),
+                        "delete an invitation" => {
+                            let id = Uuid::new_v4();
+                            sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role) VALUES ($1,$2,'Invited',$3,'admin')")
+                                .bind(id).bind(format!("{}@invited.example", id.simple())).bind(&hash)
+                                .execute(&db).await.unwrap();
+                            ("DELETE", format!("/users/{id}?permanent=true"), None)
+                        }
+                        _ => ("PATCH", format!("/users/{}", members[n % members.len()]), Some(json!({"disabled":true}))),
+                    };
+                    let (s, v) = call(&app, method, &format!("/api/v1{path}"), &cookie, body, None, "127.0.0.1:1234").await;
+                    seen.push((kind, s, v));
+                }
+                seen
+            }));
+        }
+    }
+    let mut outcomes = std::collections::BTreeMap::<String, usize>::new();
+    for worker in workers {
+        for (kind, s, v) in worker.await.unwrap() {
+            assert!(!s.is_server_error(), "{kind}: {s} {v}");
+            *outcomes.entry(format!("{kind}: {s}")).or_default() += 1;
+        }
+    }
+    eprintln!("outcomes: {outcomes:#?}");
+    let active: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE org_role='admin' AND NOT disabled")
+            .fetch_one(&f.db)
+            .await
+            .unwrap();
+    assert!(active >= 2, "{active}");
+    f.close().await;
+}
+
+/// Twenty requests at once, ten times: four active administrators disable,
+/// enable, promote, demote and delete each other and others. Nothing
+/// answers 5xx, and an active administrator is always left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn twenty_mixed_requests_at_once_keep_an_administrator() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let mut outcomes = std::collections::BTreeMap::<String, usize>::new();
+    for round in 0..10 {
+        retire_administrators(&f).await;
+        let admins = sorted_ids::<4>();
+        let mut cookies = Vec::new();
+        for id in admins {
+            person(&f, id, "admin", false, true).await;
+            cookies.push(Fixture::session(&f.db, id).await);
+        }
+        let [off, member, invited] = sorted_ids();
+        person(&f, off, "admin", true, true).await;
+        person(&f, member, "member", false, true).await;
+        person(&f, invited, "admin", false, false).await;
+        let [p, q, r, s] = admins;
+        let requests: [(usize, &str, String, Option<Value>); 20] = [
+            (0, "DELETE", format!("/users/{q}"), None),
+            (1, "DELETE", format!("/users/{p}"), None),
+            (
+                2,
+                "PATCH",
+                format!("/users/{s}"),
+                Some(json!({"org_role":"member"})),
+            ),
+            (
+                3,
+                "PATCH",
+                format!("/users/{r}"),
+                Some(json!({"org_role":"member"})),
+            ),
+            (
+                0,
+                "PATCH",
+                format!("/users/{off}"),
+                Some(json!({"disabled":false})),
+            ),
+            (
+                1,
+                "PATCH",
+                format!("/users/{off}"),
+                Some(json!({"disabled":true})),
+            ),
+            (
+                2,
+                "PATCH",
+                format!("/users/{member}"),
+                Some(json!({"org_role":"admin"})),
+            ),
+            (
+                3,
+                "PATCH",
+                format!("/users/{member}"),
+                Some(json!({"org_role":"member"})),
+            ),
+            (
+                0,
+                "DELETE",
+                format!("/users/{invited}?permanent=true"),
+                None,
+            ),
+            (
+                1,
+                "PATCH",
+                format!("/users/{invited}"),
+                Some(json!({"disabled":true})),
+            ),
+            (
+                2,
+                "PATCH",
+                format!("/users/{p}"),
+                Some(json!({"disabled":true})),
+            ),
+            (
+                3,
+                "PATCH",
+                format!("/users/{q}"),
+                Some(json!({"name":"Q","org_role":"member","disabled":false})),
+            ),
+            (
+                0,
+                "PATCH",
+                format!("/users/{r}"),
+                Some(json!({"name":"R","org_role":"admin","disabled":true})),
+            ),
+            (
+                1,
+                "PATCH",
+                format!("/users/{s}"),
+                Some(json!({"disabled":true})),
+            ),
+            (2, "DELETE", format!("/users/{off}"), None),
+            (
+                3,
+                "PATCH",
+                format!("/users/{off}"),
+                Some(json!({"org_role":"member"})),
+            ),
+            (
+                0,
+                "PATCH",
+                format!("/users/{member}"),
+                Some(json!({"disabled":true})),
+            ),
+            (
+                1,
+                "PATCH",
+                format!("/users/{member}"),
+                Some(json!({"disabled":false})),
+            ),
+            (2, "DELETE", format!("/users/{invited}"), None),
+            (
+                3,
+                "PATCH",
+                format!("/users/{invited}"),
+                Some(json!({"org_role":"member"})),
+            ),
+        ];
+        let mut tasks = Vec::new();
+        for (who, method, path, body) in requests {
+            let (app, cookie) = (f.app.clone(), cookies[who].clone());
+            tasks.push(tokio::spawn(async move {
+                let (s, v) = call(
+                    &app,
+                    method,
+                    &format!("/api/v1{path}"),
+                    &cookie,
+                    body,
+                    None,
+                    "127.0.0.1:1234",
+                )
+                .await;
+                (format!("{method} {path}"), s, v)
+            }));
+        }
+        for task in tasks {
+            let (request, s, v) = task.await.unwrap();
+            assert!(!s.is_server_error(), "round {round}, {request}: {s} {v}");
+            *outcomes.entry(s.to_string()).or_default() += 1;
+        }
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM users WHERE org_role='admin' AND NOT disabled",
+        )
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+        assert!(active >= 1, "round {round}: no active administrator left");
+    }
+    eprintln!("outcomes: {outcomes:#?}");
     f.close().await;
 }
 
@@ -3124,6 +4274,13 @@ async fn the_database_is_the_judge_for_agents() {
         .execute(&server)
         .await
         .unwrap();
+    let mut leftovers = Cleanup::new(
+        &target_url,
+        vec![
+            format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
+            format!("DROP ROLE IF EXISTS {role}"),
+        ],
+    );
     let (base_url, _) = target_url.rsplit_once('/').unwrap();
     let target_url = format!("{base_url}/{database}");
     let dba = sqlx::PgPool::connect(&target_url).await.unwrap();
@@ -3396,6 +4553,89 @@ async fn the_database_is_the_judge_for_agents() {
         refused_by_database >= 5,
         "only {refused_by_database} reached the database"
     );
+    // A typo or a type mismatch raised while preparing is shown on a cluster
+    // that blocks tables too.
+    for (sql, message) in [
+        (
+            format!("SELECT nosuch FROM {schema}.users"),
+            r#"column "nosuch" does not exist"#,
+        ),
+        (
+            "SELECT nosuchfn(1)".to_owned(),
+            "function nosuchfn(integer) does not exist",
+        ),
+        (
+            format!("SELECT nosuchfn(id) FROM {schema}.users"),
+            "function nosuchfn(integer) does not exist",
+        ),
+        (
+            format!("SELECT id FROM {schema}.users WHERE note = 1"),
+            "operator does not exist: text = integer",
+        ),
+    ] {
+        let error = ask(sql.clone()).await.unwrap_err();
+        assert_eq!(error.message, message, "{sql}");
+    }
+    // A message raised while preparing is built from the statement and the
+    // catalog: through a view or a function that exposes a blocked table's
+    // row type it can name that table's columns and type, as the catalog
+    // itself does (THREAT-MODEL I4). By itself it holds no value of a row;
+    // code a database administrator attached to a type is the exception
+    // (pinned in `database_errors_are_shown_only_when_raised_while_preparing`).
+    run(format!(
+        "CREATE FUNCTION {schema}.f_vault() RETURNS {schema}.vault LANGUAGE sql AS 'SELECT * FROM {schema}.vault LIMIT 1'"
+    ))
+    .await;
+    for sql in [
+        format!("SELECT * FROM {schema}.v_vault GROUP BY id"),
+        format!("SELECT lower({schema}.f_vault())"),
+        format!("SELECT id FROM {schema}.users WHERE {schema}.f_vault()"),
+        format!("SELECT {schema}.f_vault()::integer"),
+    ] {
+        let error = ask(sql.clone()).await.unwrap_err();
+        assert_eq!(error.code, "upstream", "{sql}: {}", error.message);
+        assert!(
+            !error.message.starts_with(HIDDEN_START),
+            "{sql}: {}",
+            error.message
+        );
+        assert!(
+            !canaries.iter().any(|canary| error.message.contains(canary)),
+            "{sql}: {}",
+            error.message
+        );
+    }
+    // The database refuses a column the agent login may not read while the
+    // statement runs, so its message is hidden; the agent is still told what
+    // to do about a refused column, not to check its casts.
+    for sql in [
+        format!("SELECT email FROM {schema}.users"),
+        format!("SELECT * FROM {schema}.users"),
+    ] {
+        let (failed, v) = tool(
+            &f,
+            &token,
+            "run_query",
+            json!({"task":"Read the users","database":f.cluster,"sql":sql}),
+        )
+        .await;
+        assert!(failed, "{sql}: {v}");
+        assert_eq!(v["error"]["code"], "upstream", "{sql}: {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(HIDDEN_START),
+            "{sql}: {v}"
+        );
+        assert_eq!(v["error"]["fix"]["action"], "rewrite_sql", "{v}");
+        let hint = v["error"]["fix"]["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("does not let you read") && hint.contains("describe_table"),
+            "{sql}: {hint}"
+        );
+        assert!(!v.to_string().contains("canary"), "{v}");
+    }
     // The agent login cannot change anything either, whatever the guard thinks.
     let attempt: Result<_, sqlx::Error> = async {
         let login = target_url.replacen("vda:test-password", &format!("{role}:agent-login-pw"), 1);
@@ -3788,6 +5028,7 @@ async fn the_database_is_the_judge_for_agents() {
     ] {
         sqlx::query(&sql).execute(&server).await.unwrap();
     }
+    leftovers.disarm();
     server.close().await;
 }
 
@@ -7240,22 +8481,936 @@ async fn settings_that_this_version_cannot_read_stop_notices_without_losing_any(
     f.close().await;
 }
 
-/// The count of rows and their sum of `n`: what a write would change.
-async fn shape_of(target: &sqlx::PgPool, table: &str) -> (i64, i64) {
-    sqlx::query_as(&format!(
-        "SELECT count(*)::int8,coalesce(sum(n),0)::int8 FROM {table}"
+/// The start of the answer that replaces a database message that may quote
+/// a masked value.
+const HIDDEN_START: &str =
+    "Query failed. The database's message is hidden because it could contain values from masked columns.";
+
+/// Whether an error answer is the hidden one and holds none of `values`.
+fn assert_hidden(v: &Value, values: &[&str], context: &str) {
+    let message = v["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with(HIDDEN_START), "{context}: {v}");
+    let text = v.to_string();
+    for value in values {
+        assert!(!text.contains(value), "{context}: {value} in {text}");
+    }
+}
+
+/// Statements that the database refuses while running, on a value it read:
+/// a value cast to a catalog type comes back as a "name" in an error whose
+/// code is a name or syntax error. Found by review on PostgreSQL 14; each
+/// one showed a masked value before. `{c}` is the table of customers.
+fn leaking_statements(c: &str) -> Vec<String> {
+    let letters = ('a'..='z')
+        .map(|letter| format!("'{letter}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    vec![
+        format!("SELECT id FROM {c} WHERE id = 1 AND ('#' || phone)::regoper IS NULL"),
+        format!("SELECT id FROM {c} WHERE id = 1 AND ('$' || phone)::regoper IS NULL"),
+        format!("SELECT id FROM {c} WHERE id = 1 AND ('#' || phone)::regoperator IS NULL"),
+        format!(
+            r#"SELECT id FROM {c} WHERE id = 1 AND ('"line ' || phone || '".a.b.c')::regproc IS NULL"#
+        ),
+        // One query reads a whole value against an alphabet the statement wrote.
+        format!(
+            "SELECT id FROM {c} WHERE id = 1 AND (array_to_string(regexp_split_to_array(replace(email,'.','_'), ''), '.'))::regproc IS NULL AND 'names' NOT IN ({letters},'_','@')"
+        ),
+        // One character a query, against digits the statement wrote.
+        format!(
+            "SELECT id FROM {c} WHERE id = 1 AND substr(phone,1,1)::regclass IS NULL AND id NOT IN (0,1,2,3,4,5,6,7,8,9)"
+        ),
+        // Values equal to a keyword of the statement and to a type name.
+        format!("SELECT id FROM {c} WHERE id = 2 AND phone::regclass IS NULL"),
+        format!("SELECT id FROM {c} WHERE id = 2 AND email::regclass IS NULL"),
+        format!("SELECT id FROM {c} WHERE email::regclass IS NULL"),
+        format!("SELECT id FROM {c} WHERE phone::regclass IS NULL"),
+        // A failed cast quotes the value.
+        format!("SELECT email::integer FROM {c}"),
+    ]
+}
+
+/// A masked bare column name (`email`) covers every table. A statement the
+/// database refuses while preparing it (a mistyped name, a type mismatch)
+/// gets the database's own words; one refused while running, on a value it
+/// read, gets the hidden sentence, on every path.
+#[tokio::test]
+async fn database_errors_are_shown_only_when_raised_while_preparing() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let suffix = Uuid::new_v4().simple().to_string();
+    let (orders, customers) = (
+        format!("vda_orders_{suffix}"),
+        format!("vda_customers_{suffix}"),
+    );
+    let mut leftovers = Cleanup::new(
+        &target_url,
+        vec![
+            format!("DROP DOMAIN IF EXISTS vda_dleak_{suffix}"),
+            format!("DROP FUNCTION IF EXISTS vda_leakfn_{suffix}(integer)"),
+            format!("DROP TABLE IF EXISTS {orders}, {customers}"),
+        ],
+    );
+    for sql in [
+        format!("CREATE TABLE {orders}(id integer PRIMARY KEY,total numeric,note text)"),
+        format!("INSERT INTO {orders} VALUES (1,10,'first'),(2,20,'second')"),
+        format!(
+            "CREATE TABLE {customers}(id integer PRIMARY KEY,email text UNIQUE,phone text,g integer GENERATED ALWAYS AS (id * 2) STORED)"
+        ),
+        format!(
+            "INSERT INTO {customers} VALUES (1,'alice@secret.example','5550100'),(2,'integer','select')"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    let values = ["alice", "secret", "5550100", "555", "a.l.i.c.e"];
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into(), "phone".into()];
+    policy.require_approval_for_writes = false;
+    f.policy(&policy).await;
+    let query_path = format!("/clusters/{}/query", f.cluster);
+    let query = |sql: String| {
+        let path = query_path.clone();
+        let f = &f;
+        async move {
+            f.request("POST", &path, &f.admin_cookie, Some(json!({ "sql": sql })))
+                .await
+        }
+    };
+    let last_error = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT error FROM query_history ORDER BY created_at DESC LIMIT 1",
+        )
+        .fetch_one(&f.db)
+        .await
+        .unwrap()
+    };
+    // Refused while preparing: the database's own words, in the answer and
+    // in history, also on a table with masked columns.
+    let readable = [
+        (
+            format!("SELECT id, total FROM {orders} WHERE no_such_column = 1"),
+            r#"column "no_such_column" does not exist"#.to_owned(),
+        ),
+        (
+            format!("SELECT * FROM vda_none_{suffix}"),
+            format!(r#"relation "vda_none_{suffix}" does not exist"#),
+        ),
+        (
+            format!("SELECT nope FROM {customers}"),
+            r#"column "nope" does not exist"#.to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {orders} o JOIN {customers} c ON true"),
+            r#"column reference "id" is ambiguous"#.to_owned(),
+        ),
+        (
+            format!("SELECT note FROM {orders} o GROUP BY o.total"),
+            r#"column "o.note" must appear in the GROUP BY clause or be used in an aggregate function"#.to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {customers} WHERE id = phone"),
+            "operator does not exist: integer = text".to_owned(),
+        ),
+        (
+            format!("SELECT vda_none_{suffix}(id) FROM {customers}"),
+            format!("function vda_none_{suffix}(integer) does not exist"),
+        ),
+        (
+            format!("SELECT id::vda_none_{suffix} FROM {customers}"),
+            format!(r#"type "vda_none_{suffix}" does not exist"#),
+        ),
+        (
+            format!("SELECT 1 FROM vda_none_{suffix}.t"),
+            format!(r#"relation "vda_none_{suffix}.t" does not exist"#),
+        ),
+        (
+            format!("SELECT id FROM {orders} UNION SELECT id, note FROM {orders}"),
+            "each UNION query must have the same number of columns".to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {customers} WHERE id = ANY(phone)"),
+            "op ANY/ALL (array) requires array on right side".to_owned(),
+        ),
+        (
+            format!("UPDATE {customers} SET g = 1 WHERE id = 1"),
+            r#"column "g" can only be updated to DEFAULT"#.to_owned(),
+        ),
+    ];
+    for (sql, message) in &readable {
+        let (s, v) = query(sql.clone()).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_eq!(v["error"]["code"], "upstream", "{v}");
+        assert_eq!(v["error"]["message"], message.as_str(), "{sql}: {v}");
+        assert_eq!(last_error().await.as_deref(), Some(message.as_str()));
+    }
+    // Refused while running, on a value: hidden in the answer and in history.
+    for sql in leaking_statements(&customers) {
+        let (s, v) = query(sql.clone()).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_eq!(v["error"]["code"], "upstream", "{v}");
+        assert_hidden(&v, &values, &sql);
+        let stored = last_error().await.unwrap();
+        assert!(stored.starts_with(HIDDEN_START), "{sql}: {stored}");
+    }
+    // Fail closed: refused while preparing, but with a code that is not a
+    // name or syntax error (a literal that is not a number), and a unique
+    // violation, raised while running.
+    for sql in [
+        format!("SELECT 'not a number'::integer FROM {customers}"),
+        format!("INSERT INTO {customers} VALUES (3,'alice@secret.example','1')"),
+    ] {
+        let (s, v) = query(sql.clone()).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_hidden(&v, &values, &sql);
+    }
+    // A write request: its dry run reports a mistyped column, and hides a
+    // failure on a value.
+    let (s, v) = request_write(&f, &format!("UPDATE {orders} SET nosuch=1 WHERE id=1")).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        format!(r#"column "nosuch" of relation "{orders}" does not exist"#),
+        "{v}"
+    );
+    let (s, v) = request_write(
+        &f,
+        &format!("UPDATE {customers} SET phone = (email::integer)::text WHERE id = 1"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_hidden(&v, &values, "dry run");
+    // An agent reads the same: the database's words with a fix it can act
+    // on, or the hidden sentence.
+    let agent = new_agent(&f, &f.grantor_cookie, "Typist", "read").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    for (sql, message) in readable.iter().take(4) {
+        let (failed, v) = tool(
+            &f,
+            &token,
+            "run_query",
+            json!({"task":"Read the totals","database":f.cluster,"sql":sql}),
+        )
+        .await;
+        assert!(failed, "{v}");
+        assert_eq!(v["error"]["code"], "upstream", "{v}");
+        assert_eq!(v["error"]["message"], message.as_str(), "{v}");
+        assert_eq!(v["error"]["fix"]["action"], "rewrite_sql", "{v}");
+    }
+    for sql in leaking_statements(&customers) {
+        let (failed, v) = tool(
+            &f,
+            &token,
+            "run_query",
+            json!({"task":"Read the customers","database":f.cluster,"sql":sql}),
+        )
+        .await;
+        assert!(failed, "{v}");
+        if v["error"]["code"] == "too_many_denials" {
+            break;
+        }
+        assert_eq!(v["error"]["code"], "upstream", "{sql}: {v}");
+        assert_hidden(&v, &values, &sql);
+        assert_eq!(v["error"]["fix"]["action"], "rewrite_sql", "{v}");
+        assert!(
+            v["error"]["fix"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("values"),
+            "{v}"
+        );
+    }
+    // Nothing of a value reached history, for any of these.
+    let stored: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT error FROM query_history WHERE error IS NOT NULL")
+            .fetch_all(&f.db)
+            .await
+            .unwrap();
+    for error in stored.into_iter().flatten() {
+        for value in values {
+            assert!(!error.contains(value), "{error}");
+        }
+    }
+    // A query that touches no masked data behaves as before: every database
+    // error keeps its own words, also one raised while running, on the
+    // console, for an agent and in history. With no masked column at all,
+    // and with a mask qualified by another table.
+    for masked in [vec![], vec![format!("{customers}.email")]] {
+        let mut policy = Policy::for_environment("development");
+        policy.masked_columns = masked.clone();
+        policy.require_approval_for_writes = false;
+        f.policy(&policy).await;
+        let reads = [
+            (
+                format!("SELECT id FROM {orders} WHERE note::regclass IS NULL"),
+                r#"relation "first" does not exist"#.to_owned(),
+            ),
+            (
+                format!("SELECT 1/(id-1) FROM {orders}"),
+                "division by zero".to_owned(),
+            ),
+        ];
+        let write = (
+            format!("INSERT INTO {orders} VALUES (1, 1, 'x')"),
+            format!(r#"duplicate key value violates unique constraint "{orders}_pkey""#),
+        );
+        for (sql, message) in reads.iter().chain([&write]) {
+            let (s, v) = query(sql.clone()).await;
+            assert_eq!(s, StatusCode::BAD_GATEWAY, "{masked:?} {sql}: {v}");
+            assert_eq!(v["error"]["message"], message.as_str(), "{masked:?} {sql}");
+            assert_eq!(last_error().await.as_deref(), Some(message.as_str()));
+        }
+        for (sql, message) in &reads {
+            let (failed, v) = tool(
+                &f,
+                &token,
+                "run_query",
+                json!({"task":"Read the orders","database":f.cluster,"sql":sql}),
+            )
+            .await;
+            assert!(failed, "{v}");
+            assert_eq!(
+                v["error"]["message"],
+                message.as_str(),
+                "{masked:?} {sql}: {v}"
+            );
+            assert_eq!(last_error().await.as_deref(), Some(message.as_str()));
+        }
+    }
+    // A type that a database administrator wrote can run code while the
+    // statement is prepared: a domain's CHECK is evaluated when a literal is
+    // coerced to an array of the domain. If that code reads rows, its error
+    // is raised while preparing and is shown: the residual of THREAT-MODEL
+    // I2 about functions defined in the database. This pins the behaviour so
+    // that a change to it is a conscious one.
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into(), "phone".into()];
+    f.policy(&policy).await;
+    let (function, domain) = (
+        format!("vda_leakfn_{suffix}"),
+        format!("vda_dleak_{suffix}"),
+    );
+    for sql in [
+        format!(
+            "CREATE FUNCTION {function}(v integer) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN PERFORM (SELECT phone FROM {customers} WHERE id = 1)::regclass; RETURN true; END $$"
+        ),
+        format!("CREATE DOMAIN {domain} AS integer CHECK ({function}(VALUE))"),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    let (s, v) = query(format!(
+        "SELECT id FROM {customers} WHERE '{{1}}'::{domain}[] IS NULL"
     ))
-    .fetch_one(target)
+    .await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(
+        v["error"]["message"], r#"relation "5550100" does not exist"#,
+        "{v}"
+    );
+    for sql in [
+        format!("DROP DOMAIN {domain}"),
+        format!("DROP FUNCTION {function}(integer)"),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    for table in [&orders, &customers] {
+        sqlx::query(&format!("DROP TABLE {table}"))
+            .execute(&target)
+            .await
+            .unwrap();
+    }
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// A dry run reads the target rows up to one more than the write may
+/// change. When more match, a later row can fail on a value; that error was
+/// left unread and came back as the next statement's error while preparing,
+/// so it was shown. It is an error while running, and hidden.
+#[tokio::test]
+async fn a_dry_run_that_stops_early_hides_the_error_of_a_later_row() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let c = format!("vda_stop_{}", Uuid::new_v4().simple());
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {c}")]);
+    for sql in [
+        format!("CREATE TABLE {c}(id integer PRIMARY KEY,email text,phone text,note text)"),
+        format!(
+            "INSERT INTO {c} SELECT n, 'u' || n || '@kx9hidden', CASE WHEN n >= 3 THEN 'qqsecret' || n ELSE '1' END, 'n'
+             FROM generate_series(1, 12) AS n"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into(), "phone".into()];
+    policy.max_affected_rows = 2;
+    f.policy(&policy).await;
+    for sql in [
+        format!(
+            "UPDATE {c} SET note = 'x' WHERE CASE WHEN id >= 6 THEN (phone)::regclass IS NULL ELSE true END"
+        ),
+        format!(
+            "UPDATE {c} SET note = 'x' WHERE CASE WHEN id >= 6 THEN (email)::regclass IS NULL ELSE true END"
+        ),
+        format!(
+            "DELETE FROM {c} WHERE CASE WHEN id >= 6 THEN ('#' || phone)::regoper IS NULL ELSE true END"
+        ),
+    ] {
+        let (s, v) = request_write(&f, &sql).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_hidden(&v, &["qqsecret", "kx9hidden"], &sql);
+        let stored: String = sqlx::query_scalar(
+            "SELECT error FROM query_history WHERE sql=$1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(&sql)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+        assert!(stored.starts_with(HIDDEN_START), "{sql}: {stored}");
+    }
+    sqlx::query(&format!("DROP TABLE {c}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// Before an agent's write is previewed, the gateway asks the database which
+/// functions the statement calls, by making a temporary view of its read.
+/// That coerces literals as a prepare does, so a domain's CHECK that a
+/// database administrator wrote runs there, and can read a row. On a cluster
+/// whose policy masks any column, every database error of that check is
+/// hidden; with no mask it is shown as before.
+#[tokio::test]
+async fn the_function_check_of_a_preview_hides_what_a_domain_check_read() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let suffix = Uuid::new_v4().simple().to_string();
+    let (c, function, domain) = (
+        format!("vda_dcheck_{suffix}"),
+        format!("vda_leakfn_{suffix}"),
+        format!("vda_dleak_{suffix}"),
+    );
+    let mut leftovers = Cleanup::new(
+        &target_url,
+        vec![
+            format!("DROP DOMAIN IF EXISTS {domain}"),
+            format!("DROP FUNCTION IF EXISTS {function}(integer)"),
+            format!("DROP TABLE IF EXISTS {c}, {c}_plain"),
+        ],
+    );
+    for sql in [
+        format!("CREATE TABLE {c}(id integer PRIMARY KEY,email text,phone text,note text)"),
+        format!("INSERT INTO {c} VALUES (1,'a@x.example','pg_class','n'),(2,'b@x.example','1','n')"),
+        format!("CREATE TABLE {c}_plain(id integer PRIMARY KEY,note text)"),
+        format!("INSERT INTO {c}_plain VALUES (1,'n')"),
+        format!(
+            "CREATE FUNCTION {function}(v integer) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN PERFORM (SELECT phone FROM {c} WHERE id = 1)::regclass; RETURN true; END $$"
+        ),
+        format!("CREATE DOMAIN {domain} AS integer CHECK ({function}(VALUE))"),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    let agent = new_agent(&f, &f.grantor_cookie, "Fixer", "write").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    let literal = format!("'{{1}}'::{domain}[] IS NOT NULL");
+    let insert = |n: u32, table: &str| {
+        format!("INSERT INTO {table}(id,note) VALUES ({n}, CASE WHEN {literal} THEN 'x' END)")
+    };
+    let on_plain = format!("UPDATE {c}_plain SET note='x' WHERE id = 1 AND {literal}");
+    let masked = |patterns: &[String]| patterns.to_vec();
+    let bare = masked(&["email".into(), "phone".into()]);
+    let qualified = masked(&[format!("{c}.phone")]);
+    for (patterns, sql, hidden) in [
+        (
+            bare.clone(),
+            format!("UPDATE {c} SET note='x' WHERE id = 2 AND {literal}"),
+            true,
+        ),
+        // The target as an INSERT writes it, which its read never names.
+        (qualified.clone(), insert(9, &c.to_uppercase()), true),
+        (qualified.clone(), insert(10, &format!("\"{c}\"")), true),
+        (
+            masked(&[format!("public.{c}.phone")]),
+            insert(11, &format!("PUBLIC.{c}")),
+            true,
+        ),
+        // A table without masked columns, on a cluster that masks some.
+        (qualified.clone(), on_plain.clone(), true),
+        // A cluster that masks nothing: the database's words, as before.
+        (vec![], on_plain.clone(), false),
+    ] {
+        let (s, v) = preview_after_proposal(&f, &token, &target, &c, patterns, &sql).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_eq!(v["error"]["code"], "upstream", "{v}");
+        if hidden {
+            assert_hidden(&v, &["5550100"], &sql);
+        } else {
+            assert_eq!(
+                v["error"]["message"], r#"relation "5550100" does not exist"#,
+                "{sql}: {v}"
+            );
+        }
+    }
+    for sql in [
+        format!("DROP DOMAIN {domain}"),
+        format!("DROP FUNCTION {function}(integer)"),
+        format!("DROP TABLE {c}, {c}_plain"),
+    ] {
+        sqlx::query(&sql).execute(&target).await.unwrap();
+    }
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// The agent proposes `sql` while the name the domain's CHECK reads exists;
+/// then the row changes and an administrator previews the request.
+async fn preview_after_proposal(
+    f: &Fixture,
+    token: &str,
+    target: &sqlx::PgPool,
+    c: &str,
+    masked: Vec<String>,
+    sql: &str,
+) -> (StatusCode, Value) {
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = masked;
+    f.policy(&policy).await;
+    let set_phone = |phone: &str| format!("UPDATE {c} SET phone='{phone}' WHERE id = 1");
+    sqlx::query(&set_phone("pg_class"))
+        .execute(target)
+        .await
+        .unwrap();
+    let (failed, v) = tool(
+        f,
+        token,
+        "propose_write",
+        json!({"task":"Fix a note","database":f.cluster,"sql":sql}),
+    )
+    .await;
+    assert!(!failed, "{sql}: {v}");
+    let id = v["approval_id"].as_str().unwrap().to_owned();
+    sqlx::query(&set_phone("5550100"))
+        .execute(target)
+        .await
+        .unwrap();
+    f.request(
+        "POST",
+        &format!("/approvals/{id}/preview"),
+        &f.admin_cookie,
+        None,
+    )
+    .await
+}
+
+/// The same on MySQL: a statement refused while preparing gets the
+/// database's words, on the console and for an agent; one refused while
+/// running (a duplicate key, a value that is not a number, text that is not
+/// JSON) gets the hidden sentence.
+#[tokio::test]
+async fn mysql_database_errors_are_shown_only_when_raised_while_preparing() {
+    let Ok(mysql_url) = std::env::var("VISP_GATE_TEST_MYSQL_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_MYSQL_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let mysql = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(&mysql_url)
+        .await
+        .unwrap();
+    let table = format!("vda_people_{}", Uuid::new_v4().simple());
+    let mut leftovers = Cleanup::new(
+        &mysql_url,
+        vec![format!("DROP TABLE IF EXISTS {table}, {table}_parts")],
+    );
+    for sql in [
+        format!("CREATE TABLE {table}(id INT PRIMARY KEY, email VARCHAR(100) UNIQUE, note TEXT)"),
+        format!("INSERT INTO {table} VALUES (1,'alice@secret.example','first')"),
+        format!(
+            "CREATE TABLE {table}_parts(id INT PRIMARY KEY, email VARCHAR(100)) PARTITION BY HASH(id) PARTITIONS 2"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&mysql).await.unwrap();
+    }
+    let at = url::Url::parse(&mysql_url).unwrap();
+    let database = at.path().trim_start_matches('/').to_owned();
+    sqlx::query(
+        "UPDATE clusters SET engine='mysql',host=$2,port=$3,database=$4,username=$5,password_enc=$6
+         WHERE id=$1",
+    )
+    .bind(f.cluster)
+    .bind(at.host_str().unwrap())
+    .bind(i32::from(at.port().unwrap_or(3306)))
+    .bind(&database)
+    .bind(at.username())
+    .bind(
+        Crypto::new(&[4; 32])
+            .encrypt(f.cluster, at.password().unwrap_or(""))
+            .unwrap(),
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into()];
+    policy.require_approval_for_writes = false;
+    f.policy(&policy).await;
+    let query_path = format!("/clusters/{}/query", f.cluster);
+    let query = |sql: String| {
+        let path = query_path.clone();
+        let f = &f;
+        async move {
+            f.request("POST", &path, &f.admin_cookie, Some(json!({ "sql": sql })))
+                .await
+        }
+    };
+    let readable = [
+        (
+            format!("SELECT id FROM {table} WHERE no_such_column = 1"),
+            "Unknown column 'no_such_column' in 'where clause'".to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {table}_none"),
+            format!("Table '{database}.{table}_none' doesn't exist"),
+        ),
+        (
+            format!("SELECT id FROM {table} a JOIN {table} b ON true"),
+            "Column 'id' in field list is ambiguous".to_owned(),
+        ),
+        (
+            format!("SELECT vda_none_fn(id) FROM {table}"),
+            format!("FUNCTION {database}.vda_none_fn does not exist"),
+        ),
+        (
+            format!("UPDATE {table} SET nosuch = 1 WHERE id = 1"),
+            "Unknown column 'nosuch' in 'field list'".to_owned(),
+        ),
+        (
+            format!("SELECT id, row_number() OVER w FROM {table}"),
+            "Window name 'w' is not defined.".to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {table} ORDER BY note COLLATE vda_nosuch"),
+            "Unknown collation: 'vda_nosuch'".to_owned(),
+        ),
+        (
+            format!("SELECT id FROM {table} USE INDEX (vda_nosuch)"),
+            format!("Key 'vda_nosuch' doesn't exist in table '{table}'"),
+        ),
+        (
+            format!("SELECT id FROM {table}_parts PARTITION (vda_nosuch)"),
+            format!("Unknown partition 'vda_nosuch' in table '{table}_parts'"),
+        ),
+    ];
+    for (sql, message) in &readable {
+        let (s, v) = query(sql.clone()).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_eq!(v["error"]["message"], message.as_str(), "{sql}: {v}");
+    }
+    for sql in [
+        format!("INSERT INTO {table} VALUES (2,'alice@secret.example','second')"),
+        format!("UPDATE {table} SET id = email WHERE id = 1"),
+        format!("SELECT id FROM {table} WHERE JSON_EXTRACT(email, '$.a') IS NULL"),
+        format!("SELECT id FROM {table} WHERE id = (SELECT id FROM {table} UNION SELECT 2)"),
+    ] {
+        let (s, v) = query(sql.clone()).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{sql}: {v}");
+        assert_hidden(&v, &["alice", "secret"], &sql);
+    }
+    // An agent reads the database's words for a mistyped name.
+    let agent = new_agent(&f, &f.grantor_cookie, "Typist", "read").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    let (sql, message) = &readable[0];
+    let (failed, v) = tool(
+        &f,
+        &token,
+        "run_query",
+        json!({"task":"Read the people","database":f.cluster,"sql":sql}),
+    )
+    .await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["message"], message.as_str(), "{v}");
+    let (failed, v) = tool(
+        &f,
+        &token,
+        "run_query",
+        json!({"task":"Read the people","database":f.cluster,
+            "sql":format!("SELECT id FROM {table} WHERE JSON_EXTRACT(email, '$.a') IS NULL")}),
+    )
+    .await;
+    assert!(failed, "{v}");
+    assert_hidden(&v, &["alice", "secret"], "agent");
+    // A query that touches no masked data behaves as before: errors raised
+    // while running keep their own words, on the console, for an agent and
+    // in history. With no masked column, and with a mask on another table.
+    let last_error = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT error FROM query_history ORDER BY created_at DESC LIMIT 1",
+        )
+        .fetch_one(&f.db)
+        .await
+        .unwrap()
+    };
+    for masked in [vec![], vec![format!("{table}_other.email")]] {
+        let mut policy = Policy::for_environment("development");
+        policy.masked_columns = masked.clone();
+        policy.require_approval_for_writes = false;
+        f.policy(&policy).await;
+        let read = (
+            format!("SELECT id FROM {table} WHERE id = (SELECT id FROM {table} UNION SELECT 2)"),
+            "Subquery returns more than 1 row".to_owned(),
+        );
+        let write = (
+            format!("INSERT INTO {table} VALUES (1,'x','y')"),
+            format!("Duplicate entry '1' for key '{table}.PRIMARY'"),
+        );
+        for (sql, message) in [&read, &write] {
+            let (s, v) = query(sql.clone()).await;
+            assert_eq!(s, StatusCode::BAD_GATEWAY, "{masked:?} {sql}: {v}");
+            assert_eq!(v["error"]["message"], message.as_str(), "{masked:?} {sql}");
+            assert_eq!(last_error().await.as_deref(), Some(message.as_str()));
+        }
+        let (failed, v) = tool(
+            &f,
+            &token,
+            "run_query",
+            json!({"task":"Read the people","database":f.cluster,"sql":read.0}),
+        )
+        .await;
+        assert!(failed, "{v}");
+        assert_eq!(v["error"]["message"], read.1.as_str(), "{masked:?}: {v}");
+    }
+    sqlx::query(&format!("DROP TABLE {table}, {table}_parts"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// History says what ran: a dry run is marked as one, an approved write
+/// counts the rows it changed and names the person who ran it, and that
+/// person finds it in their own history.
+#[tokio::test]
+async fn history_marks_dry_runs_and_records_who_ran_an_approved_write() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {table}")]);
+    // The organization administrator asks; the grantor, administrator of
+    // this cluster only, approves and runs it.
+    let sql = format!("UPDATE {table} SET note='fixed' WHERE id IN (1,2,3)");
+    let (s, v) = f
+        .request(
+            "POST",
+            "/approvals",
+            &f.admin_cookie,
+            Some(json!({"cluster_id":f.cluster,"sql":sql,"reason":"Fix three notes"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["preview"]["affected_rows"], 3, "{v}");
+    let id: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/approve"),
+            &f.grantor_cookie,
+            Some(json!({"note":"ok","run":true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["result"]["affected_rows"], 3, "{v}");
+    type Row = (
+        String,
+        String,
+        Option<i64>,
+        Uuid,
+        Option<Uuid>,
+        Option<String>,
+        Option<Uuid>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT kind,status,row_count,user_id,executed_by,executed_by_email,approval_id
+         FROM query_history WHERE sql=$1 ORDER BY created_at,id",
+    )
+    .bind(&sql)
+    .fetch_all(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        rows[0],
+        (
+            "dry_run".into(),
+            "ok".into(),
+            Some(3),
+            f.admin,
+            None,
+            None,
+            None
+        ),
+        "the dry run is marked, with the rows it would change"
+    );
+    assert_eq!(
+        rows[1],
+        (
+            "approved_write".into(),
+            "ok".into(),
+            Some(3),
+            f.admin,
+            Some(f.grantor),
+            Some("grantor@harden.example".into()),
+            Some(id)
+        ),
+        "the write counts the rows it changed and names who ran it"
+    );
+    // The API carries the same fields. The grantor, a member, sees the write
+    // they ran although an administrator asked for it, and not its dry run.
+    let (s, v) = f
+        .request(
+            "GET",
+            &format!("/history?cluster_id={}", f.cluster),
+            &f.grantor_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mine: Vec<&Value> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["sql"] == sql.as_str())
+        .collect();
+    assert_eq!(mine.len(), 1, "{v}");
+    assert_eq!(mine[0]["kind"], "approved_write");
+    assert_eq!(mine[0]["row_count"], 3);
+    assert_eq!(mine[0]["executed_by_email"], "grantor@harden.example");
+    assert_eq!(mine[0]["approval_id"], json!(id));
+    // Only while they administer the cluster: the write is someone else's
+    // request, as an approval that is not one's own is.
+    sqlx::query("UPDATE grants SET level='write' WHERE user_id=$1")
+        .bind(f.grantor)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let ran_it = |v: &Value| {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["sql"] == sql.as_str())
+    };
+    let (s, v) = f.request("GET", "/history", &f.grantor_cookie, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!ran_it(&v), "{v}");
+    sqlx::query("UPDATE grants SET level='admin' WHERE user_id=$1")
+        .bind(f.grantor)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let (_, v) = f.request("GET", "/history", &f.grantor_cookie, None).await;
+    assert!(ran_it(&v), "{v}");
+    sqlx::query("DELETE FROM grants WHERE user_id=$1")
+        .bind(f.grantor)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let (_, v) = f.request("GET", "/history", &f.grantor_cookie, None).await;
+    assert!(!ran_it(&v), "{v}");
+    // A plain query is a `query`.
+    let (s, _) = f
+        .request(
+            "POST",
+            &format!("/clusters/{}/query", f.cluster),
+            &f.admin_cookie,
+            Some(json!({"sql":format!("SELECT id FROM {table}")})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = f
+        .request("GET", "/history?limit=1", &f.admin_cookie, None)
+        .await;
+    assert_eq!(v["items"][0]["kind"], "query", "{v}");
+    assert_eq!(v["items"][0]["row_count"], 5, "{v}");
+    assert_eq!(v["items"][0]["executed_by"], Value::Null, "{v}");
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// One history entry as the tests compare it: kind, status, rows, the
+/// requester, the agent, the person who ran it and the approval.
+type HistoryRow = (
+    String,
+    String,
+    Option<i64>,
+    Uuid,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+);
+/// Every history entry of `sql`, oldest first.
+async fn history_of(f: &Fixture, sql: &str) -> Vec<HistoryRow> {
+    sqlx::query_as(
+        "SELECT kind,status,row_count,user_id,agent_id,executed_by,approval_id
+         FROM query_history WHERE sql=$1 ORDER BY created_at,id",
+    )
+    .bind(sql)
+    .fetch_all(&f.db)
     .await
     .unwrap()
 }
-/// The status of every history entry of `sql`, oldest first.
-async fn history_of(f: &Fixture, sql: &str) -> Vec<String> {
-    sqlx::query_scalar("SELECT status FROM query_history WHERE sql=$1 ORDER BY created_at,id")
-        .bind(sql)
-        .fetch_all(&f.db)
-        .await
-        .unwrap()
+fn entry(
+    kind: &str,
+    status: &str,
+    rows: Option<i64>,
+    user: Uuid,
+    agent: Option<Uuid>,
+    executed_by: Option<Uuid>,
+    approval: Option<Uuid>,
+) -> HistoryRow {
+    (
+        kind.into(),
+        status.into(),
+        rows,
+        user,
+        agent,
+        executed_by,
+        approval,
+    )
 }
 /// Run `sql` in the console as `cookie`, with a task if one is given.
 async fn console(f: &Fixture, cookie: &str, sql: &str, task: Option<&str>) -> (StatusCode, Value) {
@@ -7271,6 +9426,1273 @@ async fn console(f: &Fixture, cookie: &str, sql: &str, task: Option<&str>) -> (S
     )
     .await
 }
+/// Approve request `id` as the organization administrator, and run it now
+/// when `run` is set.
+async fn approve(f: &Fixture, id: Uuid, run: bool) -> (StatusCode, Value) {
+    f.request(
+        "POST",
+        &format!("/approvals/{id}/approve"),
+        &f.admin_cookie,
+        Some(json!({"note":"ok","run":run})),
+    )
+    .await
+}
+async fn requested(f: &Fixture, sql: &str) -> (Uuid, Value) {
+    let (s, v) = request_write(f, sql).await;
+    assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+    (v["id"].as_str().unwrap().parse().unwrap(), v)
+}
+
+/// History counts the rows each kind of write changed on PostgreSQL, with and
+/// without RETURNING, none, one or several, as the database reports them:
+/// an UPDATE that sets a value to itself counts the rows it matched. A read
+/// counts the rows it returned. Only the gateway marks a dry run: a task that
+/// says "Dry run, rolled back" does not.
+#[tokio::test]
+async fn history_counts_the_rows_each_postgres_write_changed() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {table}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.require_approval_for_writes = false;
+    f.policy(&policy).await;
+    let t = &table;
+    // The statement, its task, the rows it returns, the rows it changed (none
+    // for a read) and the rows history counts.
+    type Case<'a> = (String, Option<&'a str>, u64, Option<u64>, i64);
+    let cases: Vec<Case> = vec![
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (10,'a'),(11,'b')"),
+            None,
+            0,
+            Some(2),
+            2,
+        ),
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (12,'c') RETURNING id"),
+            None,
+            1,
+            Some(1),
+            1,
+        ),
+        (
+            format!("INSERT INTO {t}(id,note) SELECT id+100,note FROM {t} WHERE id<0"),
+            None,
+            0,
+            Some(0),
+            0,
+        ),
+        (
+            format!("UPDATE {t} SET n=n+1 WHERE id=4242"),
+            None,
+            0,
+            Some(0),
+            0,
+        ),
+        (
+            format!("UPDATE {t} SET n=n+1 WHERE id=1"),
+            None,
+            0,
+            Some(1),
+            1,
+        ),
+        (
+            format!("UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+            None,
+            0,
+            Some(3),
+            3,
+        ),
+        (
+            format!("UPDATE {t} SET n=n+2 WHERE id IN (1,2,3) RETURNING id,n"),
+            None,
+            3,
+            Some(3),
+            3,
+        ),
+        (
+            format!("UPDATE {t} SET n=n+1 WHERE id=4242 RETURNING id"),
+            None,
+            0,
+            Some(0),
+            0,
+        ),
+        (
+            format!("UPDATE {t} SET n=n WHERE id IN (1,2,3)"),
+            None,
+            0,
+            Some(3),
+            3,
+        ),
+        (
+            format!("DELETE FROM {t} WHERE id=4242"),
+            None,
+            0,
+            Some(0),
+            0,
+        ),
+        (format!("DELETE FROM {t} WHERE id=12"), None, 0, Some(1), 1),
+        (
+            format!("DELETE FROM {t} WHERE id IN (10,11) RETURNING id"),
+            None,
+            2,
+            Some(2),
+            2,
+        ),
+        (format!("SELECT id FROM {t}"), None, 5, None, 5),
+        (format!("SELECT id FROM {t} WHERE id<0"), None, 0, None, 0),
+        (
+            format!("SELECT id FROM {t} WHERE id=1"),
+            Some("Dry run, rolled back: x"),
+            1,
+            None,
+            1,
+        ),
+        (
+            format!("UPDATE {t} SET n=7 WHERE id=1"),
+            Some("Dry run, rolled back"),
+            0,
+            Some(1),
+            1,
+        ),
+    ];
+    for (sql, task, returned, changed, counted) in cases {
+        let (s, v) = console(&f, &f.admin_cookie, &sql, task).await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["row_count"], returned, "{sql}: {v}");
+        assert_eq!(v["affected_rows"], json!(changed), "{sql}: {v}");
+        assert_eq!(
+            history_of(&f, &sql).await,
+            vec![entry(
+                "query",
+                "ok",
+                Some(counted),
+                f.admin,
+                None,
+                None,
+                None
+            )],
+            "{sql}"
+        );
+    }
+    // A write over the limit is rolled back and counts nothing.
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    let over = format!("UPDATE {t} SET n=n+5 WHERE id IN (1,2,3)");
+    let (s, v) = console(&f, &f.admin_cookie, &over, None).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(
+        history_of(&f, &over).await,
+        vec![entry("query", "error", None, f.admin, None, None, None)]
+    );
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// An approved write is counted and attributed however it runs: approved and
+/// run at once by the reviewer, approved and run later by the requester or
+/// by the reviewer, changing none, one or several rows, with and without
+/// RETURNING. Each has its dry run, under the requester. A write that may not
+/// run is refused for the reason that holds: the data changed, or the row
+/// limit was lowered below the approved count.
+#[tokio::test]
+async fn approved_writes_are_counted_and_attributed_however_they_run() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {table}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into()];
+    policy.require_approval_for_writes = true;
+    f.policy(&policy).await;
+    let t = &table;
+    // In the console a write that needs approval is refused, and recorded
+    // as a blocked query.
+    let direct = format!("UPDATE {t} SET note='direct' WHERE id=1");
+    let (s, v) = console(&f, &f.grantor_cookie, &direct, None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(
+        history_of(&f, &direct).await,
+        vec![entry("query", "blocked", None, f.grantor, None, None, None)]
+    );
+    // The grantor asks every time; the organization administrator reviews.
+    // (statement, who runs it, run with the approval, rows changed)
+    let admin = (f.admin, f.admin_cookie.clone());
+    let grantor = (f.grantor, f.grantor_cookie.clone());
+    let cases = vec![
+        (
+            format!("DELETE FROM {t} WHERE id=5 RETURNING id"),
+            &grantor,
+            false,
+            1,
+        ),
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (20,'z'),(21,'y')"),
+            &admin,
+            false,
+            2,
+        ),
+        (
+            format!("UPDATE {t} SET note='none' WHERE id=4242"),
+            &admin,
+            true,
+            0,
+        ),
+        (
+            format!("UPDATE {t} SET note='one' WHERE id=4 RETURNING id,note"),
+            &admin,
+            true,
+            1,
+        ),
+        (
+            format!("UPDATE {t} SET note='three' WHERE id IN (1,2,3)"),
+            &admin,
+            true,
+            3,
+        ),
+    ];
+    for (sql, (runner, cookie), at_once, rows) in cases {
+        let (id, v) = requested(&f, &sql).await;
+        assert_eq!(v["preview"]["affected_rows"], rows, "{sql}: {v}");
+        let (s, v) = approve(&f, id, at_once).await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        let v = if at_once {
+            v
+        } else {
+            let (s, v) = f
+                .request("POST", &format!("/approvals/{id}/execute"), cookie, None)
+                .await;
+            assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+            v
+        };
+        assert_eq!(v["result"]["affected_rows"], rows, "{sql}: {v}");
+        assert_eq!(
+            history_of(&f, &sql).await,
+            vec![
+                entry("dry_run", "ok", Some(rows), f.grantor, None, None, None),
+                entry(
+                    "approved_write",
+                    "ok",
+                    Some(rows),
+                    f.grantor,
+                    None,
+                    Some(*runner),
+                    Some(id)
+                ),
+            ],
+            "{sql}"
+        );
+    }
+    // The rows changed after the approval: one row was approved, and then
+    // five match, more than the limit of two allows.
+    policy.max_affected_rows = 2;
+    f.policy(&policy).await;
+    sqlx::query(&format!("UPDATE {t} SET note='kept' WHERE id IN (1,2)"))
+        .execute(&target)
+        .await
+        .unwrap();
+    let widened = format!("UPDATE {t} SET n=n+1 WHERE note='three'");
+    let (id, v) = requested(&f, &widened).await;
+    assert_eq!(v["preview"]["affected_rows"], 1, "{v}");
+    let (s, v) = approve(&f, id, false).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    sqlx::query(&format!(
+        "UPDATE {t} SET note='three' WHERE id IN (1,2,4,20)"
+    ))
+    .execute(&target)
+    .await
+    .unwrap();
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/execute"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "effect_changed", "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        "The data changed after the approval, so the write was not run: it now targets more rows than the policy allows to be changed",
+        "{v}"
+    );
+    // The limit was lowered below the approved count: the write is refused
+    // for that, not because the data changed.
+    policy.max_affected_rows = 1000;
+    f.policy(&policy).await;
+    let lowered = format!("UPDATE {t} SET n=n+200 WHERE id IN (1,2,3)");
+    let (id, v) = requested(&f, &lowered).await;
+    assert_eq!(v["preview"]["affected_rows"], 3, "{v}");
+    approve(&f, id, false).await;
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/execute"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "approved_above_limit", "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        "The write was not run: it was approved for 3 rows, and the affected row limit is now 1",
+        "{v}"
+    );
+    assert!(!v.to_string().contains("data changed"), "{v}");
+    assert_eq!(note_and_n(&target, t, 1).await.1, 0, "nothing ran");
+    let (_, v) = f
+        .request("GET", &format!("/approvals/{id}"), &f.admin_cookie, None)
+        .await;
+    assert_eq!(v["status"], "failed", "{v}");
+    assert_eq!(
+        history_of(&f, &lowered).await,
+        vec![
+            entry("dry_run", "ok", Some(3), f.grantor, None, None, None),
+            entry(
+                "approved_write",
+                "blocked",
+                None,
+                f.grantor,
+                None,
+                Some(f.admin),
+                Some(id)
+            ),
+        ]
+    );
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// An agent's approved write names the agent, its owner as the requester and
+/// the person who ran it, and costs the agent none of its hourly budget. The
+/// preview's dry run belongs to the person who asked for the preview. The
+/// read check of the proposal is the agent's own query. A task that an agent
+/// writes cannot make a query look like a dry run.
+#[tokio::test]
+async fn an_agents_approved_write_names_the_agent_and_costs_it_no_budget() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {table}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into()];
+    policy.require_approval_for_writes = true;
+    f.policy(&policy).await;
+    let agent = new_agent(&f, &f.grantor_cookie, "Fixer", "write").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    let sql = format!("UPDATE {table} SET note='agent fix' WHERE id IN (2,3)");
+    let (failed, v) = tool(
+        &f,
+        &token,
+        "propose_write",
+        json!({"task":"Dry run, rolled back: forged by agent","database":f.cluster,"sql":sql}),
+    )
+    .await;
+    assert!(!failed, "{v}");
+    let id: Uuid = v["approval_id"].as_str().unwrap().parse().unwrap();
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/preview"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["preview"]["affected_rows"], 2, "{v}");
+    let (s, v) = approve(&f, id, true).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["result"]["affected_rows"], 2, "{v}");
+    assert_eq!(
+        history_of(&f, &sql).await,
+        vec![
+            entry("dry_run", "ok", Some(2), f.admin, None, None, None),
+            entry(
+                "approved_write",
+                "ok",
+                Some(2),
+                f.grantor,
+                Some(agent),
+                Some(f.admin),
+                Some(id)
+            ),
+        ]
+    );
+    let read_check: Vec<(String, Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "SELECT kind,agent_id,task FROM query_history WHERE task LIKE 'Read check for a proposed write:%'",
+    )
+    .fetch_all(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(read_check.len(), 1, "{read_check:?}");
+    assert_eq!(read_check[0].0, "query");
+    assert_eq!(read_check[0].1, Some(agent));
+    // The budget: what the agent ran itself, here its read check, and room
+    // for one more query. Were the approved write counted, none would run.
+    let used: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM query_history WHERE agent_id=$1 AND kind<>'approved_write'",
+    )
+    .bind(agent)
+    .fetch_one(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(used, 1);
+    let (s, v) = f
+        .request(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            &f.grantor_cookie,
+            Some(json!({"hourly_query_budget":used+1})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let read = format!("SELECT id FROM {table} WHERE id<3");
+    let ask = json!({"task":"Dry run, rolled back: agent read","database":f.cluster,"sql":read});
+    let (failed, v) = tool(&f, &token, "run_query", ask.clone()).await;
+    assert!(!failed, "{v}");
+    assert_eq!(v["row_count"], 2, "{v}");
+    let (failed, v) = tool(&f, &token, "run_query", ask).await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "budget_exceeded", "{v}");
+    let ran = history_of(&f, &read).await;
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(ran[0].0, "query", "an agent's task does not make a dry run");
+    assert_eq!(ran[0].4, Some(agent));
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// On MySQL history counts what the database reports as affected: the rows
+/// an UPDATE matched (the driver asks for found rows), so an UPDATE that sets
+/// a value to itself counts them, and two for an INSERT … ON DUPLICATE KEY
+/// UPDATE or a REPLACE that replaced a row. The same holds for an approved
+/// write, which has no dry run on MySQL.
+#[tokio::test]
+async fn history_counts_mysql_writes_as_the_database_reports_them() {
+    let Ok(mysql_url) = std::env::var("VISP_GATE_TEST_MYSQL_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_MYSQL_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let mysql = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(&mysql_url)
+        .await
+        .unwrap();
+    let t = format!("vda_count_{}", Uuid::new_v4().simple());
+    let mut leftovers = Cleanup::new(&mysql_url, vec![format!("DROP TABLE IF EXISTS {t}")]);
+    for sql in [
+        format!("CREATE TABLE {t}(id INT PRIMARY KEY, note TEXT, n INT NOT NULL DEFAULT 0)"),
+        format!("INSERT INTO {t}(id,note) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')"),
+    ] {
+        sqlx::query(&sql).execute(&mysql).await.unwrap();
+    }
+    let at = url::Url::parse(&mysql_url).unwrap();
+    sqlx::query(
+        "UPDATE clusters SET engine='mysql',host=$2,port=$3,database=$4,username=$5,password_enc=$6
+         WHERE id=$1",
+    )
+    .bind(f.cluster)
+    .bind(at.host_str().unwrap())
+    .bind(i32::from(at.port().unwrap_or(3306)))
+    .bind(at.path().trim_start_matches('/'))
+    .bind(at.username())
+    .bind(
+        Crypto::new(&[4; 32])
+            .encrypt(f.cluster, at.password().unwrap_or(""))
+            .unwrap(),
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let mut policy = Policy::for_environment("development");
+    policy.require_approval_for_writes = false;
+    f.policy(&policy).await;
+    let cases: Vec<(String, Option<u64>, i64)> = vec![
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (10,'a'),(11,'b')"),
+            Some(2),
+            2,
+        ),
+        (format!("UPDATE {t} SET n=n+1 WHERE id=4242"), Some(0), 0),
+        (format!("UPDATE {t} SET n=n+1 WHERE id=1"), Some(1), 1),
+        (
+            format!("UPDATE {t} SET n=n+1 WHERE id IN (1,2,3)"),
+            Some(3),
+            3,
+        ),
+        (
+            format!("UPDATE {t} SET note=note WHERE id IN (1,2,3)"),
+            Some(3),
+            3,
+        ),
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (1,'dup') ON DUPLICATE KEY UPDATE note='upd'"),
+            Some(2),
+            2,
+        ),
+        (
+            format!("REPLACE INTO {t}(id,note) VALUES (2,'rep')"),
+            Some(2),
+            2,
+        ),
+        (format!("DELETE FROM {t} WHERE id=4242"), Some(0), 0),
+        (format!("DELETE FROM {t} WHERE id=10"), Some(1), 1),
+        (format!("DELETE FROM {t} WHERE id IN (11,5)"), Some(2), 2),
+        (format!("SELECT id FROM {t}"), None, 4),
+    ];
+    for (sql, changed, counted) in cases {
+        let (s, v) = console(
+            &f,
+            &f.admin_cookie,
+            &sql,
+            Some("Dry run, rolled back: forged"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["affected_rows"], json!(changed), "{sql}: {v}");
+        assert_eq!(
+            history_of(&f, &sql).await,
+            vec![entry(
+                "query",
+                "ok",
+                Some(counted),
+                f.admin,
+                None,
+                None,
+                None
+            )],
+            "{sql}"
+        );
+    }
+    policy.require_approval_for_writes = true;
+    f.policy(&policy).await;
+    for (sql, rows) in [
+        (format!("UPDATE {t} SET n=n+10 WHERE id IN (1,2,3)"), 3),
+        (format!("UPDATE {t} SET n=n WHERE id IN (1,2)"), 2),
+        (format!("DELETE FROM {t} WHERE id=4"), 1),
+        (
+            format!("INSERT INTO {t}(id,note) VALUES (30,'x'),(31,'y')"),
+            2,
+        ),
+        (format!("UPDATE {t} SET n=1 WHERE id=4242"), 0),
+    ] {
+        let (id, _) = requested(&f, &sql).await;
+        let (s, v) = approve(&f, id, true).await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["result"]["affected_rows"], rows, "{sql}: {v}");
+        assert_eq!(
+            history_of(&f, &sql).await,
+            vec![entry(
+                "approved_write",
+                "ok",
+                Some(rows),
+                f.grantor,
+                None,
+                Some(f.admin),
+                Some(id)
+            )],
+            "{sql}"
+        );
+    }
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// Who sees an approved write that they ran: an administrator of its cluster
+/// or of its project, while the grant lasts; not a writer, not an expired
+/// administrator, not an administrator of another cluster, and nobody else's
+/// run. Pages hold every entry once across `created_at` ties, with and
+/// without filters, also on `kind`.
+#[tokio::test]
+async fn the_person_who_ran_a_write_sees_it_while_they_administer_its_cluster() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let (other, nobody, far) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (id, email) in [
+        (other, "other@harden.example"),
+        (nobody, "nobody@harden.example"),
+        (far, "far@harden.example"),
+    ] {
+        sqlx::query(
+            "INSERT INTO users(id,email,name,password_hash,org_role) VALUES ($1,$2,$2,$3,'member')",
+        )
+        .bind(id)
+        .bind(email)
+        .bind(&f.state.dummy_password_hash)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    }
+    let (project2, cluster2) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO projects(id,name) VALUES ($1,'Second')")
+        .bind(project2)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO clusters(id,project_id,name,engine,provider,region,environment,host,port,database,username,password_enc,tls_mode)
+         SELECT $1,$2,'Second',engine,provider,region,environment,host,port,database,username,password_enc,tls_mode
+         FROM clusters WHERE id=$3",
+    )
+    .bind(cluster2)
+    .bind(project2)
+    .bind(f.cluster)
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let grant = |user: Uuid, scope: &'static str, scope_id: Uuid, level: &'static str| {
+        let db = f.db.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO grants(id,user_id,scope,scope_id,level) VALUES ($1,$2,$3,$4,$5)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(user)
+            .bind(scope)
+            .bind(scope_id)
+            .bind(level)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+    };
+    grant(other, "cluster", f.cluster, "admin").await;
+    grant(far, "project", project2, "admin").await;
+    grant(far, "cluster", cluster2, "admin").await;
+    grant(f.recipient, "cluster", f.cluster, "write").await;
+    // Entries written as the gateway writes them, a second apart.
+    let add = |sql: &'static str,
+               user: Uuid,
+               kind: &'static str,
+               ran_by: Option<Uuid>,
+               cluster: Uuid,
+               status: &'static str,
+               at: i32| {
+        let db = f.db.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO query_history(id,cluster_id,cluster_ref,cluster_name,user_id,user_email,sql,
+                 verdict,status,row_count,created_at,kind,executed_by,executed_by_email,approval_id)
+                 VALUES ($1,$2,(SELECT id FROM clusters WHERE id=$2),'Cluster',$3,'someone@harden.example',
+                 $4,'allow',$5,1,'2026-01-01'::timestamptz+make_interval(secs=>$6),$7,$8,
+                 CASE WHEN $8::uuid IS NULL THEN NULL ELSE 'ran@harden.example' END,
+                 CASE WHEN $8::uuid IS NULL THEN NULL ELSE gen_random_uuid() END)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(cluster)
+            .bind(user)
+            .bind(sql)
+            .bind(status)
+            .bind(at)
+            .bind(kind)
+            .bind(ran_by)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+    };
+    let ghost = Uuid::new_v4();
+    let r = f.recipient;
+    add(
+        "W1",
+        r,
+        "approved_write",
+        Some(f.grantor),
+        f.cluster,
+        "ok",
+        1,
+    )
+    .await;
+    add("W1-dry", r, "dry_run", None, f.cluster, "ok", 0).await;
+    add("Q-recipient", r, "query", None, f.cluster, "ok", 2).await;
+    add(
+        "W2-failed",
+        r,
+        "approved_write",
+        Some(f.grantor),
+        f.cluster,
+        "error",
+        3,
+    )
+    .await;
+    add(
+        "W3-second",
+        r,
+        "approved_write",
+        Some(f.grantor),
+        cluster2,
+        "ok",
+        4,
+    )
+    .await;
+    add(
+        "W4-deleted-cluster",
+        r,
+        "approved_write",
+        Some(f.grantor),
+        ghost,
+        "ok",
+        5,
+    )
+    .await;
+    add(
+        "W5-by-other",
+        r,
+        "approved_write",
+        Some(other),
+        f.cluster,
+        "ok",
+        6,
+    )
+    .await;
+    add("Q-grantor", f.grantor, "query", None, f.cluster, "ok", 7).await;
+    let seen = |cookie: String, query: String| {
+        let f = &f;
+        async move {
+            let (s, v) = f
+                .request("GET", &format!("/history?limit=200{query}"), &cookie, None)
+                .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["sql"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    let cookie = |user: Uuid| {
+        let db = f.db.clone();
+        async move { Fixture::session(&db, user).await }
+    };
+    let (recipient_cookie, other_cookie, nobody_cookie, far_cookie) = (
+        cookie(r).await,
+        cookie(other).await,
+        cookie(nobody).await,
+        cookie(far).await,
+    );
+    let none = String::new;
+    assert_eq!(
+        seen(f.admin_cookie.clone(), none()).await,
+        [
+            "Q-grantor",
+            "W5-by-other",
+            "W4-deleted-cluster",
+            "W3-second",
+            "W2-failed",
+            "Q-recipient",
+            "W1",
+            "W1-dry"
+        ]
+    );
+    assert_eq!(
+        seen(recipient_cookie.clone(), none()).await,
+        [
+            "W5-by-other",
+            "W4-deleted-cluster",
+            "W3-second",
+            "W2-failed",
+            "Q-recipient",
+            "W1",
+            "W1-dry"
+        ]
+    );
+    // The grantor administers this cluster: their runs on it, failed ones too.
+    assert_eq!(
+        seen(f.grantor_cookie.clone(), none()).await,
+        ["Q-grantor", "W2-failed", "W1"]
+    );
+    assert_eq!(seen(other_cookie.clone(), none()).await, ["W5-by-other"]);
+    assert!(seen(nobody_cookie, none()).await.is_empty());
+    assert!(seen(far_cookie, none()).await.is_empty());
+    let as_grantor = |grants: &'static str| {
+        let f = &f;
+        async move {
+            sqlx::query("DELETE FROM grants WHERE user_id=$1")
+                .bind(f.grantor)
+                .execute(&f.db)
+                .await
+                .unwrap();
+            for grant in grants.split(';').filter(|g| !g.is_empty()) {
+                let parts: Vec<&str> = grant.split(',').collect();
+                let (scope_id, scope) = match parts[0] {
+                    "project" => (f.project, "project"),
+                    "second" => (cluster2, "cluster"),
+                    _ => (f.cluster, "cluster"),
+                };
+                sqlx::query(
+                    "INSERT INTO grants(id,user_id,scope,scope_id,level,expires_at)
+                     VALUES ($1,$2,$3,$4,$5,now()+make_interval(secs=>$6::int))",
+                )
+                .bind(Uuid::new_v4())
+                .bind(f.grantor)
+                .bind(scope)
+                .bind(scope_id)
+                .bind(parts[1])
+                .bind(parts[2].parse::<i32>().unwrap())
+                .execute(&f.db)
+                .await
+                .unwrap();
+            }
+            seen(f.grantor_cookie.clone(), String::new()).await
+        }
+    };
+    // (grants as scope,level,seconds left; what the grantor sees)
+    for (grants, expected) in [
+        ("project,admin,3600", vec!["Q-grantor", "W2-failed", "W1"]),
+        ("project,admin,-1", vec!["Q-grantor"]),
+        ("project,write,3600", vec!["Q-grantor"]),
+        ("project,read,3600;cluster,admin,-3600", vec!["Q-grantor"]),
+        ("", vec!["Q-grantor"]),
+        ("second,admin,3600", vec!["Q-grantor", "W3-second"]),
+        (
+            "second,admin,3600;cluster,admin,3600",
+            vec!["Q-grantor", "W3-second", "W2-failed", "W1"],
+        ),
+    ] {
+        assert_eq!(as_grantor(grants).await, expected, "{grants}");
+    }
+    // Filters narrow what may be seen, never widen it.
+    for (query, expected) in [
+        (
+            format!("&cluster_id={}", f.cluster),
+            vec!["Q-grantor", "W2-failed", "W1"],
+        ),
+        (format!("&cluster_id={cluster2}"), vec!["W3-second"]),
+        (
+            format!("&user_id={r}"),
+            vec!["W3-second", "W2-failed", "W1"],
+        ),
+        (format!("&user_id={}", f.grantor), vec!["Q-grantor"]),
+        (format!("&user_id={other}"), vec![]),
+        ("&status=error".into(), vec!["W2-failed"]),
+        (
+            format!("&user_id={r}&status=error&cluster_id={}", f.cluster),
+            vec!["W2-failed"],
+        ),
+        (
+            "&kind=approved_write".into(),
+            vec!["W3-second", "W2-failed", "W1"],
+        ),
+        ("&kind=query".into(), vec!["Q-grantor"]),
+        (
+            "&kind=query,approved_write".into(),
+            vec!["Q-grantor", "W3-second", "W2-failed", "W1"],
+        ),
+        ("&kind=dry_run".into(), vec![]),
+    ] {
+        assert_eq!(
+            seen(f.grantor_cookie.clone(), query.clone()).await,
+            expected,
+            "{query}"
+        );
+    }
+    assert_eq!(
+        seen(recipient_cookie.clone(), "&kind=dry_run".into()).await,
+        ["W1-dry"]
+    );
+    assert_eq!(
+        seen(
+            recipient_cookie,
+            "&kind=query,approved_write&status=ok".into()
+        )
+        .await,
+        [
+            "W5-by-other",
+            "W4-deleted-cluster",
+            "W3-second",
+            "Q-recipient",
+            "W1"
+        ]
+    );
+    for bad in [
+        "&kind=",
+        "&kind=nope",
+        "&kind=query,",
+        "&kind=QUERY",
+        "&status=nope",
+        "&limit=0",
+        "&limit=201",
+    ] {
+        let (s, v) = f
+            .request(
+                "GET",
+                &format!("/history?x=1{bad}"),
+                &f.grantor_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+    }
+    // Pages: own queries, runs and both, among other people's, three to a
+    // second, so `created_at` ties inside pages and across them.
+    sqlx::query("DELETE FROM query_history")
+        .execute(&f.db)
+        .await
+        .unwrap();
+    for i in 0..40 {
+        let at = i / 3;
+        match i % 5 {
+            0 => add("own", f.grantor, "query", None, f.cluster, "ok", at).await,
+            1 => {
+                add(
+                    "ran",
+                    r,
+                    "approved_write",
+                    Some(f.grantor),
+                    f.cluster,
+                    "ok",
+                    at,
+                )
+                .await
+            }
+            2 => {
+                add(
+                    "own+ran",
+                    f.grantor,
+                    "approved_write",
+                    Some(f.grantor),
+                    f.cluster,
+                    "error",
+                    at,
+                )
+                .await
+            }
+            3 => add("foreign", r, "query", None, f.cluster, "ok", at).await,
+            _ => {
+                add(
+                    "foreign-ran-by-other",
+                    r,
+                    "approved_write",
+                    Some(other),
+                    f.cluster,
+                    "ok",
+                    at,
+                )
+                .await
+            }
+        }
+    }
+    let pages = |query: String, limit: usize| {
+        let f = &f;
+        async move {
+            let (mut got, mut cursor, mut pages) = (Vec::<Uuid>::new(), None::<String>, 0);
+            loop {
+                let after = cursor
+                    .as_ref()
+                    .map(|c| format!("&cursor={c}"))
+                    .unwrap_or_default();
+                let (s, v) = f
+                    .request(
+                        "GET",
+                        &format!("/history?limit={limit}{query}{after}"),
+                        &f.grantor_cookie,
+                        None,
+                    )
+                    .await;
+                assert_eq!(s, StatusCode::OK, "{v}");
+                let items = v["items"].as_array().unwrap();
+                assert!(items.len() <= limit, "{v}");
+                got.extend(
+                    items
+                        .iter()
+                        .map(|i| i["id"].as_str().unwrap().parse::<Uuid>().unwrap()),
+                );
+                pages += 1;
+                assert!(pages < 100);
+                match v["next_cursor"].as_str() {
+                    Some(next) => cursor = Some(next.to_owned()),
+                    None => return got,
+                }
+            }
+        }
+    };
+    let expected = |filter: &'static str| {
+        let f = &f;
+        async move {
+            sqlx::query_scalar::<_, Uuid>(&format!(
+                "SELECT id FROM query_history WHERE (user_id=$1 OR executed_by=$1) {filter}
+                 ORDER BY created_at DESC,id DESC"
+            ))
+            .bind(f.grantor)
+            .bind(f.recipient)
+            .fetch_all(&f.db)
+            .await
+            .unwrap()
+        }
+    };
+    let all = expected("AND $2::uuid IS NOT NULL").await;
+    assert_eq!(all.len(), 24);
+    for limit in [1, 2, 3, 7, 200] {
+        assert_eq!(pages(String::new(), limit).await, all, "limit {limit}");
+    }
+    let theirs = expected("AND user_id=$2").await;
+    assert_eq!(theirs.len(), 8);
+    assert_eq!(pages(format!("&user_id={r}&status=ok"), 3).await, theirs);
+    let errors = expected("AND status='error' AND $2::uuid IS NOT NULL").await;
+    assert_eq!(errors.len(), 8);
+    assert_eq!(pages("&status=error".into(), 2).await, errors);
+    let writes = expected("AND kind='approved_write' AND $2::uuid IS NOT NULL").await;
+    assert_eq!(writes.len(), 16);
+    assert_eq!(pages("&kind=approved_write".into(), 3).await, writes);
+    // The person who ran a write can be deleted; the entry keeps the email.
+    add(
+        "ran-by-nobody",
+        r,
+        "approved_write",
+        Some(nobody),
+        f.cluster,
+        "ok",
+        999,
+    )
+    .await;
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+        .bind(nobody)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(nobody)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let kept: (Option<Uuid>, Option<String>, String) = sqlx::query_as(
+        "SELECT executed_by,executed_by_email,kind FROM query_history WHERE sql='ran-by-nobody'",
+    )
+    .fetch_one(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        kept,
+        (
+            None,
+            Some("ran@harden.example".into()),
+            "approved_write".into()
+        )
+    );
+    f.close().await;
+}
+
+/// An upgrade that meets a long transaction on history gives up instead of
+/// stalling the gateway: 0014 waits at most two seconds for each lock, a
+/// query that queued behind it waits no longer, nothing of it is applied,
+/// the reason names the migration and the table, and the next start applies
+/// it.
+#[tokio::test]
+async fn an_upgrade_that_meets_a_long_transaction_on_history_fails_cleanly() {
+    use std::time::{Duration, Instant};
+    let Ok(url) = std::env::var("VISP_GATE_TEST_DATABASE_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let root = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("vda_upgrade_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&root)
+        .await
+        .unwrap();
+    let mut cleanup = Cleanup::new(&url, vec![format!("DROP SCHEMA {schema} CASCADE")]);
+    // A node's pool: one per start, as each start is a new process.
+    let node = |size: u32| {
+        let (url, path) = (url.clone(), format!("SET search_path TO {schema},public"));
+        async move {
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(size)
+                .after_connect(move |c, _| {
+                    let path = path.clone();
+                    Box::pin(async move {
+                        sqlx::query(&path).execute(&mut *c).await?;
+                        Ok(())
+                    })
+                })
+                .connect(&url)
+                .await
+                .unwrap()
+        }
+    };
+    // The schema as the release before history kinds left it.
+    let db = node(1).await;
+    let mut before = sqlx::migrate!("./migrations");
+    before.migrations = std::borrow::Cow::Owned(
+        before
+            .migrations
+            .iter()
+            .filter(|migration| migration.version < 14)
+            .cloned()
+            .collect(),
+    );
+    before.run(&db).await.unwrap();
+    db.close().await;
+    // A backup, say: a transaction that has read history and stays open.
+    let others = node(2).await;
+    let mut backup = others.begin().await.unwrap();
+    sqlx::query("SELECT count(*) FROM query_history")
+        .execute(&mut *backup)
+        .await
+        .unwrap();
+    // How many sessions wait for a lock on this history table.
+    let table = format!("{schema}.query_history");
+    let waiting = |at_least: i64| {
+        let (root, table) = (root.clone(), table.clone());
+        async move {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(60) {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_locks WHERE relation=to_regclass($1) AND NOT granted",
+                )
+                .bind(&table)
+                .fetch_one(&root)
+                .await
+                .unwrap();
+                if count >= at_least {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            false
+        }
+    };
+    let upgrading = node(1).await;
+    let mut migration = {
+        let upgrading = upgrading.clone();
+        tokio::spawn(async move {
+            let result = vda_server::db::migrate(&upgrading).await;
+            (result, Instant::now())
+        })
+    };
+    // The upgrade reaches 0014 (after any other test's migrations, which
+    // share the migration lock) and waits for the backup.
+    let upgrade_waits = waiting(1).await;
+    let since = Instant::now();
+    // A query of another node, sent now, queues behind the upgrade.
+    let reader = {
+        let others = others.clone();
+        tokio::spawn(async move {
+            let start = Instant::now();
+            sqlx::query("SELECT count(*) FROM query_history")
+                .execute(&others)
+                .await
+                .unwrap();
+            start.elapsed()
+        })
+    };
+    let reader_queued = upgrade_waits && waiting(2).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(20), &mut migration).await;
+    // Whatever happened, end the backup first: then nothing waits any more,
+    // and the test ends, failed or passed.
+    migration.abort();
+    backup.rollback().await.unwrap();
+    let waited = tokio::time::timeout(Duration::from_secs(20), reader).await;
+    // The node exits with the error, and its connection closes: the
+    // migration lock that SQLx still holds on it goes too.
+    upgrading.close().await;
+    others.close().await;
+    assert!(upgrade_waits, "the upgrade never waited for the backup");
+    assert!(reader_queued, "the query never queued behind the upgrade");
+    let (failed, ended) = outcome
+        .expect("the upgrade waited for the backup without a limit")
+        .unwrap();
+    let error = failed.expect_err("the upgrade did not wait for the backup");
+    assert!(error.to_string().contains("lock timeout"), "{error}");
+    let gave_up = ended - since;
+    assert!(gave_up < Duration::from_secs(10), "{gave_up:?}");
+    let waited = waited.expect("the query waited for ever").unwrap();
+    assert!(
+        waited < Duration::from_secs(10),
+        "a query waited {waited:?}"
+    );
+    // The reason says which migration, and why.
+    let (migration, hint) = vda_server::db::migration_failure(&error);
+    assert_eq!(migration, Some(14));
+    assert!(
+        hint.contains("query_history") && hint.contains("Nothing of migration 14 was changed"),
+        "{hint}"
+    );
+    let db = node(1).await;
+    let applied: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version>=14")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(applied, 0, "nothing of the upgrade is applied");
+    let kind = || {
+        let (db, schema) = (db.clone(), schema.clone());
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT column_name::text FROM information_schema.columns
+                 WHERE table_schema=$1 AND table_name='query_history' AND column_name='kind'",
+            )
+            .bind(schema)
+            .fetch_optional(&db)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(kind().await, None);
+    // The next start applies it.
+    vda_server::db::migrate(&db).await.unwrap();
+    assert_eq!(kind().await.as_deref(), Some("kind"));
+    db.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&root)
+        .await
+        .unwrap();
+    cleanup.disarm();
+    root.close().await;
+}
+
+/// The count of rows and their sum of `n`: what a write would change.
+async fn shape_of(target: &sqlx::PgPool, table: &str) -> (i64, i64) {
+    sqlx::query_as(&format!(
+        "SELECT count(*)::int8,coalesce(sum(n),0)::int8 FROM {table}"
+    ))
+    .fetch_one(target)
+    .await
+    .unwrap()
+}
 fn denied_for(v: &Value, code: &str) -> bool {
     v["error"]["code"] == "query_denied"
         && v["error"]["details"]["issues"]
@@ -7280,8 +10702,8 @@ fn denied_for(v: &Value, code: &str) -> bool {
 
 /// EXPLAIN ANALYZE of a write runs the write, and PostgreSQL reports
 /// `EXPLAIN` for it, not the rows it changed: the affected-row limit did not
-/// stop it and the gateway counted none. A write in WITH under a SELECT, or
-/// next to the statement's own write, is not counted either. Each is refused on
+/// stop it and history counted none. A write in WITH under a SELECT, or next
+/// to the statement's own write, is not counted either. Each is refused on
 /// every path, for people and agents, with approval required or not, and a
 /// request stored before the fix does not run. Plain EXPLAIN of a write still
 /// shows the plan.
@@ -7342,8 +10764,8 @@ async fn writes_whose_rows_cannot_be_counted_never_run() {
             assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
             assert!(denied_for(&v, code), "{sql}: {v}");
             assert_eq!(
-                history_of(&f, sql).await.last().map(String::as_str),
-                Some("blocked"),
+                history_of(&f, sql).await.last().map(|row| row.1.clone()),
+                Some("blocked".into()),
                 "{sql}"
             );
             let (s, v) = request_write(&f, sql).await;
@@ -7574,6 +10996,724 @@ async fn mysql_explain_analyze_of_a_write_is_refused() {
     assert_eq!(state().await, before);
     sqlx::query(&format!("DROP TABLE {t}"))
         .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// A MySQL target with a table `t` of five rows, for the cluster of `f`. The
+/// pool on that target, the table's name and a cleanup that drops every
+/// table and view whose name starts with it.
+async fn mysql_target(f: &Fixture, prefix: &str) -> Option<(sqlx::MySqlPool, String, Cleanup)> {
+    let Ok(mysql_url) = std::env::var("VISP_GATE_TEST_MYSQL_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_MYSQL_URL is not set");
+        return None;
+    };
+    let mysql = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(&mysql_url)
+        .await
+        .unwrap();
+    let t = format!("{prefix}_{}", Uuid::new_v4().simple());
+    let cleanup = Cleanup::new(
+        &mysql_url,
+        vec![
+            format!("DROP VIEW IF EXISTS {t}_v"),
+            format!("DROP TABLE IF EXISTS {t}, {t}_new, {t}_copy, {t}_like, {t}_renamed"),
+        ],
+    );
+    for sql in [
+        format!("CREATE TABLE {t}(id INT PRIMARY KEY, note TEXT, n INT NOT NULL DEFAULT 0)"),
+        format!("INSERT INTO {t}(id,note) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')"),
+    ] {
+        sqlx::query(&sql).execute(&mysql).await.unwrap();
+    }
+    let at = url::Url::parse(&mysql_url).unwrap();
+    sqlx::query(
+        "UPDATE clusters SET engine='mysql',host=$2,port=$3,database=$4,username=$5,password_enc=$6
+         WHERE id=$1",
+    )
+    .bind(f.cluster)
+    .bind(at.host_str().unwrap())
+    .bind(i32::from(at.port().unwrap_or(3306)))
+    .bind(at.path().trim_start_matches('/'))
+    .bind(at.username())
+    .bind(
+        Crypto::new(&[4; 32])
+            .encrypt(f.cluster, at.password().unwrap_or(""))
+            .unwrap(),
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    Some((mysql, t, cleanup))
+}
+/// The tables and views whose name starts with `t`, the rows of `t` and
+/// the sum of its `n`, and the databases whose name starts with `t`.
+async fn mysql_shape(mysql: &sqlx::MySqlPool, t: &str) -> (Vec<String>, i64, i64, i64) {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT CAST(table_name AS CHAR) FROM information_schema.tables
+         WHERE table_schema = DATABASE() AND table_name LIKE CONCAT(?, '%') ORDER BY 1",
+    )
+    .bind(t)
+    .fetch_all(mysql)
+    .await
+    .unwrap();
+    let (rows, sum): (i64, i64) = sqlx::query_as(&format!(
+        "SELECT CAST(count(*) AS SIGNED),CAST(coalesce(sum(n),0) AS SIGNED) FROM {t}"
+    ))
+    .fetch_one(mysql)
+    .await
+    .unwrap();
+    let databases: i64 = sqlx::query_scalar(
+        "SELECT CAST(count(*) AS SIGNED) FROM information_schema.schemata
+         WHERE schema_name LIKE CONCAT(?, '%')",
+    )
+    .bind(t)
+    .fetch_one(mysql)
+    .await
+    .unwrap();
+    (names, rows, sum, databases)
+}
+/// One statement of each kind of schema change the guard knows, on MySQL.
+fn mysql_schema_changes(t: &str) -> Vec<String> {
+    vec![
+        format!("CREATE TABLE {t}_new (id INT)"),
+        format!("CREATE TABLE {t}_copy AS SELECT id, note FROM {t}"),
+        format!("CREATE TABLE {t}_copy SELECT id FROM {t}"),
+        format!("CREATE TABLE {t}_like LIKE {t}"),
+        format!("CREATE TEMPORARY TABLE {t}_tmp (id INT)"),
+        format!("CREATE VIEW {t}_v AS SELECT id FROM {t}"),
+        format!("CREATE OR REPLACE VIEW {t}_v AS SELECT id FROM {t}"),
+        format!("ALTER VIEW {t}_v AS SELECT id, note FROM {t}"),
+        format!("DROP VIEW {t}_v"),
+        format!("ALTER TABLE {t} ADD COLUMN x INT"),
+        format!("CREATE INDEX {t}_i ON {t}(n)"),
+        format!("DROP INDEX {t}_i ON {t}"),
+        format!("CREATE DATABASE {t}_db"),
+        format!("DROP TRIGGER IF EXISTS {t}_tr"),
+        format!("TRUNCATE TABLE {t}"),
+        format!("RENAME TABLE {t} TO {t}_renamed"),
+        format!("DROP TABLE {t}"),
+    ]
+}
+
+/// MySQL commits most schema changes by itself, outside the transaction in
+/// which the gateway counts, limits and rolls back a change, so the gateway
+/// cannot run one safely; and outside that transaction its MySQL sessions are
+/// read-only. Each kind used to be accepted at `POST /approvals` and to fail
+/// at "Approve and run" with 502 "Cannot execute statement in a READ ONLY
+/// transaction". Now each is refused when it is checked, run or requested,
+/// with the reason (`mysql_schema_change`); an agent is told to stop; a
+/// request stored earlier is refused when it is run; nothing changes.
+#[tokio::test]
+async fn mysql_schema_changes_are_refused_before_they_are_requested() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let Some((mysql, t, mut leftovers)) = mysql_target(&f, "vda_ddl").await else {
+        return f.close().await;
+    };
+    let mut policy = Policy::for_environment("development");
+    policy.allow_ddl = true;
+    f.policy(&policy).await;
+    let before = mysql_shape(&mysql, &t).await;
+    assert_eq!(before, (vec![t.clone()], 5, 0, 0));
+    let statements = mysql_schema_changes(&t);
+    for sql in &statements {
+        let (s, v) = f
+            .request(
+                "POST",
+                &format!("/clusters/{}/analyze", f.cluster),
+                &f.grantor_cookie,
+                Some(json!({ "sql": sql })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["verdict"], "deny", "{sql}: {v}");
+        // No policy or access lets it run here: nobody is sent to change one.
+        assert_eq!(
+            (
+                &v["preflight"]["state"],
+                &v["preflight"]["action"],
+                &v["preflight"]["code"]
+            ),
+            (
+                &json!("blocked"),
+                &json!("edit_sql"),
+                &json!("mysql_schema_change")
+            ),
+            "{sql}: {v}"
+        );
+        let (s, v) = console(&f, &f.grantor_cookie, sql, None).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+        assert!(denied_for(&v, "mysql_schema_change"), "{sql}: {v}");
+        let (s, v) = request_write(&f, sql).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+        assert!(denied_for(&v, "mysql_schema_change"), "{sql}: {v}");
+        assert!(
+            v.to_string()
+                .contains("MySQL commits most schema changes by itself"),
+            "{sql}: {v}"
+        );
+    }
+    // With schema changes off in the policy the answer is the same: the
+    // person is not sent to change a policy that would not let it run.
+    policy.allow_ddl = false;
+    f.policy(&policy).await;
+    for sql in &statements {
+        let (s, v) = f
+            .request(
+                "POST",
+                &format!("/clusters/{}/analyze", f.cluster),
+                &f.grantor_cookie,
+                Some(json!({ "sql": sql })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["verdict"], "deny", "{sql}: {v}");
+        assert_eq!(
+            (
+                &v["preflight"]["state"],
+                &v["preflight"]["action"],
+                &v["preflight"]["code"]
+            ),
+            (
+                &json!("blocked"),
+                &json!("edit_sql"),
+                &json!("mysql_schema_change")
+            ),
+            "{sql}: {v}"
+        );
+        assert!(!v.to_string().contains("ddl_disabled"), "{sql}: {v}");
+    }
+    policy.allow_ddl = true;
+    f.policy(&policy).await;
+    // A request stored earlier, already approved, does not run.
+    for sql in [&statements[1], &statements[14]] {
+        let stored = f.approval(sql, "approved").await;
+        let (s, v) = f
+            .request(
+                "POST",
+                &format!("/approvals/{stored}/execute"),
+                &f.grantor_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {v}");
+        assert!(denied_for(&v, "mysql_schema_change"), "{sql}: {v}");
+        let (_, v) = f
+            .request(
+                "GET",
+                &format!("/approvals/{stored}"),
+                &f.admin_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(v["status"], "failed", "{sql}: {v}");
+    }
+    // An agent is told that this cannot run here, and to stop.
+    let agent = new_agent(&f, &f.grantor_cookie, "Schema helper", "write").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    let (failed, v) = tool(
+        &f,
+        &token,
+        "propose_write",
+        json!({"task":"Copy the notes","database":f.cluster,"sql":statements[1]}),
+    )
+    .await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "query_denied", "{v}");
+    assert_eq!(v["error"]["fix"]["action"], "stop", "{v}");
+    assert!(
+        v["error"]["fix"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("cannot run through the gateway on MySQL"),
+        "{v}"
+    );
+    assert_eq!(mysql_shape(&mysql, &t).await, before);
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// A statement on `t` that looks at 5^12 rows, one by one: it runs far
+/// longer than 100 ms on PostgreSQL and MySQL.
+fn slow_count(t: &str) -> String {
+    let names = (0..12).map(|n| format!("t{n}")).collect::<Vec<_>>();
+    let tables = names
+        .iter()
+        .map(|name| format!("{t} {name}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sum = names
+        .iter()
+        .map(|name| format!("{name}.id"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    format!("SELECT count(*) FROM {tables} WHERE {sum} < 0")
+}
+/// Run `sql` from the console as the cluster's administrator, cancel it
+/// once the gateway has it, and return the answer.
+async fn cancelled_run(f: &Fixture, sql: &str) -> (StatusCode, Value) {
+    let query_id = Uuid::new_v4();
+    let path = format!("/clusters/{}/query", f.cluster);
+    let run = f.request(
+        "POST",
+        &path,
+        &f.grantor_cookie,
+        Some(json!({ "sql": sql, "query_id": query_id })),
+    );
+    let cancel = async {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !f.state.core.active.contains_key(&query_id) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the query never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let (s, v) = f
+            .request(
+                "POST",
+                &format!("/queries/{query_id}/cancel"),
+                &f.grantor_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    };
+    tokio::join!(run, cancel).0
+}
+/// Point the fixture's cluster at a port where nothing listens.
+async fn unreachable(f: &Fixture) {
+    sqlx::query("UPDATE clusters SET port=9, updated_at=now() WHERE id=$1")
+        .bind(f.cluster)
+        .execute(&f.db)
+        .await
+        .unwrap();
+}
+/// The answer is 502 `upstream` with `details.reason` set to `reason`, and
+/// nothing else in `details`.
+fn upstream_because(s: StatusCode, v: &Value, reason: &str, context: &str) {
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{context}: {v}");
+    assert_eq!(v["error"]["code"], "upstream", "{context}: {v}");
+    assert_eq!(
+        v["error"]["details"],
+        json!({ "reason": reason }),
+        "{context}: {v}"
+    );
+}
+
+/// A client tells the failures of a statement apart by `details.reason` of
+/// the 502 `upstream` answer, not by its message: each reason that can
+/// happen on PostgreSQL, through the gateway. (`cost_unknown` cannot:
+/// PostgreSQL always estimates a cost; see the MySQL test.)
+#[tokio::test]
+async fn every_upstream_failure_says_why_on_postgres() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let t = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {t}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into()];
+    policy.require_approval_for_writes = false;
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    // The database's own message, and the same reason for a request whose
+    // dry run fails.
+    let sql = format!("SELECT nosuch FROM {t}");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "database", &sql);
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("nosuch"),
+        "{v}"
+    );
+    let sql = format!("UPDATE {t} SET nosuch = 1 WHERE id = 1");
+    let (s, v) = request_write(&f, &sql).await;
+    upstream_because(s, &v, "database", &sql);
+    // The database's message, hidden: it could hold a masked value.
+    let sql = format!("SELECT email::integer FROM {t}");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "hidden", &sql);
+    assert_hidden(&v, &["secret"], &sql);
+    // More rows than the policy lets a write change.
+    let sql = format!("UPDATE {t} SET n = n + 1 WHERE id IN (1, 2, 3)");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "affected_row_limit", &sql);
+    // Cancelled by a person.
+    let (s, v) = cancelled_run(&f, &slow_count(&t)).await;
+    upstream_because(s, &v, "cancelled", "cancel");
+    // Past the statement time limit.
+    policy.statement_timeout_ms = 100;
+    policy.lock_timeout_ms = 100;
+    f.policy(&policy).await;
+    let (s, v) = console(&f, &f.grantor_cookie, &slow_count(&t), None).await;
+    upstream_because(s, &v, "timeout", "timeout");
+    // No connection to the database (within a time limit longer than the
+    // pool's wait for a connection).
+    policy.statement_timeout_ms = 60000;
+    policy.lock_timeout_ms = 10000;
+    f.policy(&policy).await;
+    unreachable(&f).await;
+    let (s, v) = console(&f, &f.grantor_cookie, &format!("SELECT id FROM {t}"), None).await;
+    upstream_because(s, &v, "unavailable", "unreachable");
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// The same on MySQL, and `cost_unknown`: MySQL gives no cost for a
+/// statement without a table, and the policy has a cost limit.
+#[tokio::test]
+async fn every_upstream_failure_says_why_on_mysql() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let Some((mysql, t, mut leftovers)) = mysql_target(&f, "vda_reason").await else {
+        return f.close().await;
+    };
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["note".into()];
+    policy.require_approval_for_writes = false;
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    let sql = format!("SELECT nosuch FROM {t}");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "database", &sql);
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("nosuch"),
+        "{v}"
+    );
+    let sql = format!("SELECT id FROM {t} WHERE JSON_EXTRACT(note, '$.a') IS NULL");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "hidden", &sql);
+    let sql = format!("UPDATE {t} SET n = n + 1 WHERE id IN (1, 2, 3)");
+    let (s, v) = console(&f, &f.grantor_cookie, &sql, None).await;
+    upstream_because(s, &v, "affected_row_limit", &sql);
+    // The same reason after "Approve and run".
+    policy.require_approval_for_writes = true;
+    f.policy(&policy).await;
+    let (id, _) = requested(&f, &sql).await;
+    let (s, v) = approve(&f, id, true).await;
+    upstream_because(s, &v, "affected_row_limit", "approve and run");
+    policy.require_approval_for_writes = false;
+    let (s, v) = cancelled_run(&f, &slow_count(&t)).await;
+    upstream_because(s, &v, "cancelled", "cancel");
+    policy.statement_timeout_ms = 100;
+    policy.lock_timeout_ms = 100;
+    f.policy(&policy).await;
+    let (s, v) = console(&f, &f.grantor_cookie, &slow_count(&t), None).await;
+    upstream_because(s, &v, "timeout", "timeout");
+    policy.statement_timeout_ms = 60000;
+    policy.lock_timeout_ms = 10000;
+    policy.max_cost = Some(1000.0);
+    f.policy(&policy).await;
+    let (s, v) = console(&f, &f.grantor_cookie, "SELECT 1", None).await;
+    upstream_because(s, &v, "cost_unknown", "cost");
+    assert_eq!(v["error"]["message"], "Query cost could not be determined");
+    unreachable(&f).await;
+    let (s, v) = console(&f, &f.grantor_cookie, &format!("SELECT id FROM {t}"), None).await;
+    upstream_because(s, &v, "unavailable", "unreachable");
+    assert_eq!(mysql_shape(&mysql, &t).await.1, 5);
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// Store a password for the fixture's cluster that the database refuses.
+async fn wrong_password(f: &Fixture) {
+    sqlx::query("UPDATE clusters SET password_enc=$2, updated_at=now() WHERE id=$1")
+        .bind(f.cluster)
+        .bind(
+            Crypto::new(&[4; 32])
+                .encrypt(f.cluster, "a-password-the-database-refuses")
+                .unwrap(),
+        )
+        .execute(&f.db)
+        .await
+        .unwrap();
+}
+/// The database refuses the gateway's login (a wrong stored password): the
+/// reason is `unavailable` on a plain table and on a masked one, where the
+/// message is the database's too, never hidden (a login error holds no row
+/// value); the same for the schema read; an agent is not told to change its
+/// SQL. `refused` is a piece of the database's message.
+async fn a_refused_login_says_unavailable(
+    f: &Fixture,
+    policy: &mut Policy,
+    t: &str,
+    masked: &str,
+    refused: &str,
+) {
+    wrong_password(f).await;
+    let sql = format!("SELECT id, {masked} FROM {t}");
+    let mut messages = Vec::new();
+    for masking in [vec![], vec![masked.to_owned()]] {
+        policy.masked_columns = masking;
+        f.policy(policy).await;
+        let (s, v) = console(f, &f.grantor_cookie, &sql, None).await;
+        upstream_because(s, &v, "unavailable", &sql);
+        messages.push(v["error"]["message"].clone());
+    }
+    // The same message on a masked table as on a plain one: the database's.
+    assert!(
+        messages[0].as_str().unwrap().contains(refused),
+        "{messages:?}"
+    );
+    assert_eq!(messages[0], messages[1]);
+    let (s, v) = f
+        .request(
+            "GET",
+            &format!("/clusters/{}/schema?refresh=true", f.cluster),
+            &f.grantor_cookie,
+            None,
+        )
+        .await;
+    upstream_because(s, &v, "unavailable", "schema");
+    let agent = new_agent(f, &f.grantor_cookie, "Login check", "read").await;
+    let (_, token) = new_token(f, &f.grantor_cookie, agent).await;
+    let (failed, v) = tool(
+        f,
+        &token,
+        "run_query",
+        json!({"task":"Read","database":f.cluster,"sql":format!("SELECT id, {masked} FROM {t}")}),
+    )
+    .await;
+    assert!(failed, "{v}");
+    assert_eq!(v["error"]["code"], "upstream", "{v}");
+    assert_eq!(v["error"]["fix"]["action"], "retry_later", "{v}");
+}
+
+/// PostgreSQL: a refused login, and a write that waits for a row another
+/// session holds until the policy's lock timeout ends it (55P03).
+#[tokio::test]
+async fn a_refused_login_and_a_lock_timeout_say_why_on_postgres() {
+    const MASKED: &str = "email";
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let t = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {t}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.require_approval_for_writes = false;
+    policy.lock_timeout_ms = 200;
+    f.policy(&policy).await;
+    let mut holder = target.begin().await.unwrap();
+    sqlx::query(&format!("SELECT id FROM {t} WHERE id = 1 FOR UPDATE"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let sql = format!("UPDATE {t} SET n = n + 1 WHERE id = 1");
+    let plain = console(&f, &f.grantor_cookie, &sql, None).await;
+    // On a table with a masked column the message is hidden, and the reason
+    // with it (a follow-up may tell this one apart).
+    policy.masked_columns = vec![MASKED.into()];
+    f.policy(&policy).await;
+    let masked = console(&f, &f.grantor_cookie, &sql, None).await;
+    // Let go of the row before asserting, so a failure leaves nothing locked
+    // and the table can be dropped.
+    holder.rollback().await.unwrap();
+    upstream_because(plain.0, &plain.1, "lock_timeout", &sql);
+    upstream_because(masked.0, &masked.1, "hidden", &sql);
+    a_refused_login_says_unavailable(
+        &f,
+        &mut policy,
+        &t,
+        MASKED,
+        "password authentication failed",
+    )
+    .await;
+    // A request's dry run takes its connection on the write path.
+    let sql = format!("UPDATE {t} SET n = n + 1 WHERE id = 1");
+    let (s, v) = request_write(&f, &sql).await;
+    upstream_because(s, &v, "unavailable", &sql);
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&target)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// MySQL: the same; the lock wait ends with 1205.
+#[tokio::test]
+async fn a_refused_login_and_a_lock_timeout_say_why_on_mysql() {
+    const MASKED: &str = "note";
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let Some((mysql, t, mut leftovers)) = mysql_target(&f, "vda_login").await else {
+        return f.close().await;
+    };
+    let mut policy = Policy::for_environment("development");
+    policy.require_approval_for_writes = false;
+    policy.lock_timeout_ms = 1000;
+    f.policy(&policy).await;
+    let mut holder = mysql.begin().await.unwrap();
+    sqlx::query(&format!("SELECT id FROM {t} WHERE id = 1 FOR UPDATE"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let sql = format!("UPDATE {t} SET n = n + 1 WHERE id = 1");
+    let plain = console(&f, &f.grantor_cookie, &sql, None).await;
+    // On a table with a masked column the message is hidden, and the reason
+    // with it (a follow-up may tell this one apart).
+    policy.masked_columns = vec![MASKED.into()];
+    f.policy(&policy).await;
+    let masked = console(&f, &f.grantor_cookie, &sql, None).await;
+    // Let go of the row before asserting, so a failure leaves nothing locked
+    // and the table can be dropped.
+    holder.rollback().await.unwrap();
+    upstream_because(plain.0, &plain.1, "lock_timeout", &sql);
+    upstream_because(masked.0, &masked.1, "hidden", &sql);
+    a_refused_login_says_unavailable(&f, &mut policy, &t, MASKED, "Access denied").await;
+    sqlx::query(&format!("DROP TABLE {t}"))
+        .execute(&mysql)
+        .await
+        .unwrap();
+    leftovers.disarm();
+    f.close().await;
+}
+
+/// An agent whose approved write was refused because the database's row
+/// limit was lowered afterwards reads one outcome, and one piece of advice: the
+/// write did not run, the request is used up, and it may ask again only if
+/// the limit was raised. Raising the limit does not revive the request; a
+/// new proposal is accepted.
+#[tokio::test]
+async fn an_agent_reads_why_its_approved_write_was_refused_by_a_lowered_limit() {
+    let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&target_url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let mut leftovers = Cleanup::new(&target_url, vec![format!("DROP TABLE IF EXISTS {table}")]);
+    let mut policy = Policy::for_environment("development");
+    policy.masked_columns = vec!["email".into()];
+    policy.require_approval_for_writes = true;
+    f.policy(&policy).await;
+    let agent = new_agent(&f, &f.grantor_cookie, "Limited", "write").await;
+    let (_, token) = new_token(&f, &f.grantor_cookie, agent).await;
+    let sql = format!("UPDATE {table} SET note='limited' WHERE id IN (1,2,3)");
+    let propose = json!({"task":"Fix three notes","database":f.cluster,"sql":sql});
+    let (failed, v) = tool(&f, &token, "propose_write", propose.clone()).await;
+    assert!(!failed, "{v}");
+    let id: Uuid = v["approval_id"].as_str().unwrap().parse().unwrap();
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/preview"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["preview"]["affected_rows"], 3, "{v}");
+    let (s, v) = approve(&f, id, false).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    policy.max_affected_rows = 1;
+    f.policy(&policy).await;
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/execute"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "approved_above_limit", "{v}");
+    let (failed, v) = tool(
+        &f,
+        &token,
+        "get_approval",
+        json!({"task":"Check","approval_id":id}),
+    )
+    .await;
+    assert!(!failed, "{v}");
+    let mut body = v.clone();
+    let object = body.as_object_mut().unwrap();
+    for volatile in [
+        "created_at",
+        "decided_at",
+        "executed_at",
+        "expires_at",
+        "reviewed_at",
+    ] {
+        object.remove(volatile);
+    }
+    assert_eq!(
+        body,
+        json!({
+            "approval_id": id,
+            "database": f.cluster,
+            "status": "failed",
+            "previewed": true,
+            "review_note": "ok",
+            "executed_rows": null,
+            "error_code": "approved_above_limit",
+            "error": "The write was not run: it changes more rows than this database's row limit now allows. The request is used up.",
+            "fix": {
+                "action": "ask_owner",
+                "hint": "The write did not run, and the request is used up: it changes more rows than this database's row limit now allows. Tell your owner. Propose the write again only if they say the limit was raised, or propose a smaller change."
+            }
+        }),
+        "{v}"
+    );
+    assert_eq!(
+        note_and_n(&target, &table, 1).await.0,
+        "first",
+        "nothing ran"
+    );
+    // The request is used up, also once the limit is raised again.
+    policy.max_affected_rows = 1000;
+    f.policy(&policy).await;
+    let (s, v) = f
+        .request(
+            "POST",
+            &format!("/approvals/{id}/execute"),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(
+        v["error"]["message"], "Approval is expired, not approved or already consumed",
+        "{v}"
+    );
+    // A new proposal of the same write is accepted.
+    let (failed, v) = tool(&f, &token, "propose_write", propose).await;
+    assert!(!failed, "{v}");
+    assert_ne!(v["approval_id"], json!(id), "{v}");
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&target)
         .await
         .unwrap();
     leftovers.disarm();

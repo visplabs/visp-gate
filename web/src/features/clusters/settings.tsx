@@ -5,6 +5,11 @@ import { Button, Confirm, Field } from '../../components/ui';
 import { useAction } from '../../lib/query';
 import { endpointChanged } from '../../lib/connection';
 import { useUser } from '../auth/session';
+import { useClusterListPath } from '../../lib/remembered-project';
+import {
+  releaseUnsaved,
+  UnsavedChangesGuard,
+} from '../../components/unsaved-guard';
 import {
   ConnectionFields,
   ConnectionTest,
@@ -20,8 +25,11 @@ export function ClusterSettings({ cluster }: { cluster: Cluster }) {
   const save = useAction('Cluster connection updated'),
     remove = useAction('Cluster deleted'),
     user = useUser(),
-    navigate = useNavigate();
+    navigate = useNavigate(),
+    clusterListPath = useClusterListPath();
   const requirePassword = endpointChanged(cluster, draft);
+  const dirty =
+    JSON.stringify(draft) !== JSON.stringify(connectionDraft(cluster));
   return (
     <div className="settings-page">
       <h2>Connection settings</h2>
@@ -82,6 +90,7 @@ export function ClusterSettings({ cluster }: { cluster: Cluster }) {
           </Button>
         </div>
       </form>
+      <UnsavedChangesGuard when={dirty} what="connection changes" />
       {user?.org_role === 'admin' && (
         <section className="danger-zone">
           <h3>Delete cluster</h3>
@@ -103,12 +112,22 @@ export function ClusterSettings({ cluster }: { cluster: Cluster }) {
         title="Delete cluster?"
         description={`Type ${cluster.name} to confirm removing this connection.`}
         danger
-        busy={remove.isPending || confirmation !== cluster.name}
+        busy={remove.isPending}
+        busyLabel="Deleting…"
+        disabled={confirmation !== cluster.name}
+        disabledReason={`Type ${cluster.name} above to delete it.`}
+        confirmLabel="Delete cluster"
         onConfirm={() => {
           if (confirmation === cluster.name)
             remove.mutate(
               { path: `/clusters/${cluster.id}`, method: 'DELETE' },
-              { onSuccess: () => navigate('/clusters') },
+              {
+                onSuccess: () => {
+                  // Unsaved changes to a deleted cluster are moot.
+                  releaseUnsaved();
+                  navigate(clusterListPath());
+                },
+              },
             );
         }}
       >

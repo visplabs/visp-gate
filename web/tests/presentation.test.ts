@@ -50,5 +50,5 @@ it('formats ages independently of timezone and handles malformed dates', () => {
   const now = Date.parse('2026-10-02T12:00:00Z');
   expect(relativeTime('2026-10-02T11:48:00Z', now)).toBe('12 min ago');
   expect(relativeTime('2026-10-01T12:00:00Z', now)).toBe('1 day ago');
-  expect(relativeTime('bad', now)).toBe('Time unavailable');
+  expect(relativeTime('bad', now)).toBe('Unknown');
 });

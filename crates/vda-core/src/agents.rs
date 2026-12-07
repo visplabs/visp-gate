@@ -143,7 +143,9 @@ pub async fn still_valid(pool: &sqlx::PgPool, token_id: Uuid) -> Result<bool, Ap
 /// records the query in the same transaction, so parallel requests cannot all
 /// pass a count that none of them has added to yet: the row lock makes them
 /// take turns. Every recorded attempt counts, blocked ones too, so a loop of
-/// refusals also runs out. A refusal records nothing.
+/// refusals also runs out. A refusal records nothing. An approved write of
+/// the agent's request is recorded under the agent but does not count: a
+/// person approved and ran it.
 pub async fn reserve_budget(tx: &mut sqlx::PgConnection, agent_id: Uuid) -> Result<(), ApiError> {
     let budget: Option<i32> =
         sqlx::query_scalar("SELECT hourly_query_budget FROM agents WHERE id=$1 FOR NO KEY UPDATE")
@@ -155,7 +157,7 @@ pub async fn reserve_budget(tx: &mut sqlx::PgConnection, agent_id: Uuid) -> Resu
     // Counting stops at the budget, so a long history costs no more than a short one.
     let used: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (SELECT 1 FROM query_history WHERE agent_id=$1
-         AND created_at>now()-interval '1 hour' LIMIT $2) recent",
+         AND created_at>now()-interval '1 hour' AND kind<>'approved_write' LIMIT $2) recent",
     )
     .bind(agent_id)
     .bind(i64::from(budget))
@@ -166,7 +168,8 @@ pub async fn reserve_budget(tx: &mut sqlx::PgConnection, agent_id: Uuid) -> Resu
     }
     let wait: Option<f64> = sqlx::query_scalar(
         "SELECT EXTRACT(EPOCH FROM (min(created_at)+interval '1 hour'-now()))::float8
-         FROM query_history WHERE agent_id=$1 AND created_at>now()-interval '1 hour'",
+         FROM query_history WHERE agent_id=$1 AND created_at>now()-interval '1 hour'
+         AND kind<>'approved_write'",
     )
     .bind(agent_id)
     .fetch_one(&mut *tx)

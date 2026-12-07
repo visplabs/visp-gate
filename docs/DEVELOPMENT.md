@@ -60,7 +60,7 @@ Demo database accounts:
 
 In the console, add a cluster for `127.0.0.1:55432` (PostgreSQL) or
 `127.0.0.1:33306` (MySQL), database `shop`, user `shop_reader`, with
-environment `development` and TLS mode `disable`. The local databases have no
+provider `onprem`, environment `development` and TLS mode `disable`. The local databases have no
 certificate the gateway can verify, so the default `verify full` fails the
 connection test. Loopback
 hosts work here only because `dev-local.sh` sets `VISP_GATE_ALLOW_PRIVATE_TARGETS`.

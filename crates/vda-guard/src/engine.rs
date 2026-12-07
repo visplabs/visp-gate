@@ -172,8 +172,13 @@ fn statement_analysis(
     if facts.cross_join {
         detail.issues.push(Issue::new(Severity::Warning, "cross_join", "This query contains a cross join and may produce a Cartesian product. Add a join condition or tightly bound both inputs."));
     }
+    // MySQL commits most schema changes by itself, so they cannot run in the
+    // transaction that counts, limits and rolls back a change; and the
+    // gateway's MySQL sessions are read-only outside that transaction. No
+    // access or policy lets one run, so none is named as the way on.
+    let mysql_schema_change = dialect == Dialect::MySql && kind == StatementKind::Ddl;
     // SELECT INTO may coexist with a modifying CTE; both write and DDL gates apply.
-    if kind == StatementKind::Ddl && !facts.writes.is_empty() {
+    if kind == StatementKind::Ddl && !facts.writes.is_empty() && !mysql_schema_change {
         if level == AccessLevel::Read {
             detail.issues.push(Issue::new(
                 Severity::Block,
@@ -189,15 +194,27 @@ fn statement_analysis(
             ));
         }
     }
+    if mysql_schema_change {
+        detail.issues.push(Issue::new(
+            Severity::Block,
+            "mysql_schema_change",
+            MYSQL_SCHEMA_CHANGE,
+        ));
+    }
     let verdict = policy::apply(&mut detail, level, policy, facts.locking);
     (detail, verdict)
 }
 
+/// Why a schema change is refused on MySQL, for every caller and policy.
+const MYSQL_SCHEMA_CHANGE: &str = "Schema changes cannot run through the gateway on MySQL. MySQL commits most schema changes by itself, outside the transaction in which the gateway counts, limits and rolls back a change, so they could be neither limited nor undone, and a temporary table would end with the gateway's connection. Make schema changes on MySQL with your migration tool or the database's own administration.";
+
+/// SELECT INTO a name on MySQL: taken as a schema change, which never runs there.
+const SELECT_INTO_MYSQL: &str = "SELECT INTO with a table name is taken as a schema change, and schema changes cannot run through the gateway on MySQL. To read the rows, remove INTO.";
 /// Why EXPLAIN ANALYZE of a write is refused. PostgreSQL runs the write and
 /// reports `EXPLAIN` for it, never the rows it changed, so the affected-row
-/// limit could not stop it and an approval preview could not show them.
-/// Whether MySQL runs it depends on the server; the gateway would see no
-/// count either.
+/// limit could not stop it, an approval preview could not show them and
+/// history could not count them. Whether MySQL runs it depends on the
+/// server; the gateway would see no count either.
 const EXPLAIN_ANALYZE_WRITE_PG: &str = "EXPLAIN ANALYZE runs the statement, and this one changes data or the schema: the rows it changes cannot be counted, so the affected-row limit cannot apply. Use EXPLAIN without ANALYZE to see the plan, or run or request the change itself and read its preview.";
 const EXPLAIN_ANALYZE_WRITE_MYSQL: &str = "EXPLAIN ANALYZE of a statement that changes data or the schema is not accepted: the rows it changes cannot be counted, so the affected-row limit cannot apply. On MySQL the plan of a write is not available through the gateway. Run or request the change itself.";
 /// Why a write that is not the statement itself is refused: the database
@@ -274,7 +291,14 @@ fn effective_kind(
             ));
         }
         if facts.select_into {
-            issues.push(Issue::new(Severity::Warning, "select_into", "SELECT INTO creates a destination table. It is a schema change requiring Admin access and approval."));
+            issues.push(Issue::new(
+                Severity::Warning,
+                "select_into",
+                match dialect {
+                    Dialect::MySql => SELECT_INTO_MYSQL,
+                    _ => "SELECT INTO creates a destination table. It is a schema change requiring Admin access and approval.",
+                },
+            ));
             return StatementKind::Ddl;
         }
         if let Some(kind) = facts.writes.first() {

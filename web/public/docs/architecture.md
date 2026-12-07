@@ -63,8 +63,10 @@ functions, issues (with severity + stable code), risk level, overall verdict
 (MySQL: `SET SESSION TRANSACTION READ ONLY`, `max_execution_time`,
 `innodb_lock_wait_timeout`), streams rows and stops at the row/byte cap, always
 rolls back. Writes run in a transaction that is rolled back if affected rows
-exceed the cap. Cancellation kills the query server-side
-(`pg_cancel_backend` / `KILL QUERY`). Also: health probe, `EXPLAIN` cost,
+exceed the cap. Cancellation, the deadline and a dropped execution (its
+future dropped, for example its task aborted) kill the query server-side
+(`pg_cancel_backend` / `KILL QUERY`), on every path that runs a statement;
+closing the connection alone would leave it running. Also: health probe, `EXPLAIN` cost,
 schema introspection, connection test.
 
 ### crates/vda-discovery (cloud inventory)
@@ -137,7 +139,9 @@ Built to `web/dist`, embedded into the server binary with `rust-embed`.
   result jsonb, timestamps)
 - `query_history` (id, cluster_id, user_id, sql, verdict,
   status running|unknown|ok|blocked|error|cancelled,
-  row_count, elapsed_ms, error, created_at)
+  row_count, elapsed_ms, error, created_at,
+  kind query|dry_run|approved_write, approval_id, executed_by,
+  executed_by_email)
 - `health_checks` (cluster_id, status, latency_ms, server_version, is_replica,
   details jsonb, checked_at) — retained 7 days
 - `agent_sessions` (id, agent_id, token_id, started_at, last_step_at, steps,
@@ -172,7 +176,7 @@ Built to `web/dist`, embedded into the server binary with `rust-embed`.
   - `write` — may submit DML; executed only if policy `allow_writes`, and via
     approval if `require_approval_for_writes` (default true in production).
   - `admin` — manage cluster policy and grants; DDL only if policy `allow_ddl`,
-    always via approval.
+    always via approval, and never on MySQL (MySQL commits DDL by itself).
 - Four-eyes: an approver can never approve their own request.
 - Grants can expire (just-in-time access).
 

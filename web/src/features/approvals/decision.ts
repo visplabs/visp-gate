@@ -3,6 +3,7 @@
 // Pure functions of what the API sends; the screen only lays them out.
 import type { Analysis, Approval, Issue, RowSample } from '../../api/types';
 import { sqlParts } from '../../lib/activity';
+import { pastMoment } from '../../lib/approval-presentation';
 import {
   APPROVED_NOT_RUN,
   verdictOfApproval,
@@ -20,6 +21,8 @@ export type Viewer = {
   admin: boolean | undefined;
   /** The viewer may run an approved request: its requester or reviewer. */
   canExecute: boolean;
+  /** The viewer may withdraw it: only its requester. */
+  canWithdraw?: boolean;
 };
 
 export type NextStep = {
@@ -39,7 +42,13 @@ export function nextStep(
   >,
   viewer: Viewer,
 ): NextStep {
-  const verdict = verdictOfApproval(approval.status);
+  // Only a request that waits shows the gate's verdict (Held). Once it is
+  // decided, its header speaks of its own outcome, never in the guard's
+  // Allowed green or Blocked red.
+  const verdict =
+    approval.status === 'pending'
+      ? verdictOfApproval(approval.status)
+      : undefined;
   const agentDeleted = !!approval.agent && approval.agent.id === null;
   const previewFirst = !!approval.agent && !approval.preview;
   const reviewer = approval.reviewer?.name;
@@ -53,7 +62,9 @@ export function nextStep(
         };
       if (viewer.mine)
         return {
-          title: 'You asked for this: you cannot approve it',
+          title: approval.agent
+            ? `Your agent ${approval.agent.name} asked for this: you cannot approve it`
+            : 'You asked for this: you cannot approve it',
           detail: previewFirst
             ? 'Another cluster admin must review it. You can preview it meanwhile, or withdraw it.'
             : 'Another cluster admin must review it. You can withdraw it.',
@@ -100,7 +111,9 @@ export function nextStep(
       return {
         title: APPROVED_NOT_RUN,
         detail: viewer.canExecute
-          ? 'Run it before it expires, or withdraw it.'
+          ? viewer.canWithdraw
+            ? 'Run it before it expires, or withdraw it.'
+            : 'Run it before it expires.'
           : `${reviewer ?? 'The reviewer'} or the requester can run it before it expires.`,
         verdict,
       };
@@ -127,6 +140,12 @@ export function nextStep(
         return {
           title: 'Not run: the data changed after the approval',
           detail: 'Nothing was written. Ask again to review the new rows.',
+          verdict,
+        };
+      if (approval.error_code === 'approved_above_limit')
+        return {
+          title: 'Not run: the row limit was lowered after the approval',
+          detail: 'Nothing ran. Ask again once the limit allows it.',
           verdict,
         };
       if (approval.error_code === 'outcome_unknown')
@@ -265,7 +284,9 @@ export type Step = {
   note?: string | null;
 };
 
-/** One timeline of a request: asked, previewed, reviewed, run, receipt. */
+/** One timeline of a request: asked, previewed, reviewed, run, receipt.
+ * A step's time is left out when it is not a real time or not yet come
+ * ("Ran Jan 1, 2099" cannot be), as on the request's row and header. */
 export function timelineOf(
   approval: Pick<
     Approval,
@@ -281,6 +302,7 @@ export function timelineOf(
     | 'expires_at'
   >,
   live: boolean,
+  now = Date.now(),
 ): Step[] {
   const { status, preview } = approval;
   const open = (status === 'pending' || status === 'approved') && live;
@@ -288,7 +310,7 @@ export function timelineOf(
     key: 'asked',
     label: 'Asked',
     state: 'done',
-    at: approval.created_at,
+    at: pastMoment(approval.created_at, now),
     by: approval.agent
       ? `Agent ${approval.agent.name} for ${approval.requester.name}`
       : approval.requester.name,
@@ -327,7 +349,7 @@ export function timelineOf(
       key: 'review',
       label: 'Rejected',
       state: 'ended',
-      at: approval.reviewed_at,
+      at: pastMoment(approval.reviewed_at, now),
       by: approval.reviewer?.name,
       note: approval.review_note,
     };
@@ -336,7 +358,7 @@ export function timelineOf(
       key: 'review',
       label: 'Approved',
       state: 'done',
-      at: approval.reviewed_at,
+      at: pastMoment(approval.reviewed_at, now),
       by: approval.reviewer?.name,
       note: approval.review_note,
     };
@@ -352,7 +374,7 @@ export function timelineOf(
       key: 'review',
       label: 'Expired',
       state: 'ended',
-      at: approval.expires_at,
+      at: pastMoment(approval.expires_at, now),
       text: 'Nobody reviewed it in time. It will not run.',
     };
   else
@@ -367,7 +389,7 @@ export function timelineOf(
     key: 'run',
     label: 'Expired',
     state: 'ended',
-    at: approval.expires_at,
+    at: pastMoment(approval.expires_at, now),
     text: 'It was not run in time. It will not run.',
   };
   let run: Step;
@@ -377,7 +399,7 @@ export function timelineOf(
         key: 'run',
         label: 'Ran',
         state: 'done',
-        at: approval.executed_at,
+        at: pastMoment(approval.executed_at, now),
       };
       break;
     case 'executing':
@@ -393,7 +415,7 @@ export function timelineOf(
         key: 'run',
         label: 'Failed',
         state: 'ended',
-        at: approval.executed_at,
+        at: pastMoment(approval.executed_at, now),
       };
       break;
     case 'approved':

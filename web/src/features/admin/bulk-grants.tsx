@@ -3,7 +3,7 @@ import { request, json } from '../../api/client';
 import type { Grant } from '../../api/types';
 import { Confirm } from '../../components/ui';
 import { useToast } from '../../components/ui/toast';
-import { message } from '../../lib/utils';
+import { counted, message } from '../../lib/utils';
 /** Reports each failed revocation and retains it for an explicit retry. */
 export function BulkGrants({
   open,
@@ -39,7 +39,7 @@ export function BulkGrants({
       onOpenChange(false);
       void cache.invalidateQueries({ queryKey: ['api'] });
       if (result.removed.length)
-        toast(`${result.removed.length} grants revoked`);
+        toast(`${counted(result.removed.length, 'grant')} revoked`);
       if (result.errors.length) toast(result.errors.join('; '), 'error');
     },
     retry: false,
@@ -48,7 +48,9 @@ export function BulkGrants({
     <Confirm
       open={open}
       onOpenChange={onOpenChange}
-      title={`Revoke ${grants.length} selected grants?`}
+      title={`Revoke ${counted(grants.length, 'selected grant')}?`}
+      confirmLabel="Revoke grants"
+      busyLabel="Revoking…"
       description="These users lose the selected grants immediately. Other grants may still provide access. Each revocation is checked separately by the server."
       danger
       busy={remove.isPending}

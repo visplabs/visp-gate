@@ -2,11 +2,29 @@ import type { Page } from '@playwright/test';
 export type AuditFault = {
   path: string;
   kind:
-    'empty' | 'error' | 'loading' | 'long' | 'expired' | 'offline' | 'expiring';
+    | 'empty'
+    | 'error'
+    | 'loading'
+    | 'long'
+    | 'expired'
+    | 'offline'
+    | 'expiring'
+    /** Waits until the test clears or replaces this fault. */
+    | 'hold'
+    /** Answers with the gateway error in `answer`. */
+    | 'answer';
+  answer?: {
+    code: string;
+    message: string;
+    status: number;
+    details?: unknown;
+  };
 };
 declare global {
   interface Window {
     __uiAuditFault?: AuditFault;
+    /** How many calls the fault has answered so far. */
+    __uiAuditFaultHits?: number;
     __uiAuditAutoLogin?: boolean;
   }
 }
@@ -33,7 +51,10 @@ export async function installAuditTransport(page: Page, fault?: AuditFault) {
       await ready;
       const fault=window.__uiAuditFault;
       if (fault && path.startsWith(fault.path)) {
+        window.__uiAuditFaultHits=(window.__uiAuditFaultHits??0)+1;
         if(fault.kind==='loading') await new Promise(resolve=>setTimeout(resolve,3500));
+        if(fault.kind==='hold') while(window.__uiAuditFault===fault) await new Promise(resolve=>setTimeout(resolve,50));
+        if(fault.kind==='answer') throw new ApiError(fault.answer.code,fault.answer.message,fault.answer.status,fault.answer.details ?? null);
         if(fault.kind==='error') throw new ApiError('upstream','Database connection refused. Check cluster health and network reachability.',502);
         if(fault.kind==='expired') {window.dispatchEvent(new Event('vda:session-expired'));throw new ApiError('unauthenticated','Session expired',401);}
         if(fault.kind==='offline') {window.dispatchEvent(new Event('vda:unreachable'));throw new TypeError('Failed to fetch');}

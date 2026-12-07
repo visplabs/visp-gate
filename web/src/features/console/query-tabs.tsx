@@ -30,7 +30,9 @@ export function QueryTabs({
   const index = tabs.findIndex((tab) => tab.id === active),
     current = tabs[index];
   return (
-    <div className="query-tabbar">
+    // Closing the last tab but one disables the Close button: the focus
+    // then goes to the menu of the tab that is left.
+    <div className="query-tabbar" data-focus-return>
       <div className="query-tabs" role="tablist" aria-label="Queries">
         {tabs.map((tab, i) => (
           <button
@@ -96,6 +98,7 @@ export function QueryTabs({
             variant="ghost"
             aria-label={`Manage ${current?.name ?? 'query'}`}
             disabled={busy}
+            data-focus-target
           >
             <MoreHorizontal size={16} />
           </Button>

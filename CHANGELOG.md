@@ -7,6 +7,504 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+### Added
+
+- A failed statement's 502 `upstream` answer says why in a stable word,
+  `details.reason`: `database`, `lock_timeout` (it waited for a lock until
+  the policy's lock timeout; MySQL's `NOWAIT` stays `database`), `hidden`
+  (the database's message is hidden because of masked data), `timeout`,
+  `cancelled`, `affected_row_limit`, `unavailable` or `cost_unknown`. A
+  client no longer has to match the message text. The code, the status and
+  the message are unchanged; `details` was null before. The reason is on
+  the live answer only, not in history or on an approval.
+- When the database refuses the gateway's login at once, as for a wrong
+  stored password, the answer is `unavailable` with the database's message,
+  also for a query on masked data. It used to be treated as an error of the
+  statement: on masked data its message was hidden behind advice to check
+  type conversions, and an agent was told to change its SQL; an agent is
+  now told to try again later.
+- The console's Format keeps what fits on one line: a statement of up to
+  80 characters stays on one line (`select id, name from users where id = 1`),
+  and a longer one puts each clause that fits on its own line instead of
+  one line per column. Format only changes line breaks and indentation: it
+  reshapes the whitespace already between two pieces of the SQL (into one
+  space, or a line break and indentation), and never adds or removes a
+  space or changes any other character. So `x=-1`, `a=1`, `count (a)` and
+  `count(a)` stay as typed, and keywords keep the case they were typed in.
+  Strings, quoted names, comments and dollar-quoted bodies stay exactly as
+  typed. Before the editor's text is replaced, Format checks that nothing
+  else changed. When that check fails, or the SQL cannot be read (an
+  unclosed quote or comment), or it holds a control character, Format
+  leaves the SQL as it is and says why. Formatting twice gives the same
+  text. Format works on PostgreSQL clusters only. On a MySQL cluster it is
+  not available yet: the button is shown greyed out and says why, and
+  it never changes the SQL there (MySQL names a column it is not given a
+  name for by the exact text of its expression, spaces and line breaks
+  included).
+- The console's results say in their toolbar which statement made them
+  (its first line, whole on hover) and when it ran; on a phone the
+  _Completed_ badge makes room for it. Once the editor holds other SQL, the rows
+  are dimmed and a line says "Results are from an earlier statement";
+  running again clears it.
+- The console's schema marks a column the policy masks and a table it
+  blocks, with an icon, a word for screen readers and a sentence on hover.
+  The pre-flight bar warns when a statement names a table that is not in
+  the schema as loaded; the warning does not stop Run, and it says nothing
+  when the schema has not loaded or the name is a CTE, a function, a
+  system catalog or in a schema the console did not load. Columns are not
+  checked: the gateway's analysis lists a statement's tables, not its
+  columns.
+- When the database's message is hidden because it could contain values
+  from masked columns, the console says so and links to the cluster's
+  policy. The gateway's answer does not say which rule or column hid it,
+  so the console does not name one.
+- A workspace where nothing has run yet and nobody has asked for a write
+  offers its administrators _Try the demo_ on the overview: the commands
+  that start the demo and run its agent, each with a Copy button, and a
+  link to the demo guide. It goes once there is activity.
+- Approvals with no request at all shows one centred card instead of an
+  empty list beside an empty detail: what waits there, and the demo agent's
+  command to copy. A search or a cluster filter keeps the "no match" state.
+- The sign-in page says why it shows: "Your session ended. Sign in again."
+  after a session ended, "You signed out." after logging out, and nothing on
+  a first visit. It is said once, and nothing in the address can make it say
+  anything.
+- When the cluster list opens with eight clusters or fewer, its six
+  filters wait behind one _Filters_ button that counts the active ones;
+  closing it keeps every filter. When it opens with more clusters, or with
+  a filter in its address, the filters show as before. The choice is made
+  once, when the list has loaded, and does not change while the page stays
+  open.
+- On a phone (600px and narrower) History and the audit log show each row
+  as a card: the query or the action first, then each value under the name
+  of its column. Nothing scrolls sideways, and a screen reader still reads a
+  table with its headers. Wider screens are unchanged.
+- The docs in the console show their pictures (the demo guide's overview and
+  Connect an agent screens), no wider than the text. The user menu has
+  _Documentation_, a list of every document (`/help`), and the command
+  palette finds a document by its title.
+- When a review waits, the overview shows _Needs you_ first, above setup,
+  the agents and the gate's tiles, so its _Review_ button is no longer
+  pushed below the first screen by setup (with a short request reason it
+  is on the first screen at every size; a very long reason is shown in
+  full and can still push it down). When nothing waits, the order is as
+  before. The overview waits for the reviews at most a moment; if they
+  answer later, the section moves up once. A read that fails never moves
+  it. When it moves with the focus on one of its controls and that control
+  is still there, the focus stays there and that control is kept in view
+  (when the focused review itself goes, the focus falls to the page);
+  else, if the section was in view, its top is shown (moved up, the page goes to its top); else the
+  overview does not change the scroll.
+- An administrator can delete a user who never signed in (an invitation
+  made by mistake): _Delete user_ in the row's menu, with a confirmation
+  that names the person. `DELETE /users/:id?permanent=true` removes the
+  account and its grants and records `user.delete` with the email; it
+  answers 409 when the person has signed in or anything records them
+  (queries, requests, reviews, audit events, agents), and such an account
+  can still only be disabled, as before. Nobody can delete their own
+  account, so the last administrator stays. `DELETE /users/:id` now
+  refuses any query other than one `permanent=true` or `permanent=false`
+  with 400 (`?x=1` used to be ignored), so a mistyped flag such as
+  `?Permanent=true` never disables the account instead.
+- The audit events `user.create`, `user.update` and `user.disable` record
+  the person's `email` in `details`, so the audit log still names a person
+  after the account is deleted. Older events, which recorded none, are
+  named by the email of another loaded event about the same person, such
+  as its `user.delete`.
+- History has a _Kind of run_ filter: all kinds, queries, dry runs or
+  approved writes. Like the other filters it is in the address
+  (`?kind=dry_run`), the server does the filtering (`GET /history?kind=`),
+  so _Load more_ and the CSV export hold only that kind, and _Clear
+  filters_ takes it away. A kind in the address that the server does not
+  know is not sent: the list shows all kinds.
+
+### Fixed
+
+- The organization can no longer lose its last active administrator. Two
+  administrators who disabled or demoted each other at the same moment
+  both succeeded, and nobody was left to manage users. Now such requests
+  run one after the other, and the second gets 409 conflict ("The last
+  administrator cannot be removed.") and changes nothing. One request on
+  its own behaves as before.
+- Settings has one main heading, "Settings", above its tabs; each tab's
+  title is the next level down. Before, each tab had a main heading of its
+  own, so the page's outline changed with the tab. The browser tab's title
+  is unchanged.
+- The overview has one primary action once it has loaded: the first review
+  waiting, else setup's next step while setup shows, else connecting a first
+  agent, else _Open console_. While it loads, or when a read it needs
+  fails, it may have none. It had up to eight blue buttons. On a phone the
+  four buttons that can be the primary one (_Open console_, a review's
+  _Review_, setup's step and the empty Agents card's _Connect an agent_)
+  keep the 44px touch height when they are not.
+- Add cluster no longer assumes AWS: the provider starts empty and the
+  wizard asks for one. The TLS mode says what its default does and when to
+  change it, and saving a cluster whose connection test failed, or was not
+  run, asks first and names the failure; a cluster saved after a passed test
+  saves as before.
+
+- On PostgreSQL a statement whose execution was dropped before it ended (for
+  example a check that runs inside a request whose client went away, or a
+  run that an outer time limit ended) went on running on the database until
+  it finished or timed out, with its locks: the gateway only closed the
+  connection, and PostgreSQL does not notice that while a statement runs.
+  MySQL already stopped such a statement. The gateway now cancels it on the
+  server (`pg_cancel_backend`) on every path that runs one: a read, a write,
+  a dry run, an approved write, the cost check and the function check. In
+  the tests it stops within about 50 ms. On both engines a statement that
+  was cancelled and then dropped while the cancel was still being sent
+  also stops now; it used to run on.
+- A schema change on a MySQL cluster (`CREATE TABLE`, also `… AS SELECT`
+  and `… LIKE`, `CREATE VIEW`, `TRUNCATE`, `ALTER TABLE`, `DROP TABLE` and
+  the others) was accepted as an approval request with `allow_ddl` on, and
+  "Approve and run" then failed with 502 "Cannot execute statement in a
+  READ ONLY transaction". MySQL commits most schema changes by itself,
+  outside the transaction in which the gateway counts, limits and rolls back
+  a change, so the gateway cannot run one safely. The guard now refuses
+  every schema change it parses on MySQL when it is checked, run or
+  requested, whatever `allow_ddl` and the person's access say, with the
+  reason (issue `mysql_schema_change`) and without sending anyone to change
+  a policy or an access that would not help; the console says to make the
+  change outside the gateway, and an agent is told to stop. Schema
+  statements the parser does not know (`CREATE TRIGGER`, `CREATE
+  PROCEDURE`, `ALTER DATABASE` and others) were and are refused as
+  `parse_error`. A request stored before is refused when it is run.
+  `CREATE TEMPORARY TABLE` on MySQL used to run (the table ended with the
+  gateway's connection); it is now refused like the others. PostgreSQL is
+  unchanged.
+- In History, the two buttons in an expanded row ("Link to query" and "Open
+  in console") line up with a gap between them, and the expanded SQL uses the
+  full width of its cell. A long error message in an expanded row wraps
+  inside its cell instead of running across the other columns.
+- A database error is no longer replaced by "details hidden because the query
+  touches masked data" whenever a masked pattern has no table (such as
+  `email`). The gateway now prepares every statement before it runs it. A
+  name or syntax error the database raises while preparing (an unknown
+  column or table, a type mismatch, a typo) is shown as the database says
+  it, to people and agents: preparing reads no table row by itself. Any error
+  raised while the statement runs on a possibly masked table is still
+  hidden, because it can quote a stored value (a failed cast, a duplicate
+  key, a value cast to `regclass`). The new sentence says why it is hidden
+  and what the error is most likely about, and the agent's fix says the
+  same, except for a refused privilege, which still gets its own fix. The
+  error code stays `upstream`.
+- The gateway no longer writes a target database's error message to its log,
+  where it could quote a stored value: it logs the error's code and kind.
+  PostgreSQL notices, which a function can use to print a value, are not
+  logged either, whatever `RUST_LOG` says, and the driver no longer logs the
+  SQL text of target statements.
+- History counts the rows a write changed, as the database reports them: an
+  approved `UPDATE` of three rows was recorded with `row_count` 0.
+- History tells runs apart. Each entry has `kind`: `query`, `dry_run` (a
+  write run and rolled back for a preview) or `approved_write`, and
+  `GET /history` filters on it (`kind=query,approved_write` leaves out dry
+  runs). An approved write also has `approval_id`, `executed_by` and
+  `executed_by_email`: it stays under the requester, and names the person who
+  ran it, who now sees it in their own history while they administer the
+  cluster or its project. An approved write of an agent's request names the
+  agent, and does not count in its hourly budget. Entries from before are all
+  `query`. Upgrading: migrations 0014 to 0016 add the columns without
+  rewriting `query_history`. Reads and writes of history wait for the
+  instant that 0014 locks the table, unless a long transaction holds it
+  (then the migration gives up after about 2 s per lock and the node
+  restarts), and writes wait while an index is built (0.1 to 0.6 s measured
+  on a laptop with 1,000,000 rows; more on a busy server).
+  Do not upgrade during a backup. See [DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- An approved write that may no longer run because `max_affected_rows` was
+  lowered below the approved count now fails with its own code,
+  `409 approved_above_limit`, and says that it was not run. It said that the
+  data had changed. The request is used up: once the limit is raised, the
+  write needs a new request and approval. An agent reads the same code, with
+  the advice to ask its owner and to propose the write again only if the
+  limit was raised.
+- Approvals has a Done view, with its count, for requests that ran, failed,
+  or were rejected, withdrawn or expired; before, they were found only under
+  All. A write that is running is listed under Approved. A link to a request
+  opens the view that holds it. Beyond the first 50 requests the list says
+  what is loaded and offers Load more, also when a search matches nothing
+  yet, and Approved reads its own requests. A count is exact once its view
+  is read to the end; a "+" marks one that may still grow. With a cluster
+  chosen, the counts and the matches in other views are that cluster's. A
+  finished request shows its own outcome (Ran, Rejected, Withdrawn,
+  Expired), in its header too and in an agent's session, not the guard's
+  Allowed green or Blocked red. A search that matches nothing in the view
+  says how many requests match in other views and opens them; it also finds
+  the requester's email and the cluster. The note Reject asks for reads as an
+  error and goes when you move on.
+- A link to one query in History opens its row, brings all of it into view
+  (or its top, just under the top bar, when it is taller than the screen)
+  and focuses it, also when Load more brings it later; it could open below
+  the screen. "Link to query" used on the page keeps the screen and the
+  focus where they are. The linked row has a quiet tint, and when it is not
+  on screen a note says what may be why, and offers to clear what hides it
+  while keeping the link: hidden by the dates or the filters, older than the
+  loaded rows, or not in the list.
+- History shows which agent ran a query, as in Approvals ("Agent
+  support-assistant for its owner"), also on a phone on a line after the
+  SQL, and the agent's task under the SQL, cut to the width of its cell. The
+  expanded row says who ran it and gives the whole task. The Who column no
+  longer comes and goes with the rows loaded. The CSV export adds the
+  verdict, a readable status, the error, the task, and the agent as
+  `agent_id` and `agent_name` (empty when the name is not known).
+- Revoking an agent's token asks first, like revoking a grant or deleting an
+  agent, and the question names the agent whose client loses access. A
+  paused agent's tokens read Paused, not a green Active, with the reason on
+  screen, and the agents list counts them as paused. A revoke that fails
+  keeps the token, and focus stays on its Revoke button while it runs.
+- The audit log's action filter also matches the start of an action name
+  ("approval", "agent.tok"), in any case, in the loaded events, and says so;
+  while it does, more events load only when asked. Choosing a name from its
+  list (the known names and any seen in the log, grouped by area) filters
+  the whole log by that name on the server, and the page says that too:
+  "all events" and "the whole log" only when nothing is left to load and
+  the list does not start at a linked page, and with the actor when one is
+  chosen. A key pressed while the filter was applied is no longer lost,
+  nor a space typed last, and Tab from the open list goes to the next
+  control.
+  "JSON details" stays on one line.
+- Wording: "1 grant", "1 second", "1 row", "1 unsaved change" and "This
+  change takes effect" in the singular; "Your database answers the gate";
+  the policy review names each setting with its unit instead of "max rows
+  50 49"; an agent's request says "Your agent …
+  asked for this", and "or withdraw it" is said only to the person who can;
+  the connect wizard, the new-token dialog and Add cluster describe their
+  own buttons and fields. Avatar initials are capitals, from the first and
+  last word. A taken email is said at the email field, which takes the
+  focus and is marked; an error in the form clears when you edit it.
+- The safety policy, the notice settings, the workspace network rules and a
+  cluster's connection settings ask before you leave them with unsaved
+  changes, for a link, Back, another tab of the cluster or logging out, and
+  the browser asks before the tab is closed; the changes were lost
+  silently. Staying puts you back where you were without asking again, and
+  a click right after saving is not held. A tab opens on a click, Enter or
+  Space (arrow keys only move between tabs), and one click is one step
+  back. A policy value that cannot be saved (such as 0 rows, a time with
+  more than three decimals, a pattern longer than the server takes, or an
+  address range that is none) says why at its field, and "Review changes"
+  moves the focus to the first such value instead of waiting disabled; the
+  summary above keeps the saved values meanwhile, and
+  nothing shows through below the policy's save bar.
+- The project chosen for the cluster list is kept, for each person in this
+  browser and across tabs: the sidebar's Clusters link, a cluster's back
+  arrow and the command palette open the list on it again. Only a choice
+  (the project switcher, the list's project filter, Clear filters) changes
+  it; a link that names a project shows it without keeping it, and a
+  project that is gone is no choice. On pages that show every project, the
+  switcher reads "Projects" and offers to open a project's clusters, with
+  nothing ticked; on a cluster page it says which project the cluster is
+  in. A long project name ends in an ellipsis, and the menu fits a phone.
+- Segmented controls and tab rows centre each label in its segment; labels
+  sat at the left with empty space to their right. The chosen resource
+  status in discovery is marked by its fill alone, like every other tab
+  strip, without an extra underline.
+- Destructive buttons (Delete, Revoke, Reject, Withdraw) use the risk
+  colour, with AA contrast in both themes, also on hover and in a dialog,
+  and a quiet border besides the hue; a later rule had made them look like
+  secondary buttons, and a dialog's confirm button lost its label on
+  hover. Every confirmation names its action ("Delete agent", "Revoke
+  grant", "Save policy") and says the same while it works; a destructive
+  one starts with the focus on Cancel. The delete-cluster confirm reads
+  "Delete cluster" while it waits for the name, and says why it waits; a
+  destructive button that waits or works stays readable (slate with a
+  dashed red edge) instead of fading to 2.2:1. "Remove address" in the
+  notice settings is a destructive button, and rotating the signing secret
+  starts on Cancel. A confirmation opened from a row's menu gives the focus
+  back to that row's button, and when the action removed its own control
+  (a revoked grant, a removed address, a deleted source or cluster, the
+  last query tab but one) the focus goes to a stable place nearby or to
+  the page's heading, not to the page as a whole.
+  Revoke and Disable in a row's menu are red; Pause agent is not. A pressed
+  button moves.
+- When the page is too narrow for two readable panes (1024 px, or 1280 px
+  with the full sidebar) Approvals shows the list, then the request at full
+  width, as on a phone; the two panes cut names and clusters to nothing.
+  Opening a request there is a step: Back and Escape return to the list,
+  with its view and search, and to the row; Escape in the review note
+  leaves the note first. The request's title takes the focus when it opens.
+- History and the audit log use one time zone for dates: day headings, date
+  presets and the date filter follow the zone the rows are shown in (set in
+  Preferences) and name it ("GMT+5:30"); "Today" picked the UTC date while
+  rows showed local time. Audit targets show names, linked to their page,
+  with the id on hover: a person by email, a deleted agent by the name it
+  had, an agent login or a policy by its cluster, a request by its short
+  id; anything else by its kind and a short id. A time in an approval's
+  preview reads whole, with its year and seconds, in the chosen zone
+  (a time without a zone keeps its clock), with the value as sent a focus
+  away; a date that does not exist is shown as sent.
+- An empty list says when filters hide everything ("No queries match these
+  filters") and offers to clear them, in History, Approvals, the audit log,
+  Access, Clusters, Users and the discovered databases, apart from a list
+  that is simply empty yet.
+  Clearing is one step Back undoes, and the focus moves to the first
+  filter. History and Access offer "Load more" only when there is more to
+  load. A custom date range whose start is after its end is refused with a
+  message, and Done waits until it is fixed. A date half typed or half
+  deleted (a year of two digits too) leaves the applied range as it was,
+  says so under the fields and makes Done wait; it used to drop that end
+  of the range without a word. A date range written into the address by
+  hand is checked as well: one that is not a date, or that runs backwards,
+  is not applied, and the Date range button says why. A field is marked
+  as wrong only once it is left: a year still being typed is
+  not judged. Each empty Approvals view says what it holds.
+- An unknown cluster has a page of its own ("Cluster not found") instead of
+  "Resource not found · Try again", and so do an unknown agent, session,
+  help document and address; each takes the focus at its heading. A
+  cluster you may not open says so ("No access to this cluster") apart from
+  one that is not there, and an address with a malformed id (a request
+  link too) is "not found", not an error to retry. A network failure is
+  said in plain words, not "Failed to fetch". The browser tab names the
+  page, the most specific part first: an agent, a session, a request, a
+  cluster's tab, a settings tab, the connect wizard, a help document, a
+  page that is not found and a cluster or agent that could not be loaded.
+  A new page takes the focus at its heading, also an agent's page, the
+  agents list, a cluster still loading and another cluster in the
+  console, and a dialog that opens another page leaves it there. The help
+  page's back link returns to the console page you came from in the same
+  browser tab, also after moving around its contents or to another
+  document, and says "Open the console" when it was opened on its own.
+- The command palette opens with an empty search each time, and Escape puts
+  focus back on the control that opened it (the search button when it was
+  opened from the keyboard), not on the page itself; choosing a page puts
+  it on that page's heading. A dialog whose opener is gone (a menu item)
+  gives the focus to its own way back, or to the page. The palette does not
+  open over another dialog or an open list, closes when Back opens another
+  page but not when a page's filter updates its address, is a combobox
+  with a list of options that says how many it found (or that it found
+  none), and its button is a whole touch target on a phone.
+- Layout: the cluster header no longer moves between the Console tab and the
+  other tabs in a window wider than 600 px, and a page filtered by a cluster
+  keeps its heading in place; the expand chevrons in History stand in one
+  column; cluster names in Agents no longer break inside a word on a phone,
+  and lead to the cluster; search placeholders and the console's cluster
+  picker are not cut, and a field's text too long for it ends in an
+  ellipsis; an empty list in a picker says why (no projects, no clusters,
+  still loading), once; the avatar button has the focus ring of the other
+  controls; long SQL lines wrap on a phone.
+- The documentation now says what happens to queued audit events at
+  shutdown: the queue has five seconds to drain, and an event not written by
+  then is logged in full as `audit_dead_letter` with the reason `shutdown
+  deadline`. This was already so; it was not written down. No queued event
+  is lost without that log line, as long as the log keeps ERROR lines of
+  `vda_core::audit` and the stop grace period covers the HTTP drain plus
+  those five seconds (a SIGKILL earlier loses the queue). The test of the
+  shutdown drain no longer fails on a slow machine: it checks that each
+  queued event is written or logged; another checks that on a healthy
+  database every queued event is written.
+- A health check that took less than a millisecond reads "<1 ms", not
+  "0 ms" (the gateway counts whole milliseconds), on the Health tab, the
+  cluster list, the overview and a connection test; a check that was not
+  measured shows no latency.
+- The web console follows the server: History marks an approved write
+  ("Approved write", rows "changed", who ran it and a link to the approval)
+  and a dry run, and its CSV export adds `kind`, `executed_by_email` and
+  `approval_id` as the last columns; a statement that waited for a lock
+  says another session holds the rows, and a refused login says the
+  database is unavailable, read from `details.reason`; an approval that the
+  lowered row limit stopped says so, and its write reads "Not run" in
+  History and on the overview, whose recent activity leaves out dry runs;
+  a MySQL cluster's policy says schema changes never run there. A run
+  under a millisecond reads "<1 ms" in
+  History, results, approvals and agent sessions. In History a long agent
+  name no longer widens the Who column, Load more and a failed Try again
+  no longer move the focus or the screen, and a Ctrl-click on "Link to
+  query" no longer stops a later link from opening its query.
+- Approvals: the counts on the views are those of the chosen cluster,
+  follow a decision made elsewhere within seconds, and move at once after
+  you decide an old request; fast typing in the search (also on Clusters)
+  keeps every key; one match reads "1 of 4 matches"; an empty search offers
+  Clear filters; two quick closes of a request on a phone stay on
+  Approvals; the last Load more keeps the focus in the list; a request
+  that does not load names the browser tab so. Audit: the filter note no
+  longer speaks of all events while loading, a leading space typed in the
+  action filter goes, and "Check it" is said of one row. The custom date
+  range no longer drops a five-digit year or the other half-typed date,
+  and fits a short window.
+- Query console: a failure answered for SQL you have since changed no
+  longer offers Request approval or Run again for the new SQL, and after
+  you clear the editor it says so; a restored favorite, a query brought
+  from a link or a fix opened in a new tab starts without the last
+  failure. Each query tab keeps its own undo. A new tab opened while you
+  type starts empty, not with the starter query. When the schema cannot
+  be read the editor's hint no longer asks you to pick a table, and a link
+  to a cluster that is not in your list says so. Removing a favorite asks
+  first; a search that finds no favorite offers Clear search. The history
+  drawer says when each query ran, as History does. List columns quotes
+  every name, so a column named like a keyword (`groups` on MySQL) runs.
+  Cancel on a running query is a neutral button, not a red one.
+- One time policy: every date and time in the console is written the same
+  way on every page, in English whatever the browser's language, in the
+  browser's time zone (or UTC, from Preferences), 24-hour, with the zone
+  named. A time in a database row reads the same in the console's results
+  as in an approval's preview ("2026-12-05 03:08:00 GMT+5:30"). A full
+  time says its year when it is not this year, and always for an expiry,
+  a last sign-in or a creation, so last year's date no longer reads as
+  this year's. A relative time ("3 min ago") can be reached with the
+  keyboard, which shows its exact time, and a screen reader hears that
+  time too; it was in a mouse-only hover. A time more than a minute ahead
+  of the clock reads "In 2 hr", not "Just now"; units read "min", "hr"
+  and "days" everywhere ("Expires in 30 days", not "720h 0m"); further
+  than 30 days, the date.
+  History and the audit log left open past midnight move their rows from
+  Today to Yesterday. A missing or broken time reads "Unknown" (or
+  "Never" where there is none), never "Invalid Date" or "20789 days ago",
+  and one row with a broken time no longer replaces all of History or the
+  audit log with "Invalid time value". The Health tab says how long ago
+  its check ran, as the agent login does.
+- Shell and shared pieces: on a Mac only ⌘ K opens the command palette
+  (Ctrl K stays the text field's); "?" over the open palette no longer
+  opens the shortcuts; with no match the palette says "No matches" once
+  and no longer says its list is open, and going round to the first
+  result shows its group's name. A dialog opened from a sidebar link that
+  a narrower window then hides gives the focus back to a control or the
+  page heading. Back or Forward while the session-expired dialog is open no
+  longer changes the page the next sign-in returns to. A focused time is
+  heard once, one time tip shows at a time, a list's clock times (an
+  agent session's steps) show their whole moment on focus as other times
+  do, and a copied row no longer carries the hidden words. A time just
+  over a minute ahead reads "In 1 min"; a date filter names the zone as
+  its rows do ("EDT" for a July filter); a request's end that is not a
+  real time or is in the future is no longer said ("Ran Jan 1, 2099"), on
+  its row, in its header or in its timeline, and a check time that is not
+  a real time reads "Check time unknown". A request's countdown is no
+  longer read out every minute: a screen reader hears when under 5
+  minutes remain and when it expires. A console result's time column
+  shows a whole time with microseconds and a zone such as "GMT+5:30". The
+  sign-in alert sits 16 px from the fields on both sides and gives the
+  server's advice once ("Too many login attempts; try again later."); the
+  demo signs in with an email in any case, as the server does. The
+  overview says "No databases" for an agent without any, as the Agents
+  list does, and "24 hours" as its sentences do.
+- Smaller fixes in the web console: an approved write that the policy now
+  denies reads a red Blocked in History and on the overview again, and
+  History's opened row says "Tried by" for its person; only one the lowered
+  row limit stopped reads "Not run". A refused login is told by its phrases
+  ("is not permitted to log in", "no pg_hba.conf entry" and the others), so
+  a table named `login_events` is no longer taken for one, and a reason the
+  console does not know with no message no longer points at a message above.
+  On the overview an agent's name and "for …" beside it both stay readable:
+  when one line cannot hold both, "for …" takes a second line, and cut, it
+  ends in an ellipsis and gives its whole text on hover, as an agent
+  session's long first task and an agent's name cut in its badge now do too.
+  A CIDR or pattern that is not valid is marked by a sign and the words "not
+  valid", not by colour alone, and a long one wraps inside its list on a
+  phone. A chosen segment, or a chosen tab in a page's tab strip (Settings,
+  a cluster, Clusters, Approvals), no longer widens and moves the others,
+  also when a count loses its "+" as its view is read to its end; a count
+  that gains a digit may still move the tabs, and the console's query tabs,
+  which are not bold, still move by 1 px. In a window wider than 600 px a
+  page keeps room for a scroll bar, so a cluster's tabs stay put also where
+  scroll bars take room. The Settings tab "Profile and preferences" is
+  "Profile", and so is its item in the user menu. A placeholder too long for
+  its field ends in an ellipsis. On Clusters `project_id=all` in the address
+  is no filter, as "all" is for the other filters. A busy server's words get
+  no full stop after a colon or an ellipsis, and only the word "wait" (not
+  "awaiting") counts as advice to wait.
+
+### Security
+
+- `serde_json` 1.0.157 (was 1.0.154) for RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650.
+
 ## [0.2.4] - 2026-12-06
 
 ### Security

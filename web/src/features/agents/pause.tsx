@@ -16,7 +16,8 @@ export function PauseButton({
   );
   return (
     <Button
-      variant={agent.paused ? 'secondary' : 'danger'}
+      // Pausing is undone by Resume: it is not a destructive action.
+      variant="secondary"
       aria-disabled={pause.isPending || undefined}
       onClick={() => {
         if (pause.isPending) return;

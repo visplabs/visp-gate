@@ -183,6 +183,8 @@ Still in the console, as the reviewer:
 - **Audit log** shows who did what, and "Chain intact". Click **Verify now**
   to check the hash chain again.
 
+![The workspace overview: the agent support-assistant with a live session, and the three tiles At the gate: 28 allowed, 7 held, 6 blocked.](images/overview.png '880x334')
+
 ## 5. Stop the agent
 
 On **Agents → demo-agent**, click **Pause agent**. Then run the agent again:
@@ -206,6 +208,8 @@ client's configuration.
 In your own installation, **Agents → Connect an agent** in the console makes
 the agent and its token, gives the same command or block for your client, and
 shows the agent's first calls as they arrive.
+
+![The Connect an agent wizard at its last step, Verify: First call arrived, with the agent's first three calls, and how the gate answers the new agent: allowed, masked, held and blocked.](images/connect-agent.png '880x551')
 
 Claude Code:
 

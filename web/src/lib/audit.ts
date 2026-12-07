@@ -8,7 +8,7 @@ import type {
   AuditProblemKind,
   AuditVerification,
 } from '../api/types';
-import { message } from './utils';
+import { counted, message } from './utils';
 
 const count = (value: number) => value.toLocaleString('en-US');
 const rows = (value: number) =>
@@ -99,7 +99,7 @@ export function integrityView(integrity: AuditIntegrity): IntegrityView {
   const foreign = unverifiableRows(verification.unverifiable);
   if (verification.status === 'partial')
     notes.push(
-      `${rows(foreign)} of ${count(verification.links)} were sealed with another master key and cannot be checked with the current one. Check them with that key and the verify-audit command.`,
+      `${rows(foreign)} of ${count(verification.links)} ${foreign === 1 ? 'was' : 'were'} sealed with another master key and cannot be checked with the current one. Check ${foreign === 1 ? 'it' : 'them'} with that key and the verify-audit command.`,
     );
   const problem = verification.problem
     ? {
@@ -145,7 +145,7 @@ export function verificationText(result: AuditVerification): {
   }
   if (result.status === 'partial')
     return {
-      text: `Checked the newest ${rows(result.links)} (${range}): nothing wrong, but ${rows(result.links - result.verified)} were sealed with another master key and could not be checked.`,
+      text: `Checked the newest ${rows(result.links)} (${range}): nothing wrong, but ${rows(result.links - result.verified)} ${result.links - result.verified === 1 ? 'was' : 'were'} sealed with another master key and could not be checked.`,
       bad: false,
     };
   return {
@@ -158,7 +158,7 @@ export function verifyRefusal(error: unknown): string {
   if (error instanceof ApiError && error.status === 429) {
     const wait = (error.details as { retry_after_seconds?: unknown } | null)
       ?.retry_after_seconds;
-    return `Too many checks. Try again in ${typeof wait === 'number' ? wait : 60} seconds.`;
+    return `Too many checks. Try again in ${counted(typeof wait === 'number' ? wait : 60, 'second')}.`;
   }
   return message(error);
 }
@@ -216,4 +216,239 @@ export function auditSummary(
   )
     return { text: `Answered with HTTP ${details.status}` };
   return null;
+}
+/** The actions the gateway writes to the audit log. The server filters by
+ * one whole action name; this list offers them as suggestions, with any
+ * other name seen in loaded events. */
+export const AUDIT_ACTIONS: readonly string[] = [
+  'agent.create',
+  'agent.delete',
+  'agent.pause',
+  'agent.resume',
+  'agent.token_create',
+  'agent.token_revoke',
+  'agent.tool',
+  'agent.update',
+  'agent_login.remove',
+  'agent_login.set',
+  'agent_login.status',
+  'approval.approve',
+  'approval.create',
+  'approval.execute',
+  'approval.executed',
+  'approval.expire',
+  'approval.failed',
+  'approval.preview',
+  'approval.reject',
+  'approval.withdraw',
+  'audit.verify',
+  'auth.change_password',
+  'auth.login',
+  'auth.logout',
+  'cluster.create',
+  'cluster.delete',
+  'cluster.update',
+  'discovery.ignore',
+  'discovery.import',
+  'discovery.scan',
+  'discovery.source.create',
+  'discovery.source.delete',
+  'discovery.source.update',
+  'discovery.sync',
+  'discovery.unignore',
+  'grant.create',
+  'grant.delete',
+  'policy.update',
+  'project.create',
+  'project.delete',
+  'project.update',
+  'query.execute',
+  'settings.network',
+  'settings.notices',
+  'settings.notices.secret',
+  'settings.notices.test',
+  'user.bootstrap',
+  'user.create',
+  'user.create_admin',
+  'user.delete',
+  'user.disable',
+  'user.update',
+];
+/**
+ * How the action filter applies. A name chosen from the list (`exact`)
+ * goes to the server, which then finds every such event in the whole log.
+ * Typed text (`start`) matches the start of the action name,
+ * case-insensitively, in the events loaded so far, and the page says so.
+ */
+export function auditActionFilter({
+  exact,
+  start,
+}: {
+  exact?: string | null;
+  start?: string | null;
+}): {
+  server: string | undefined;
+  matches: (action: string) => boolean;
+  prefix: boolean;
+  /** The filter as the field shows it. */
+  text: string;
+} {
+  const name = exact?.trim() ?? '';
+  if (name)
+    return { server: name, matches: () => true, prefix: false, text: name };
+  const text = start?.trim() ?? '';
+  const lower = text.toLowerCase();
+  return {
+    server: undefined,
+    matches: (action) => action.toLowerCase().startsWith(lower),
+    prefix: !!text,
+    text,
+  };
+}
+/** The area an action belongs to, for grouping: the part before its first
+ * dot. A failed request is written as its method and path. */
+export function actionArea(name: string) {
+  return /^[A-Z]+ \//.test(name) ? 'Failed requests' : name.split('.')[0]!;
+}
+/** The action names to offer: the known ones and any seen in loaded
+ * events, once each. */
+export function actionNames(seen: readonly string[]) {
+  return [...new Set([...AUDIT_ACTIONS, ...seen])];
+}
+/** What the action filter covers, said beside the count. "All events" and
+ * "the whole log" are said only when they are true: nothing is left to
+ * load, and the list does not start at a linked page. A chosen actor is
+ * named, because the events of the others are not in the list. */
+export function actionScope(
+  filter: { text: string; prefix: boolean; server?: string },
+  list: {
+    more: boolean;
+    linked: boolean;
+    actor: string | null;
+    /** False while the first page loads or after it failed: how far the
+     * events go is not known yet. */
+    loaded?: boolean;
+  },
+) {
+  const by = list.actor ? ` by ${list.actor}` : '';
+  if (filter.prefix) {
+    if (list.loaded === false)
+      return ` Actions that start with “${filter.text}”${by}.`;
+    const start = ` Actions that start with “${filter.text}”, among`;
+    if (list.more)
+      return `${start} the loaded events${by} only: load more to look further.`;
+    return list.linked
+      ? `${start} the loaded events${by} only: this list starts at a linked page, so newer events are not in it.`
+      : `${start} all events${by}.`;
+  }
+  if (!filter.server) return '';
+  const range = list.linked ? 'from the linked page on' : 'from the whole log';
+  return ` Only “${filter.text}” events${by}, ${range}.`;
+}
+/** The names that start with `text`, grouped by area (failed requests
+ * last), then by name. */
+export function suggestActions(names: readonly string[], text: string) {
+  const start = text.trim().toLowerCase();
+  const last = (name: string) => actionArea(name) === 'Failed requests';
+  return names
+    .filter((name) => name.toLowerCase().startsWith(start))
+    .sort(
+      (a, b) =>
+        Number(last(a)) - Number(last(b)) ||
+        actionArea(a).localeCompare(actionArea(b)) ||
+        a.localeCompare(b),
+    );
+}
+
+/** Names of the things audit events point at, by id: clusters and agents
+ * by name, people by email. */
+export type TargetNames = Record<
+  'cluster' | 'user' | 'agent',
+  Map<string, string>
+> & {
+  /** People by the email that loaded events about them recorded. */
+  recordedUser?: Map<string, string>;
+};
+/** The email each person's loaded events recorded, by id. The server
+ * records it on every event about a person (older events recorded it only
+ * on `user.delete`), so a deleted person is still named. */
+export function recordedEmails(
+  events: readonly Pick<AuditEvent, 'target_type' | 'target_id' | 'details'>[],
+) {
+  const emails = new Map<string, string>();
+  for (const event of events) {
+    const email = (event.details as Record<string, unknown> | null)?.email;
+    if (
+      event.target_type === 'user' &&
+      event.target_id &&
+      typeof email === 'string'
+    )
+      emails.set(event.target_id, email);
+  }
+  return emails;
+}
+/** What an event acted on, as the audit log shows it: a name where one is
+ * known, linked to its page; otherwise the kind and a short id. The full id
+ * is always the `title`. */
+export function auditTarget(
+  event: Pick<AuditEvent, 'target_type' | 'target_id' | 'details'>,
+  names: TargetNames,
+): { label: string; href?: string; title?: string } {
+  const type = event.target_type ?? '';
+  const id = event.target_id;
+  const kind = type
+    ? (type.charAt(0).toUpperCase() + type.slice(1)).replace('_', ' ')
+    : '';
+  if (!id) return { label: kind || '—' };
+  const short = id.slice(0, 8);
+  const details = (event.details ?? {}) as Record<string, unknown>;
+  switch (type) {
+    // The agent login and the policy belong to a cluster: their target is
+    // the cluster's id.
+    case 'cluster':
+    case 'agent_login':
+    case 'policy': {
+      const name = names.cluster.get(id);
+      return {
+        label: name
+          ? type === 'cluster'
+            ? name
+            : `${kind} of ${name}`
+          : `${kind} ${short}`,
+        href: name ? `/clusters/${id}` : undefined,
+        title: id,
+      };
+    }
+    case 'agent': {
+      const name = names.agent.get(id);
+      // A deleted agent is known by the name its events recorded.
+      const recorded = typeof details.name === 'string' ? details.name : null;
+      return name
+        ? { label: name, href: `/agents?agent=${id}`, title: id }
+        : { label: recorded ?? `Agent ${short}`, title: id };
+    }
+    case 'approval':
+      return {
+        label: `Request ${short}`,
+        href: `/approvals?id=${id}`,
+        title: id,
+      };
+    case 'user': {
+      const email = names.user.get(id);
+      // A deleted user is known by the email its events recorded: this
+      // one's, or another loaded one's (older events recorded none).
+      const recorded =
+        typeof details.email === 'string'
+          ? details.email
+          : names.recordedUser?.get(id);
+      if (!email && recorded) return { label: recorded, title: id };
+      return {
+        label: email ?? `User ${short}`,
+        href: email ? '/users' : undefined,
+        title: id,
+      };
+    }
+    default:
+      return { label: kind ? `${kind} ${short}` : short, title: id };
+  }
 }

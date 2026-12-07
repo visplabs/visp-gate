@@ -2,18 +2,21 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAction, useResource } from '../../lib/query';
 import { useCopy } from '../../lib/clipboard';
-import { formatTime, message } from '../../lib/utils';
+import { counted, message } from '../../lib/utils';
+import { formatTime } from '../../lib/time';
 import { ApiError } from '../../api/errors';
 import {
   Button,
   Confirm,
   ErrorPanel,
   Field,
+  FormError,
   Modal,
   SegmentedControl,
   Skeleton,
   SwitchRow,
 } from '../../components/ui';
+import { UnsavedChangesGuard } from '../../components/unsaved-guard';
 import { RelativeTime } from '../../components/ui/time';
 import type {
   NoticeEvent,
@@ -141,7 +144,7 @@ export function NoticeSettingsPanel() {
     <>
       <div className="page-heading">
         <div>
-          <h1>Notices</h1>
+          <h2>Notices</h2>
           <p>
             Tell approvers that a request waits, through one webhook. A notice
             never holds SQL, rows or database errors.
@@ -156,7 +159,7 @@ export function NoticeSettingsPanel() {
         <div className="settings-page">
           <NoticeForm original={query.data} />
           <section className="settings-section">
-            <h2>Signing secret</h2>
+            <h3>Signing secret</h3>
             <p className="muted">
               The gateway signs every webhook notice with this secret, so your
               receiver can tell a real notice from a forged one. Slack does not
@@ -240,8 +243,12 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
   };
   return (
     <>
-      <section className="settings-section">
-        <h2>Delivery</h2>
+      {/* "Remove address" goes with the address: the focus then goes to
+          this heading. */}
+      <section className="settings-section" data-focus-return>
+        <h3 tabIndex={-1} data-focus-target>
+          Delivery
+        </h3>
         <SwitchRow
           label="Send notices"
           description="When off, nothing is written or sent, and notices that still wait are dropped."
@@ -283,7 +290,11 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
         </Field>
         {original.url_set && (
           <p>
-            <Button size="small" onClick={() => setRemoving(true)}>
+            <Button
+              variant="danger"
+              size="small"
+              onClick={() => setRemoving(true)}
+            >
               Remove address
             </Button>
           </p>
@@ -297,7 +308,7 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
         )}
       </section>
       <section className="settings-section">
-        <h2>Events</h2>
+        <h3>Events</h3>
         <p className="muted">One notice is sent for each selected change.</p>
         {EVENTS.map((event) => (
           <SwitchRow
@@ -310,7 +321,7 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
         ))}
       </section>
       <section className="settings-section">
-        <h2>What a notice says</h2>
+        <h3>What a notice says</h3>
         <p className="muted">
           Always: what happened and when, the request, the database name, its
           environment and engine, who asked, and the agent when an agent asked.
@@ -333,11 +344,8 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
           checked={draft.include_row_count}
           onChange={(include_row_count) => set({ include_row_count })}
         />
-        {changed && problem && (
-          <p className="error-text" role="alert">
-            {problem}
-          </p>
-        )}
+        {changed && problem && <FormError>{problem}</FormError>}
+        <UnsavedChangesGuard when={changed} what="notice changes" />
         <Button
           variant="primary"
           disabled={!changed || !!problem}
@@ -355,6 +363,8 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
           if (!open && !save.isPending) save.reset();
         }}
         title="Update notices?"
+        confirmLabel="Update notices"
+        busyLabel="Saving…"
         description="Notices leave the gateway. Confirm where they go and what they say."
         busy={save.isPending}
         onConfirm={() =>
@@ -409,6 +419,8 @@ function NoticeForm({ original }: { original: NoticeSettings }) {
         open={removing}
         onOpenChange={setRemoving}
         title="Remove the webhook address?"
+        confirmLabel="Remove webhook"
+        busyLabel="Removing…"
         description="Notices are turned off. Notices that still wait are dropped, not sent. The other settings and the signing secret stay."
         danger
         busy={remove.isPending}
@@ -492,7 +504,7 @@ export function testRefusal(error: unknown): string {
   if (error instanceof ApiError && error.status === 429) {
     const wait = (error.details as { retry_after_seconds?: unknown } | null)
       ?.retry_after_seconds;
-    return `Too many test notices. Try again in ${typeof wait === 'number' ? wait : 60} seconds.`;
+    return `Too many test notices. Try again in ${counted(typeof wait === 'number' ? wait : 60, 'second')}.`;
   }
   return message(error);
 }
@@ -507,15 +519,11 @@ function DeliveryStatus({ settings }: { settings: NoticeSettings }) {
     settings.url_set && (settings.format === 'slack' || settings.secret_set);
   return (
     <section className="settings-section">
-      <h2>Delivery status</h2>
+      <h3>Delivery status</h3>
       <dl className="review-policy">
         <dt>Last delivered</dt>
         <dd>
-          {delivery.last_success_at ? (
-            <RelativeTime value={delivery.last_success_at} />
-          ) : (
-            'Never'
-          )}
+          <RelativeTime value={delivery.last_success_at} missing="Never" />
         </dd>
         <dt>Last error</dt>
         <dd>
@@ -596,6 +604,9 @@ function SecretDialog({
       // While the secret shows, only Done closes the dialog: a stray Escape
       // or a click beside it would lose a secret that cannot be shown again.
       dismissible={!fresh}
+      // Rotating breaks the receiver until it is updated: the focus starts
+      // on Cancel, so Enter alone does not rotate.
+      initialFocus={rotating ? '[data-confirm-cancel]' : undefined}
       onOpenChange={(open) => {
         if (!open) close();
       }}
@@ -633,7 +644,7 @@ function SecretDialog({
         </>
       ) : (
         <div className="dialog-actions">
-          <Button disabled={make.isPending} onClick={close}>
+          <Button data-confirm-cancel disabled={make.isPending} onClick={close}>
             Cancel
           </Button>
           <Button

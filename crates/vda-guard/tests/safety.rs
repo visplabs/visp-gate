@@ -744,11 +744,8 @@ fn additional_dialect_classification_and_collections() {
         ("SHOW VARIABLES", StatementKind::Show, Verdict::Allow),
         ("CREATE USER x", StatementKind::Dcl, Verdict::Deny),
         ("DROP USER x", StatementKind::Dcl, Verdict::Deny),
-        (
-            "RENAME TABLE x TO y",
-            StatementKind::Ddl,
-            Verdict::RequiresApproval,
-        ),
+        // MySQL commits a schema change by itself: it does not run here.
+        ("RENAME TABLE x TO y", StatementKind::Ddl, Verdict::Deny),
         ("USE db", StatementKind::Utility, Verdict::Deny),
         ("KILL 1", StatementKind::Utility, Verdict::Deny),
         ("LOCK TABLES x READ", StatementKind::Utility, Verdict::Deny),
@@ -1417,17 +1414,17 @@ fn only_a_statements_own_write_is_allowed() {
         (PG, format!("MERGE INTO x USING (WITH d AS ({W}) SELECT id FROM d) s ON x.id = s.id WHEN MATCHED THEN DELETE"), Deny, DMC),
         // CREATE TABLE AS and SELECT INTO.
         (PG, "CREATE TABLE x2 AS SELECT id FROM x".into(), RequiresApproval, None),
-        (MY, "CREATE TABLE x2 AS SELECT id FROM x".into(), RequiresApproval, None),
+        (MY, "CREATE TABLE x2 AS SELECT id FROM x".into(), Deny, Some("mysql_schema_change")),
         (PG, "CREATE TABLE x2 AS WITH d AS (DELETE FROM x WHERE id IN (1, 2, 3) RETURNING id) SELECT 1 AS one LIMIT 0".into(), Deny, DMC),
         (PG, format!("CREATE TABLE x2 AS SELECT * FROM (WITH d AS ({W}) SELECT id FROM d) s"), Deny, DMC),
         (PG, "SELECT id INTO x2 FROM x".into(), RequiresApproval, Some("select_into")),
         (PG, format!("WITH d AS ({W}) SELECT id INTO x2 FROM d"), Deny, DMC),
         // Views.
         (PG, "CREATE VIEW v AS SELECT id FROM x".into(), RequiresApproval, None),
-        (MY, "CREATE VIEW v AS SELECT id FROM x".into(), RequiresApproval, None),
+        (MY, "CREATE VIEW v AS SELECT id FROM x".into(), Deny, Some("mysql_schema_change")),
         (PG, format!("CREATE VIEW v AS WITH d AS ({W}) SELECT id FROM d"), Deny, DMC),
         (PG, format!("CREATE MATERIALIZED VIEW v AS WITH d AS ({W}) SELECT id FROM d"), Deny, DMC),
-        (MY, "ALTER VIEW v AS SELECT id FROM x".into(), RequiresApproval, None),
+        (MY, "ALTER VIEW v AS SELECT id FROM x".into(), Deny, Some("mysql_schema_change")),
         // Statements that never run through the gateway, whatever they hold.
         (PG, "COPY (SELECT id FROM x) TO STDOUT".into(), Deny, Some("statement_not_allowed")),
         (PG, format!("COPY (WITH d AS ({W}) SELECT id FROM d) TO STDOUT"), Deny, DMC),
@@ -1466,4 +1463,82 @@ fn only_a_statements_own_write_is_allowed() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// MySQL commits most schema changes by itself, outside the transaction in
+/// which the gateway counts, limits and rolls back a change: every schema
+/// change the parser knows is refused on MySQL, whatever the policy and the
+/// level, with its own code and without advice about access or policy.
+/// The same statements on PostgreSQL still need approval.
+#[test]
+fn schema_changes_are_refused_on_mysql_only() {
+    for sql in [
+        "CREATE TABLE t2 (id INT)",
+        "CREATE TABLE t2 AS SELECT id FROM t",
+        "CREATE TABLE t2 SELECT id FROM t",
+        "CREATE TABLE t2 LIKE t",
+        "CREATE TEMPORARY TABLE t2 (id INT)",
+        "CREATE VIEW v AS SELECT id FROM t",
+        "CREATE OR REPLACE VIEW v AS SELECT id FROM t",
+        "ALTER VIEW v AS SELECT 1",
+        "DROP VIEW v",
+        "TRUNCATE TABLE t",
+        "TRUNCATE t",
+        "ALTER TABLE t ADD COLUMN x INT",
+        "DROP TABLE t",
+        "DROP TEMPORARY TABLE t",
+        "CREATE INDEX i ON t(n)",
+        "DROP INDEX i ON t",
+        "RENAME TABLE t TO t3",
+        "CREATE DATABASE d",
+        "CREATE SCHEMA d",
+        "DROP DATABASE d",
+        "DROP TRIGGER tr",
+        "CREATE TABLE t2 AS WITH d AS (DELETE FROM t WHERE id = 1 RETURNING id) SELECT id FROM d",
+    ] {
+        for level in [AccessLevel::Read, AccessLevel::Write, AccessLevel::Admin] {
+            for allow_ddl in [false, true] {
+                for allow_writes in [false, true] {
+                    let policy = GuardPolicy {
+                        allow_ddl,
+                        allow_writes,
+                        ..policy()
+                    };
+                    let a = analyze(sql, Dialect::MySql, level, &policy);
+                    let case = format!("{sql} {level:?} ddl={allow_ddl} writes={allow_writes}");
+                    assert_eq!(a.statements[0].kind, StatementKind::Ddl, "{case}: {a:?}");
+                    assert_eq!(a.verdict, Verdict::Deny, "{case}: {a:?}");
+                    assert!(issue(&a, "mysql_schema_change"), "{case}: {a:?}");
+                    assert!(a.rewritten_sql.is_none(), "{case}");
+                    // No access or policy lets it run, so none is named.
+                    for code in ["insufficient_access", "ddl_disabled", "writes_disabled"] {
+                        assert!(!issue(&a, code), "{case}: {code}: {a:?}");
+                    }
+                }
+            }
+        }
+    }
+    for sql in [
+        "CREATE TABLE t2 (id INT)",
+        "CREATE TABLE t2 AS SELECT id FROM t",
+        "CREATE VIEW v AS SELECT id FROM t",
+        "TRUNCATE TABLE t",
+        "ALTER TABLE t ADD COLUMN x INT",
+        "DROP TABLE t",
+        "CREATE INDEX i ON t(n)",
+    ] {
+        let a = check(sql, Dialect::Postgres, AccessLevel::Admin);
+        assert_eq!(a.verdict, Verdict::RequiresApproval, "{sql}: {a:?}");
+        assert!(!issue(&a, "mysql_schema_change"), "{sql}");
+    }
+    // Reads, writes and EXPLAIN of a schema change on MySQL are unchanged.
+    for (sql, verdict) in [
+        ("SELECT id FROM t", Verdict::Allow),
+        ("UPDATE t SET n = 1 WHERE id = 1", Verdict::RequiresApproval),
+        ("EXPLAIN SELECT id FROM t", Verdict::Allow),
+    ] {
+        let a = check(sql, Dialect::MySql, AccessLevel::Admin);
+        assert_eq!(a.verdict, verdict, "{sql}: {a:?}");
+        assert!(!issue(&a, "mysql_schema_change"), "{sql}");
+    }
 }

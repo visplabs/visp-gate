@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import type { Cluster } from '../../api/types';
 import { cloudLine } from '../../lib/cloud';
+import { useClusterListPath } from '../../lib/remembered-project';
 import { Badge, EnvBadge, HealthBadge, Tip } from './index';
 
 /** Where a cluster runs. Plain text with no colour: colour is kept for risk. */
@@ -25,12 +26,13 @@ export function ClusterHeading({
   cluster: Cluster;
   children?: ReactNode;
 }) {
+  const clusterListPath = useClusterListPath();
   return (
     <div className="cluster-heading-compact">
       <Tip text="All clusters">
         <Link
           className="button ghost icon"
-          to="/clusters"
+          to={clusterListPath()}
           aria-label="All clusters"
         >
           <ArrowLeft size={16} />

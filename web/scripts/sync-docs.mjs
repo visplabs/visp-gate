@@ -1,9 +1,16 @@
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  writeFile,
+} from 'node:fs/promises';
 import { format, resolveConfig } from 'prettier';
 import {
   deadLinks,
-  dropImages,
   linkedDocs,
+  pngSize,
+  publishImages,
   rewriteLinks,
 } from './docs-links.mjs';
 
@@ -29,12 +36,19 @@ while (queue.length) {
 }
 
 const published = new Set(sources.keys());
-await mkdir('public/docs', { recursive: true });
+await mkdir('public/docs/images', { recursive: true });
+// The pictures the published documents show, copied beside them.
+const sizes = new Map();
+for (const file of await readdir('../docs/images'))
+  sizes.set(file, pngSize(await readFile(`../docs/images/${file}`)));
+const pictures = new Set();
 for (const [name, source] of sources) {
-  const content = rewriteLinks(
-    dropImages(await readFile(`../docs/${source}`, 'utf8')),
-    published,
+  const { content: text, images } = publishImages(
+    await readFile(`../docs/${source}`, 'utf8'),
+    (file) => sizes.get(file) ?? null,
   );
+  for (const image of images) pictures.add(image);
+  const content = rewriteLinks(text, published);
   const dead = deadLinks(content, published);
   if (dead.length)
     throw new Error(
@@ -48,3 +62,5 @@ for (const [name, source] of sources) {
   const existing = await readFile(path, 'utf8').catch(() => null);
   if (existing !== formatted) await writeFile(path, formatted);
 }
+for (const image of pictures)
+  await copyFile(`../docs/images/${image}`, `public/docs/images/${image}`);

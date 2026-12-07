@@ -953,32 +953,37 @@
   gap: 8px;
 }
 
-/* Narrow: the list and the request are two views. */
-@media (max-width: 1023px) {
-  .ar-split {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .ar-page[data-view='list'] .ar-detail-pane,
-  .ar-page[data-view='detail'] .ar-list-pane,
-  .ar-page[data-view='detail'] .ar-tabs > .tabs {
-    display: none;
-  }
-  /* The page heading stays for screen readers; the request has its own. */
-  .ar-page[data-view='detail'] .ar-head {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  .ar-page[data-view='detail'] {
-    gap: 0;
-  }
-  .ar-header-top > .button.ghost:first-child {
-    margin-left: -8px;
-    gap: 4px;
-  }
+/* Stacked (the page is narrower than two readable panes, TWO_PANES in
+   approvals.tsx: the list would cut who asked and where): the list and the
+   request are two views. */
+.ar-page:not([data-view='split']) .ar-split {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ar-page[data-view='list'] .ar-detail-pane,
+.ar-page[data-view='detail'] .ar-list-pane,
+.ar-page[data-view='detail'] .ar-tabs > .tabs {
+  display: none;
+}
+/* The page heading stays for screen readers; the request has its own. */
+.ar-page[data-view='detail'] .ar-head {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* The list's filters are not behind an open request: no stop for the
+   keyboard there, and nothing to type into unseen. */
+.ar-page[data-view='detail'] .ar-filters {
+  display: none;
+}
+.ar-page[data-view='detail'] {
+  gap: 0;
+}
+.ar-page:not([data-view='split']) .ar-header-top > .button.ghost:first-child {
+  margin-left: -8px;
+  gap: 4px;
 }
 @media (max-width: 760px) {
   .ar-bar {
@@ -1057,11 +1062,11 @@
   }
 }
 /* Short screens: less chrome above the panes. */
-@media (max-height: 760px) and (min-width: 1024px) {
-  .ar-title-block p {
+@media (max-height: 760px) {
+  .ar-page[data-view='split'] .ar-title-block p {
     display: none;
   }
-  .ar-tabs > .tabs {
+  .ar-page[data-view='split'] .ar-tabs > .tabs {
     margin-bottom: 8px;
   }
 }
@@ -1186,5 +1191,68 @@
 @media (prefers-reduced-motion: reduce) {
   .ar-row {
     transition: none;
+  }
+}
+.ar-note-field .form-error {
+  margin-top: 6px;
+  padding: 4px 8px;
+  font-size: var(--text-xs);
+}
+/* On a phone the five views wrap onto two rows: each row fills the width,
+   so a short second row is not left hanging at the left. */
+@media (max-width: 600px) {
+  .ar-tabs > .tabs .tab {
+    flex: 1 1 auto;
+  }
+}
+
+/* I2 E19: no request at all, and no filter: one card, centred, instead of
+   an empty list beside an empty detail. */
+.ar-first-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: var(--space-8) 0;
+}
+.ar-first {
+  width: min(560px, 100%);
+  padding: 24px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--label-secondary);
+  font-size: var(--text-sm);
+}
+.ar-first > svg {
+  color: var(--label-primary);
+}
+.ar-first h2 {
+  margin: 8px 0 4px;
+  color: var(--label-primary);
+  font-size: 17px;
+}
+.ar-first p {
+  margin: 0 0 var(--space-3);
+}
+.ar-first-actions a:not(.button) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ar-first-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+@media (max-width: 600px) {
+  .ar-first-wrap {
+    padding: var(--space-4) 0;
+  }
+  .ar-first {
+    padding: 16px;
   }
 }

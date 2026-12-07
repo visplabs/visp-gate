@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Cloud, Database, Layers, Search, AlertTriangle } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -21,7 +21,8 @@ import {
   Skeleton,
 } from '../../components/ui';
 import { useToast } from '../../components/ui/toast';
-import { message } from '../../lib/utils';
+import { counted, message } from '../../lib/utils';
+import { focusSoon } from '../../lib/filters';
 import { driftLabels, groupRegions } from './helpers';
 import { useDiscoveryPages } from './queries';
 import { ImportResource } from './import';
@@ -69,22 +70,25 @@ function ResourceStatusBadge({ resource }: { resource: DiscoveredResource }) {
     badge
   );
 }
+const NO_FILTERS = {
+  status: 'all',
+  engine: 'all',
+  region: 'all',
+  source_id: 'all',
+  q: '',
+};
 export function DiscoveredResources() {
   const sources = useResource<{ items: DiscoverySource[] }>(
     '/discovery/sources',
   );
-  const [filters, setFilters] = useState({
-    status: 'all',
-    engine: 'all',
-    region: 'all',
-    source_id: 'all',
-    q: '',
-  });
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const searchField = useRef<HTMLInputElement>(null);
+  const clearFilters = () => setFilters(NO_FILTERS);
   const set = (key: keyof typeof filters, value: string) =>
     setFilters((filters) => ({ ...filters, [key]: value }));
   const debouncedQ = useDebounced(filters.q.trim());
   const q = filters.q.trim() ? debouncedQ : '';
-  const path = `/discovery/resources${params({ ...Object.fromEntries(Object.entries({ ...filters, q }).map(([key, value]) => [key, value === 'all' ? '' : value])), limit: 20 })}`;
+  const path = `/discovery/resources${params({ ...Object.fromEntries(Object.entries({ ...filters, q }).map(([key, value]) => [key, value === 'all' && key !== 'q' ? '' : value])), limit: 20 })}`;
   const query = useDiscoveryPages<DiscoveredResource, ResourcePage>(path);
   const counts = query.data?.pages[0]?.counts;
   return (
@@ -127,6 +131,7 @@ export function DiscoveredResources() {
         <div className="search-input">
           <Search size={16} />
           <input
+            ref={searchField}
             aria-label="Search discovered databases"
             placeholder="Search identifier, endpoint, or ARN…"
             value={filters.q}
@@ -167,19 +172,7 @@ export function DiscoveredResources() {
             })),
           ]}
         />
-        <Button
-          onClick={() =>
-            setFilters({
-              status: 'all',
-              engine: 'all',
-              region: 'all',
-              source_id: 'all',
-              q: '',
-            })
-          }
-        >
-          Clear filters
-        </Button>
+        <Button onClick={clearFilters}>Clear filters</Button>
       </div>
       {sources.error && (
         <ErrorPanel
@@ -196,6 +189,18 @@ export function DiscoveredResources() {
           key={path}
           items={query.data.pages.flatMap((page) => page.items)}
           sources={sources.data?.items ?? []}
+          // What the list was asked for, not what is being typed.
+          filtered={
+            !!q ||
+            (['status', 'engine', 'region', 'source_id'] as const).some(
+              (key) => filters[key] !== 'all',
+            )
+          }
+          onClearFilters={() => {
+            clearFilters();
+            // The empty state that held the button goes away.
+            focusSoon(() => searchField.current);
+          }}
           hasNext={query.hasNextPage}
           loading={query.isFetchingNextPage}
           loadMore={() => void query.fetchNextPage()}
@@ -207,12 +212,16 @@ export function DiscoveredResources() {
 function ResourceResults({
   items,
   sources,
+  filtered,
+  onClearFilters,
   hasNext,
   loading,
   loadMore,
 }: {
   items: DiscoveredResource[];
   sources: DiscoverySource[];
+  filtered: boolean;
+  onClearFilters: () => void;
   hasNext: boolean;
   loading: boolean;
   loadMore: () => void;
@@ -256,7 +265,7 @@ function ResourceResults({
           typeof queryKey[1] === 'string' &&
           queryKey[1].startsWith('/discovery'),
       });
-      if (succeeded) toast(`${succeeded} resources ignored`);
+      if (succeeded) toast(`${counted(succeeded, 'resource')} ignored`);
       if (firstError?.status === 'rejected')
         toast(message(firstError.reason), 'error');
     },
@@ -266,11 +275,29 @@ function ResourceResults({
     setSelected((ids) =>
       ids.includes(id) ? ids.filter((value) => value !== id) : [...ids, id],
     );
+  // Nothing matches the filters, or nothing was found yet: two states,
+  // with two ways on.
   if (!items.length)
-    return (
+    return filtered ? (
       <Empty
-        title="No discovered databases"
-        description="Add an AWS source in Settings → Cloud discovery and run a scan. If a source is already configured, try clearing these filters."
+        title="No discovered databases match these filters"
+        description="Clear the filters to see every discovered database."
+        action={<Button onClick={onClearFilters}>Clear filters</Button>}
+      />
+    ) : sources.length ? (
+      <Empty
+        title="No discovered databases yet"
+        description="No scan of your sources has found a database. Run a scan in Settings → Cloud discovery."
+        action={
+          <Link className="button primary" to="/settings?tab=discovery">
+            Manage sources
+          </Link>
+        }
+      />
+    ) : (
+      <Empty
+        title="No discovered databases yet"
+        description="Add an AWS source in Settings → Cloud discovery and run a scan."
         action={
           <Link className="button primary" to="/settings?tab=discovery">
             Add a discovery source

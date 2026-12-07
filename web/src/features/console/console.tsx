@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,9 +10,9 @@ import {
   type ReactNode,
 } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { format } from 'sql-formatter';
 import { PanelLeft, WandSparkles, PanelRight } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { queryFailure, type FailureAction } from '../../lib/query-failure';
 import type {
   Checked,
   Cluster,
@@ -22,6 +23,7 @@ import type {
   Policy,
 } from '../../api/types';
 import { request, json } from '../../api/client';
+import { ApiError } from '../../api/errors';
 import { useAction, useResource } from '../../lib/query';
 import {
   Button,
@@ -34,6 +36,8 @@ import {
   Tip,
   Empty,
   EnvBadge,
+  RunEndingBadge,
+  VerdictChip,
 } from '../../components/ui';
 import { useToast } from '../../components/ui/toast';
 import { message } from '../../lib/utils';
@@ -51,38 +55,69 @@ import {
   closeTab,
   loadDrafts,
   moveTab,
+  starterQuery,
+  type NoStarter,
   type QueryTab,
 } from '../../lib/workspace';
+import { shortcutLabel } from '../../lib/platform';
 import { useUser } from '../auth/session';
 import { withClientFixes } from '../../lib/optimize';
+import { formatSql, formatUnavailable } from '../../lib/sql-format';
+import { unknownTables } from '../../lib/schema-marks';
 import { useMedia } from '../../lib/media';
+/** Answers of a run that are the gate's decision, not a failure: the
+ * pre-flight bar's answer is stale when one arrives. */
+const GUARD_CODES: ReadonlySet<string> = new Set([
+  'query_denied',
+  'approval_required',
+]);
+/** The schema panel's search box. */
+const SCHEMA_SEARCH = 'aria-label="Search schema"';
 /** The width at which the schema and safety panels become drawers. */
 const DRAWER_QUERY = '(max-width: 1100px)';
 // Window shortcuts apply to the workspace while it owns the keyboard.
 const inOverlay = (event: KeyboardEvent) =>
   event.target instanceof Element &&
   !!event.target.closest('[role="dialog"], [role="menu"], [role="listbox"]');
-const newTab = (index: number, engine = 'postgres'): QueryTab => {
-  const sql = `SELECT id, name, email\nFROM ${engine === 'postgres' ? 'public.users' : 'users'}\nORDER BY created_at DESC;`;
-  return {
-    id: crypto.randomUUID(),
-    name: `Query ${index}`,
-    sql,
-    savedSql: sql,
-  };
-};
-const importedTab = (index: number, engine: string, sql: string): QueryTab => ({
-  ...newTab(index, engine),
+/** A tab holding `sql` that the person brought (a link, a fix, a favorite). */
+const newTab = (index: number, sql: string): QueryTab => ({
+  id: crypto.randomUUID(),
+  name: `Query ${index}`,
   sql,
   savedSql: sql,
 });
-function loadTabs(key: string, engine: string): QueryTab[] {
+/** A tab the console makes: the starter query, or, while that is not known,
+ * empty and waiting for it. */
+const starterTab = (index: number, starter: string): QueryTab =>
+  starter
+    ? newTab(index, starter)
+    : { ...newTab(index, ''), awaitingStarter: true };
+function loadTabs(key: string): QueryTab[] {
   try {
     const tabs = loadDrafts(localStorage.getItem(key));
-    return tabs.length ? tabs : [newTab(1, engine)];
+    return tabs.length ? tabs : [starterTab(1, '')];
   } catch {
-    return [newTab(1, engine)];
+    return [starterTab(1, '')];
   }
+}
+/** What an empty editor says, and why it has no starter query. */
+function editorPlaceholder(
+  missing: NoStarter | undefined,
+  schemaFailed = false,
+  policyFailed = false,
+): string {
+  const run = `Press ${shortcutLabel('Enter')} to run it.`;
+  // Without a schema there is no table to pick.
+  if (schemaFailed)
+    return `The schema could not be read. Write a query here. ${run}`;
+  // Without the policy no table is known to be allowed.
+  if (policyFailed)
+    return `The policy could not be read. Write a query here. ${run}`;
+  if (missing === 'blocked')
+    return `The policy blocks every table in this database. You can still write a query here. ${run}`;
+  if (missing === 'none')
+    return `This database has no tables yet. Write a query here. ${run}`;
+  return `Write a query here, or pick a table in the schema. ${run}`;
 }
 export function ConsolePage() {
   const [params, setParams] = useSearchParams();
@@ -111,6 +146,11 @@ export function ConsolePage() {
             })) ?? []
           }
           label="Choose cluster"
+          emptyText={
+            query.isPending
+              ? 'Loading clusters…'
+              : 'No clusters you can query yet. Add one from Clusters, or ask for a grant.'
+          }
         />
       </div>
       {query.isPending ? (
@@ -122,6 +162,12 @@ export function ConsolePage() {
           key={cluster.id}
           cluster={cluster}
           initialSql={params.get('sql') ?? undefined}
+        />
+      ) : params.get('cluster_id') ? (
+        // A link to a cluster that is gone, or that is not yours to query.
+        <Empty
+          title="This cluster is not in your list"
+          description="It may have been removed, or you have no access to it. Choose a cluster above."
         />
       ) : (
         <Empty
@@ -140,13 +186,17 @@ export function ConsoleWorkspace({
   initialSql?: string;
 }) {
   const center = useRef<HTMLDivElement>(null),
-    barRef = useRef<HTMLDivElement>(null);
+    barRef = useRef<HTMLDivElement>(null),
+    editorPanel = useRef<HTMLDivElement>(null),
+    resultsRef = useRef<HTMLDivElement>(null);
   const [editorMaximum, setEditorMaximum] = useState(640);
   const user = useUser();
   const policy = useResource<Policy>(`/clusters/${cluster.id}/policy`);
   const storageKey = `vda.tabs.${user?.id ?? 'anonymous'}.${cluster.id}`;
+  // Format reads PostgreSQL only; elsewhere it is shown with the reason.
+  const formatBlocked = formatUnavailable(cluster.engine);
   const [boot] = useState(() => {
-    const loaded = loadTabs(storageKey, cluster.engine);
+    const loaded = loadTabs(storageKey);
     let activeId = '';
     try {
       activeId = localStorage.getItem(`${storageKey}.active`) ?? '';
@@ -157,7 +207,7 @@ export function ConsoleWorkspace({
       // Reuse an identical draft instead of appending a duplicate on remount.
       const tab =
         loaded.find((item) => item.sql === initialSql) ??
-        importedTab(loaded.length + 1, cluster.engine, initialSql);
+        newTab(loaded.length + 1, initialSql);
       if (!loaded.includes(tab)) loaded.push(tab);
       activeId = tab.id;
     }
@@ -207,7 +257,7 @@ export function ConsoleWorkspace({
   }, []);
   const found = tabs.findIndex((tab) => tab.id === active);
   const index = found >= 0 ? found : 0;
-  const current = tabs[index] ?? newTab(1, cluster.engine);
+  const current = tabs[index] ?? newTab(1, '');
   const sql = current.sql;
   const currentId = useRef(current.id);
   useLayoutEffect(() => {
@@ -217,24 +267,81 @@ export function ConsoleWorkspace({
   useEffect(() => {
     if (initialSql && importedSql.current !== initialSql) {
       importedSql.current = initialSql;
-      const tab = importedTab(tabs.length + 1, cluster.engine, initialSql);
+      const tab = newTab(tabs.length + 1, initialSql);
       setTabs((tabs) => [...tabs, tab]);
       setActive(tab.id);
       setResult(undefined);
+      setExecutionError(undefined);
     }
-  }, [initialSql, tabs.length, cluster.engine]);
+  }, [initialSql, tabs.length]);
   const [debounced, setDebounced] = useState(sql),
-    [result, setResult] = useState<QueryResult | undefined>(),
-    [executionError, setExecutionError] = useState<unknown>();
+    // The rows of the last run, the SQL that made them and when, and the
+    // tab it ran in: the panel is stale once that tab's text differs.
+    [result, setResult] = useState<
+      { data: QueryResult; sql: string; at: string; tabId: string } | undefined
+    >(),
+    // A run that gave no rows, and the SQL it ran: the answer belongs to
+    // that SQL, not to whatever the editor holds later.
+    [executionError, setExecutionError] = useState<
+      { error: unknown; sql: string } | undefined
+    >();
   const toast = useToast(),
     cache = useQueryClient(),
     queryId = useRef<string | undefined>(undefined);
   const cancel = useAction('Cancellation requested'),
     approval = useAction<Approval>('Approval requested');
   const schema = useResource<SchemaTree>(`/clusters/${cluster.id}/schema`);
+  // Built from this database's schema, so it never names a table that is
+  // missing or blocked. It fails closed: nothing is offered unless the last
+  // read of both the schema and the policy succeeded.
+  const policyBlocks = policy.isSuccess ? policy.data.blocked_tables : null;
+  const choice = useMemo(
+    () =>
+      schema.isSuccess && policyBlocks
+        ? starterQuery(
+            schema.data,
+            policyBlocks,
+            cluster.engine,
+            cluster.engine === 'postgres' ? 'public' : cluster.database,
+          )
+        : { sql: '' },
+    [
+      schema.isSuccess,
+      schema.data,
+      policyBlocks,
+      cluster.engine,
+      cluster.database,
+    ],
+  );
+  // While the policy is read again (it may just have changed), no new tab
+  // is filled from the old one.
+  const starter = policy.isFetching ? '' : choice.sql;
+  useEffect(() => {
+    if (!starter) return;
+    setTabs((tabs) =>
+      tabs.some((tab) => tab.awaitingStarter)
+        ? tabs.map((tab) =>
+            !tab.awaitingStarter
+              ? tab
+              : tab.sql
+                ? { ...tab, awaitingStarter: false }
+                : {
+                    ...tab,
+                    sql: starter,
+                    savedSql: starter,
+                    awaitingStarter: false,
+                  },
+          )
+        : tabs,
+    );
+  }, [starter]);
   // Leading/trailing whitespace never changes the verdict, so it neither
   // restarts the debounce nor triggers another round trip.
   const analyzed = debounced.trim();
+  const analyzedRef = useRef(analyzed);
+  useLayoutEffect(() => {
+    analyzedRef.current = analyzed;
+  });
   useEffect(() => {
     if (sql.trim() === analyzed) return;
     const timer = setTimeout(() => setDebounced(sql), 250);
@@ -287,7 +394,12 @@ export function ConsoleWorkspace({
         json('POST', { sql, query_id: id }),
       ),
     onSuccess: (value, variables) => {
-      setResult(value);
+      setResult({
+        data: value,
+        sql: variables.sql,
+        at: new Date().toISOString(),
+        tabId: variables.tabId,
+      });
       setTabs((tabs) =>
         tabs.map((tab) =>
           tab.id === variables.tabId
@@ -296,7 +408,17 @@ export function ConsoleWorkspace({
         ),
       );
     },
-    onError: (error) => setExecutionError(error),
+    onError: (error, variables) => {
+      setExecutionError({ error, sql: variables.sql });
+      // The gate decided otherwise when the query ran: the pre-flight bar
+      // must not keep saying it can run.
+      if (
+        error instanceof ApiError &&
+        GUARD_CODES.has(error.code) &&
+        variables.sql.trim() === analyzedRef.current
+      )
+        void cache.invalidateQueries({ queryKey: ['analysis', cluster.id] });
+    },
     onSettled: () => {
       queryId.current = undefined;
       void cache.invalidateQueries({ queryKey: ['api'] });
@@ -376,7 +498,9 @@ export function ConsoleWorkspace({
       setTabs((tabs) =>
         tabs.some((tab) => tab.id === currentId.current && tab.sql !== value)
           ? tabs.map((tab) =>
-              tab.id === currentId.current ? { ...tab, sql: value } : tab,
+              tab.id === currentId.current
+                ? { ...tab, sql: value, awaitingStarter: false }
+                : tab,
             )
           : tabs,
       ),
@@ -390,15 +514,37 @@ export function ConsoleWorkspace({
             ? {
                 ...tab,
                 sql: `${tab.sql}${tab.sql.endsWith(' ') ? '' : ' '}${name}`,
+                awaitingStarter: false,
               }
             : tab,
         ),
       ),
     [],
   );
+  // A tab the person has focused is theirs: a starter arriving later would
+  // land around the caret and merge with what they type next.
+  const engageTab = useCallback(
+    () =>
+      setTabs((tabs) =>
+        tabs.some((tab) => tab.id === currentId.current && tab.awaitingStarter)
+          ? tabs.map((tab) =>
+              tab.id === currentId.current
+                ? { ...tab, awaitingStarter: false }
+                : tab,
+            )
+          : tabs,
+      ),
+    [],
+  );
   const addTab = () => {
     if (running.isPending) return;
-    const tab = newTab(tabs.length + 1, cluster.engine);
+    // Made from the editor (Ctrl+Alt+T while typing), the new tab is
+    // empty and engaged: the person is about to type into it, so neither
+    // the starter known now nor one arriving later lands in it.
+    const typing = !!document.activeElement?.closest('.sql-editor');
+    const tab = typing
+      ? newTab(tabs.length + 1, '')
+      : starterTab(tabs.length + 1, starter);
     setTabs((tabs) => [...tabs, tab]);
     setActive(tab.id);
     setResult(undefined);
@@ -412,7 +558,7 @@ export function ConsoleWorkspace({
         setTabs(next.tabs);
         setActive(next.active);
       } else {
-        const tab = newTab(1, cluster.engine);
+        const tab = starterTab(1, starter);
         setTabs([tab]);
         setActive(tab.id);
       }
@@ -456,6 +602,17 @@ export function ConsoleWorkspace({
     () => withClientFixes(analyzed, analysis.data, schema.data, cluster.engine),
     [analyzed, analysis.data, schema.data, cluster.engine],
   );
+  // Tables the statement names that the schema as loaded does not have: a
+  // warning beside the verdict, never a reason not to run.
+  const unknown = useMemo(
+    () =>
+      unknownTables(
+        analysis.data,
+        schema.isSuccess ? schema.data : undefined,
+        cluster.engine,
+      ),
+    [analysis.data, schema.isSuccess, schema.data, cluster.engine],
+  );
   const freshRef = useRef(analysisFresh);
   useLayoutEffect(() => {
     freshRef.current = analysisFresh;
@@ -468,12 +625,13 @@ export function ConsoleWorkspace({
         updateSql(fix.sql);
         return;
       }
-      const tab = importedTab(tabs.length + 1, cluster.engine, fix.sql);
+      const tab = newTab(tabs.length + 1, fix.sql);
       setTabs((tabs) => [...tabs, tab]);
       setActive(tab.id);
       setResult(undefined);
+      setExecutionError(undefined);
     },
-    [updateSql, tabs.length, cluster.engine],
+    [updateSql, tabs.length],
   );
   const refetchAnalysis = analysis.refetch;
   const retryAnalysis = useCallback(
@@ -487,18 +645,50 @@ export function ConsoleWorkspace({
   // drawer is open at a time, and a narrowing window closes both, so the
   // editor and Run stay reachable.
   const drawer = useMedia(DRAWER_QUERY);
+  const phone = useMedia('(max-width: 600px)');
   useEffect(() => {
     if (!drawer) return;
     setSchemaOpen(false);
     setSafetyOpen(false);
   }, [drawer]);
+  // Find in schema (from a failed run) opens the schema at its search; any
+  // other opening or closing of the panel ends that.
+  const [findSchema, setFindSchema] = useState(false),
+    [findTick, setFindTick] = useState(0);
   const showSchema = useCallback(
     (open: boolean) => {
       setSchemaOpen(open);
+      setFindSchema(false);
       if (open && drawer) setSafetyOpen(false);
     },
     [drawer],
   );
+  const closeSchema = useCallback(() => showSchema(false), [showSchema]);
+  // The failure panel's actions each show their effect: the caret in the
+  // editor, or the schema search (opening the panel when it is closed).
+  const focusEditor = useCallback(
+    () =>
+      editorPanel.current?.querySelector<HTMLElement>('.cm-content')?.focus(),
+    [],
+  );
+  useEffect(() => {
+    // A drawer is a dialog: it puts focus in its search itself.
+    if (!findSchema || drawer) return;
+    document
+      .querySelector<HTMLInputElement>(`input[${SCHEMA_SEARCH}]`)
+      ?.focus();
+  }, [findSchema, findTick, schemaOpen, drawer]);
+  const findInSchema = useCallback(() => {
+    showSchema(true);
+    setFindSchema(true);
+    setFindTick((tick) => tick + 1);
+  }, [showSchema]);
+  // Run again removes the panel that holds the button: focus stays in the
+  // results area, which says the query is running and then shows its answer.
+  const runAgain = useCallback(() => {
+    resultsRef.current?.focus();
+    runRef.current();
+  }, []);
   const showSafety = useCallback(
     (open: boolean) => {
       setSafetyOpen(open);
@@ -528,10 +718,11 @@ export function ConsoleWorkspace({
           <ConsolePanel
             name="Schema"
             drawer={drawer}
-            onClose={() => setSchemaOpen(false)}
+            onClose={closeSchema}
+            initialFocus={findSchema ? `input[${SCHEMA_SEARCH}]` : undefined}
           >
             <SchemaExplorer
-              onClose={drawer ? undefined : () => setSchemaOpen(false)}
+              onClose={drawer ? undefined : closeSchema}
               clusterId={cluster.id}
               engine={cluster.engine}
               onInsert={insertSql}
@@ -568,6 +759,7 @@ export function ConsoleWorkspace({
             }
           />
           <div
+            ref={editorPanel}
             className="console-editor"
             role="tabpanel"
             id="active-query-panel"
@@ -582,41 +774,50 @@ export function ConsoleWorkspace({
               >
                 <PanelLeft size={16} />
               </Button>
-              <Button
-                aria-label="Format SQL"
-                title="Format SQL"
-                disabled={running.isPending}
-                onClick={() => {
-                  try {
-                    updateSql(
-                      format(sql, {
-                        language:
-                          cluster.engine === 'postgres'
-                            ? 'postgresql'
-                            : 'mysql',
-                      }),
-                    );
-                  } catch (error) {
-                    toast(message(error), 'error');
-                  }
-                }}
-              >
-                <WandSparkles size={14} />
-                <span className="format-label">Format</span>
-              </Button>
+              {formatBlocked ? (
+                // Shown but unavailable, with the reason: `aria-disabled`
+                // keeps it focusable, so the reason shows on the focus too.
+                <Tip text={formatBlocked}>
+                  <Button
+                    aria-label="Format SQL"
+                    aria-disabled="true"
+                    aria-describedby="format-why"
+                    disabled={running.isPending}
+                  >
+                    <WandSparkles size={14} />
+                    <span className="format-label">Format</span>
+                    <span id="format-why" className="sr-only">
+                      {formatBlocked}
+                    </span>
+                  </Button>
+                </Tip>
+              ) : (
+                <Button
+                  aria-label="Format SQL"
+                  title="Format SQL"
+                  disabled={running.isPending}
+                  onClick={() => {
+                    try {
+                      updateSql(formatSql(sql, cluster.engine));
+                    } catch (error) {
+                      toast(message(error), 'error');
+                    }
+                  }}
+                >
+                  <WandSparkles size={14} />
+                  <span className="format-label">Format</span>
+                </Button>
+              )}
               <QueryLibrary
                 busy={running.isPending}
                 clusterId={cluster.id}
                 sql={sql}
                 onRestore={(value) => {
-                  const tab = importedTab(
-                    tabs.length + 1,
-                    cluster.engine,
-                    value,
-                  );
+                  const tab = newTab(tabs.length + 1, value);
                   setTabs((tabs) => [...tabs, tab]);
                   setActive(tab.id);
                   setResult(undefined);
+                  setExecutionError(undefined);
                 }}
                 onSaved={() =>
                   setTabs((tabs) =>
@@ -647,11 +848,22 @@ export function ConsoleWorkspace({
               engine={cluster.engine}
               schema={schema.data}
               readOnly={running.isPending}
+              placeholder={editorPlaceholder(
+                choice.missing,
+                schema.isError && !schema.data,
+                policy.isError && !policy.data,
+              )}
+              starter={choice.sql}
+              docId={current.id}
+              docIds={tabs.map((tab) => tab.id)}
+              onFocus={engageTab}
+              wrap={phone}
             />
           </div>
           <div ref={barRef} className="preflight-row">
             <PreflightBar
               preflight={preflight}
+              unknown={unknown}
               status={status}
               can={can}
               running={running.isPending}
@@ -673,18 +885,40 @@ export function ConsoleWorkspace({
             minimum={140}
             maximum={editorMaximum}
           />
-          <div className="console-results">
-            {!!executionError && (
-              <>
-                <ErrorPanel error={executionError} />
-                <p className="query-error-hint">
-                  Check table and column names in Schema, then review the
-                  cluster policy. Correct the SQL before running again.
-                </p>
-              </>
-            )}
-            {result ? (
-              <Results key={result.query_id} result={result} />
+          <div
+            className="console-results"
+            ref={resultsRef}
+            tabIndex={-1}
+            role="region"
+            aria-label="Query results"
+          >
+            {result && result.tabId === current.id ? (
+              <Results
+                key={result.data.query_id}
+                result={result.data}
+                statement={result.sql}
+                ranAt={result.at}
+                stale={result.sql.trim() !== sql.trim()}
+              />
+            ) : executionError && !running.isPending ? (
+              <QueryFailed
+                error={executionError.error}
+                stale={executionError.sql.trim() !== sql.trim()}
+                emptied={!sql.trim()}
+                runBlocked={
+                  can.run || can.request
+                    ? null
+                    : status === 'checking' || status === 'updating'
+                      ? 'Waiting for the safety check.'
+                      : 'It cannot run now: the bar above says why.'
+                }
+                clusterId={cluster.id}
+                onRun={runAgain}
+                onEdit={focusEditor}
+                onSchema={findInSchema}
+                onCheck={retryAnalysis}
+                onRequest={openReason}
+              />
             ) : (
               <div className="results-placeholder">
                 <TerminalPlaceholder running={running.isPending} />
@@ -762,6 +996,7 @@ export function ConsoleWorkspace({
           if (!open) setCloseConfirm(null);
         }}
         title="Discard changed query drafts?"
+        confirmLabel="Discard drafts"
         description="These tabs have SQL changes since their last run or favorite. Closing removes their browser drafts."
         danger
         onConfirm={() => {
@@ -852,11 +1087,14 @@ function ConsolePanel({
   name,
   drawer,
   onClose,
+  initialFocus,
   children,
 }: {
   name: 'Schema' | 'Safety';
   drawer: boolean;
   onClose: () => void;
+  /** As a drawer: the element to focus when it opens. */
+  initialFocus?: string;
   children: ReactNode;
 }) {
   const panel = (
@@ -874,6 +1112,7 @@ function ConsolePanel({
         if (!open) onClose();
       }}
       drawer
+      initialFocus={initialFocus}
       className="console-panel-dialog"
       title={`${name} panel`}
       closeLabel={`Close ${name.toLowerCase()} panel`}
@@ -893,6 +1132,169 @@ function TerminalPlaceholder({ running }: { running: boolean }) {
           ? 'The gateway is executing your guarded SQL.'
           : 'Run a query to see its results here.'}
       </p>
+    </div>
+  );
+}
+/** A box whose content is larger than the box, so that it scrolls; read
+ * again when `content` changes or the box is resized. */
+function useScrolls<T extends HTMLElement>(content: unknown) {
+  const ref = useRef<T>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const measure = () =>
+      setScrolls(
+        box.scrollHeight > box.clientHeight + 1 ||
+          box.scrollWidth > box.clientWidth + 1,
+      );
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [content]);
+  return [ref, scrolls] as const;
+}
+/** A run that gave no result: its state (Failed, Cancelled, Outcome
+ * unknown, or the gate's Blocked or Held), what happened, the database's
+ * own words when they add something, and what can help. Running the same
+ * SQL again is offered only when that can work. */
+export function QueryFailed({
+  error,
+  stale = false,
+  emptied = false,
+  runBlocked = null,
+  clusterId,
+  onRun,
+  onEdit,
+  onSchema,
+  onCheck,
+  onRequest,
+}: {
+  error: unknown;
+  /** The SQL in the editor is no longer the SQL that failed. */
+  stale?: boolean;
+  /** The editor is empty now. */
+  emptied?: boolean;
+  /** Why Run again cannot run the same SQL now, or null when it can. */
+  runBlocked?: string | null;
+  clusterId: string;
+  onRun: () => void;
+  onEdit: () => void;
+  onSchema: () => void;
+  onCheck: () => void;
+  onRequest: () => void;
+}) {
+  const failure = queryFailure(error);
+  // After an edit, "Run again" would run other SQL than the SQL that
+  // failed, and "Request approval" would ask for that other SQL.
+  const actions = stale
+    ? failure.actions.filter((name) => name !== 'run' && name !== 'approval')
+    : failure.actions;
+  const [detailRef, detailScrolls] = useScrolls<HTMLDivElement>(failure.detail);
+  const action = (name: FailureAction) => {
+    switch (name) {
+      case 'run':
+        return runBlocked ? (
+          <>
+            <Button disabled aria-describedby="query-failed-why">
+              Run again
+            </Button>
+            <span id="query-failed-why" className="query-failed-why">
+              {runBlocked}
+            </span>
+          </>
+        ) : (
+          <Button onClick={onRun}>Run again</Button>
+        );
+      case 'edit':
+        return <Button onClick={onEdit}>Edit query</Button>;
+      case 'schema':
+        return <Button onClick={onSchema}>Find in schema</Button>;
+      case 'check':
+        return <Button onClick={onCheck}>Check again</Button>;
+      case 'approval':
+        return <Button onClick={onRequest}>Request approval</Button>;
+      case 'health':
+        return (
+          <Link
+            className="button secondary"
+            to={`/clusters/${clusterId}?tab=health`}
+          >
+            Check health
+          </Link>
+        );
+      case 'policy':
+        return (
+          <Link
+            className="button secondary"
+            to={`/clusters/${clusterId}?tab=policy`}
+          >
+            Open the policy
+          </Link>
+        );
+      case 'history':
+        return (
+          <Link
+            className="button secondary"
+            to={`/history?cluster_id=${clusterId}`}
+          >
+            Open History
+          </Link>
+        );
+    }
+  };
+  return (
+    <div
+      className={`callout query-failed ${failure.kind === 'failed' ? 'danger' : failure.kind === 'unknown' ? 'warning' : ''}`}
+      data-failure={failure.kind}
+      role={failure.kind === 'cancelled' ? 'status' : 'alert'}
+    >
+      <div className="query-failed-head">
+        {failure.kind === 'blocked' || failure.kind === 'held' ? (
+          <VerdictChip verdict={failure.kind} />
+        ) : (
+          <RunEndingBadge
+            ending={failure.kind === 'failed' ? 'error' : failure.kind}
+          />
+        )}
+        <strong>{failure.title}</strong>
+      </div>
+      {failure.detail && (
+        // A long message scrolls inside its own box, so the hint and the
+        // actions stay in view on a small screen.
+        <div
+          ref={detailRef}
+          className="query-failed-detail"
+          role="group"
+          aria-label="Message"
+          // A keyboard stop only when there is something to scroll.
+          tabIndex={detailScrolls ? 0 : undefined}
+        >
+          {failure.detail}
+        </div>
+      )}
+      <p className="query-error-hint">
+        {
+          // After an edit there is no Request approval button to point to.
+          stale && failure.kind === 'held'
+            ? 'A person must approve it before it runs.'
+            : failure.hint
+        }
+      </p>
+      {stale && (
+        <p className="query-failed-stale">
+          {emptied
+            ? 'This was the answer for the SQL you have since cleared.'
+            : 'This was the answer for the SQL before your edit. Run the new SQL with the button above.'}
+        </p>
+      )}
+      <div className="query-failed-actions">
+        {actions.map((name) => (
+          <Fragment key={name}>{action(name)}</Fragment>
+        ))}
+      </div>
     </div>
   );
 }

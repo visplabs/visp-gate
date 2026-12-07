@@ -45,7 +45,11 @@ export const TEXT = {
   input: 'Invalid SQL or approval reason',
   readOnly: 'Only a statement that changes data needs an approval',
   withWrite:
-    'A write inside WITH cannot be previewed or bound. Send each change as its own statement.',
+    'A write after WITH cannot be previewed or bound. Write the change without WITH.',
+  aboveLimit: (approved: number, limit: number) =>
+    `The write was not run: it was approved for ${approved} rows, and the affected row limit is now ${limit}`,
+  // The server's words (crates/vda-core/src/query.rs).
+  dryRun: 'Dry run, rolled back',
   functions: (found: string[]) =>
     `This agent's statement calls functions defined in this database (${found.join(', ')}). A preview would run them. Reject it, or make the change as your own request.`,
 } as const;
@@ -141,13 +145,15 @@ export function createApprovals(context: {
   fail: Fail;
   audit: (action: string, type: string, id: string, details: unknown) => void;
   history: (
-    user: User,
+    user: Pick<User, 'id' | 'email'>,
     cluster: Cluster,
     sql: string,
     status: HistoryEntry['status'],
     analysis: ReturnType<typeof analyzeDemo>,
     result?: QueryResult,
     error?: string | null,
+    task?: string | null,
+    run?: Partial<HistoryEntry>,
   ) => void;
   result: (cluster: Cluster, sql: string, query_id: string) => QueryResult;
   /** Whether an agent that the agents list knows is active (not paused). */
@@ -166,6 +172,29 @@ export function createApprovals(context: {
   });
   const activeAgent = (approval: Approval) =>
     !!approval.agent?.id && context.agentActive(approval.agent.id) === true;
+  /** A dry run is in history as the person's who started it. */
+  const dryRun = (
+    actor: User,
+    cluster: Cluster,
+    sql: string,
+    preview: Approval['preview'],
+  ) => {
+    if (!preview?.supported) return;
+    context.history(
+      actor,
+      cluster,
+      sql,
+      'ok',
+      analyzeDemo(sql, policy(cluster), cluster.engine),
+      {
+        affected_rows: preview.affected_rows ?? null,
+        elapsed_ms: 4,
+      } as QueryResult,
+      null,
+      TEXT.dryRun,
+      { kind: 'dry_run' },
+    );
+  };
 
   function seed() {
     const [admin, reviewer, member] = state.users;
@@ -498,9 +527,40 @@ export function createApprovals(context: {
     if (approval.agent && !activeAgent(approval))
       fail('conflict', TEXT.agentGone, 409);
     if (approval.status !== 'approved') fail('conflict', TEXT.consumed, 409);
-    const analysis = analyzeDemo(approval.sql, policy(cluster));
+    const analysis = analyzeDemo(approval.sql, policy(cluster), cluster.engine);
     if (analysis.verdict === 'deny')
       fail('query_denied', TEXT.policy, 422, analysis);
+    // In history as the requester's, run by the actor.
+    const ran: Partial<HistoryEntry> = {
+      kind: 'approved_write',
+      approval_id: approval.id,
+      executed_by: actor.id,
+      executed_by_email: actor.email,
+      agent_id: approval.agent?.id ?? null,
+    };
+    const approved = approval.preview?.affected_rows;
+    const limit = policy(cluster).max_affected_rows;
+    if (approved != null && approved > limit) {
+      approval.status = 'failed';
+      approval.error = TEXT.aboveLimit(approved, limit);
+      approval.error_code = 'approved_above_limit';
+      approval.executed_at = now();
+      context.history(
+        approval.requester,
+        cluster,
+        approval.sql,
+        'blocked',
+        analysis,
+        undefined,
+        approval.error,
+        null,
+        ran,
+      );
+      audit('approval.failed', 'approval', approval.id, {
+        code: 'approved_above_limit',
+      });
+      fail('approved_above_limit', approval.error, 409);
+    }
     approval.status = 'executing';
     await context.wait();
     if (cluster.health.status === 'down') {
@@ -509,16 +569,18 @@ export function createApprovals(context: {
       approval.error_code = 'upstream';
       approval.executed_at = now();
       context.history(
-        actor,
+        approval.requester,
         cluster,
         approval.sql,
         'error',
         analysis,
         undefined,
         approval.error,
+        null,
+        ran,
       );
       audit('approval.failed', 'approval', approval.id, { code: 'upstream' });
-      fail('upstream', approval.error, 502);
+      fail('upstream', approval.error, 502, { reason: 'unavailable' });
     }
     const result = context.result(cluster, approval.sql, crypto.randomUUID());
     approval.result = {
@@ -529,12 +591,15 @@ export function createApprovals(context: {
     approval.executed_at = now();
     approval.receipt = await receiptOf(approval, actor);
     context.history(
-      actor,
+      approval.requester,
       cluster,
       approval.sql,
       'ok',
       approval.analysis,
       approval.result,
+      null,
+      null,
+      ran,
     );
     audit('approval.executed', 'approval', approval.id, {
       affected_rows: approval.result.affected_rows,
@@ -574,15 +639,15 @@ export function createApprovals(context: {
         reason = String(body.reason ?? '');
       if (!reason.trim() || reason.length > 10000 || !sql.trim())
         fail('validation', TEXT.input);
-      // The demo guard blocks a write inside WITH outright; the server's
-      // guard lets it through to this check.
       const write =
         /\b(insert|update|delete|merge|create|alter|drop|truncate)\b/i;
-      if (/^\s*with\b/i.test(sql) && write.test(sql))
-        fail('unsupported_write', TEXT.withWrite, 422);
-      const analysis = analyzeDemo(sql, policy(cluster));
+      const analysis = analyzeDemo(sql, policy(cluster), cluster.engine);
       if (analysis.verdict === 'deny')
         fail('query_denied', TEXT.policy, 422, analysis);
+      // As the server: a write after a WITH of reads runs, but cannot be
+      // previewed or bound (a write inside WITH is refused above).
+      if (analysis.issues.some((issue) => issue.code === 'write_after_with'))
+        fail('unsupported_write', TEXT.withWrite, 422);
       if (!write.test(sql)) fail('validation', TEXT.readOnly);
       const approval: Approval = {
         id: crypto.randomUUID(),
@@ -614,6 +679,7 @@ export function createApprovals(context: {
         expires_at: new Date(Date.now() + 86400000).toISOString(),
       };
       state.approvals.unshift(approval);
+      dryRun(actor, cluster, approval.sql, approval.preview);
       audit('approval.create', 'approval', approval.id, {});
       return approval;
     }
@@ -652,6 +718,7 @@ export function createApprovals(context: {
       }
       await context.wait();
       approval.preview = previewWrite(approval.sql, cluster, policy(cluster));
+      dryRun(actor, cluster, approval.sql, approval.preview);
       audit('approval.preview', 'approval', approval.id, {
         affected_rows: approval.preview.affected_rows,
         bound_to: approval.preview.bound_to,

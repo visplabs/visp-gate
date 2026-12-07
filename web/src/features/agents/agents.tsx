@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Plus } from 'lucide-react';
-import type { Agent, Cluster, NewAgentToken } from '../../api/types';
+import type {
+  Agent,
+  AgentToken,
+  Cluster,
+  NewAgentToken,
+} from '../../api/types';
 import { useAction, useAllPages, useResource } from '../../lib/query';
 import {
   ActorBadge,
@@ -16,10 +21,17 @@ import {
   VerdictChip,
 } from '../../components/ui';
 import { CloudLabel } from '../../components/ui/cluster-heading';
-import { RelativeTime } from '../../components/ui/time';
-import { formatTime } from '../../lib/utils';
+import {
+  DateTime,
+  Moment,
+  RelativeTime,
+  useNow,
+} from '../../components/ui/time';
+import { timeLeft } from '../../lib/time';
+import { counted } from '../../lib/utils';
 import { useUser } from '../auth/session';
-import { InlineTime, SessionList } from './sessions';
+import { usePageTitle } from '../../lib/page-title';
+import { SessionList } from './sessions';
 import { sessionPath } from './session-trail';
 import {
   ClientSnippets,
@@ -37,6 +49,8 @@ import {
   tokenState,
 } from './facts';
 import { PauseButton } from './pause';
+import { isMissing } from '../../lib/missing';
+import { MissingPage } from '../../components/not-found';
 
 /** The tools every agent gets at the agent door, in the order it uses them. */
 const tools = [
@@ -68,6 +82,7 @@ export function AgentsPage() {
   // heading, never to the page.
   const deleted = useRef(false);
   const open = params.has('agent') || params.has('connect');
+  usePageTitle(params.has('connect') ? 'Connect an agent · Agents' : null);
   useEffect(() => {
     if (open || !deleted.current) return;
     deleted.current = false;
@@ -182,10 +197,23 @@ function Reach({
 }) {
   const first = clusters.get(agent.cluster_ids[0] ?? '');
   if (agent.cluster_ids.length !== 1)
-    return <>{`${agent.cluster_ids.length} databases`}</>;
+    return (
+      <>
+        {agent.cluster_ids.length
+          ? counted(agent.cluster_ids.length, 'database')
+          : 'No databases'}
+      </>
+    );
   return first ? (
     <span className="agent-reach-cell">
-      <span className="identifier">{first.name}</span>
+      {/* Cut at its end on a narrow screen: the whole name is its page. */}
+      <Link
+        className="identifier"
+        to={`/clusters/${first.id}`}
+        title={first.name}
+      >
+        {first.name}
+      </Link>
       <EnvBadge environment={first.environment} />
     </span>
   ) : (
@@ -211,7 +239,11 @@ function AgentRow({
   agent: Agent;
   clusters: Map<string, Cluster>;
 }) {
-  const tokens = activeTokens(agent);
+  // The countdown moves with the clock, as the others do.
+  const now = useNow();
+  const tokens = activeTokens(agent, now);
+  // Within a week, how long the first token has left.
+  const left = tokens.endsAt && timeLeft(tokens.endsAt, now, 7);
   const used = lastActive(agent);
   return (
     <tr>
@@ -236,13 +268,11 @@ function AgentRow({
           <span className="muted">None active</span>
         ) : (
           <>
-            {tokens.count} active
-            {tokens.endsInDays !== undefined && tokens.endsInDays <= 7 && (
+            {/* A paused agent's tokens are refused until it is resumed. */}
+            {tokens.count} {agent.paused ? 'paused' : 'active'}
+            {left && (
               <span className="agent-expiring">
-                ,{' '}
-                {tokens.endsInDays <= 1
-                  ? 'ends today'
-                  : `ends in ${tokens.endsInDays} days`}
+                , <Moment value={tokens.endsAt!} text={`ends in ${left}`} />
               </span>
             )}
           </>
@@ -318,11 +348,6 @@ function Crumbs({ name }: { name?: string }) {
   );
 }
 
-const isMissing = (error: unknown) => {
-  const status = (error as { status?: number } | null)?.status;
-  return status === 404 || status === 400;
-};
-
 /** One agent on a page of its own: who it is, what it can reach and how the
  * gate answers it, what it did, and the tokens it connects with. */
 function AgentPage({
@@ -339,20 +364,32 @@ function AgentPage({
   const user = useUser();
   const agent = useResource<Agent>(`/agents/${encodeURIComponent(id)}`);
   const [editing, setEditing] = useState(false);
-  if (agent.error && isMissing(agent.error))
+  const missing = !!agent.error && isMissing(agent.error);
+  // What is shown, then where it is: "support-assistant · Agents".
+  usePageTitle(
+    missing
+      ? null
+      : agent.data
+        ? `${agent.data.name} · Agents`
+        : agent.error
+          ? 'Agent not loaded'
+          : null,
+  );
+  if (missing)
     return (
       <div className="agent-page">
         <Crumbs />
-        <section className="empty trail-missing" aria-labelledby="agent-gone">
-          <h1 id="agent-gone">Agent not found</h1>
-          <p>
-            It may have been deleted, or you may not be able to see it. An agent
-            is listed for its owner and for administrators.
-          </p>
-          <Link className="button primary" to="/agents">
-            Back to agents
-          </Link>
-        </section>
+        <MissingPage
+          title="Agent not found"
+          action={
+            <Link className="button primary" to="/agents">
+              Back to agents
+            </Link>
+          }
+        >
+          It may have been deleted, or you may not be able to see it. An agent
+          is listed for its owner and for administrators.
+        </MissingPage>
       </div>
     );
   if (agent.error && !agent.data)
@@ -440,7 +477,7 @@ function AgentView({
             <span className="muted">
               {used ? (
                 <>
-                  Last call <InlineTime value={used} />
+                  Last call <RelativeTime value={used} sentence />
                 </>
               ) : (
                 'No call yet'
@@ -534,7 +571,7 @@ function AgentView({
             </Guardrail>
             <Guardrail
               title="Hourly budget"
-              state={`${agent.hourly_query_budget.toLocaleString('en')} queries / hour`}
+              state={`${counted(agent.hourly_query_budget, 'query', 'queries')} / hour`}
             >
               Each query counts, also a refused one. When the budget is used,
               the agent waits.
@@ -579,6 +616,9 @@ function AgentView({
         open={deleting}
         onOpenChange={setDeleting}
         title={`Delete ${agent.name}?`}
+        confirmLabel="Delete agent"
+        busyLabel="Deleting…"
+        busy={remove.isPending}
         description="Its tokens stop working at once. Its sessions and steps are deleted with it. Its query history and the audit log stay."
         danger
         onConfirm={() =>
@@ -606,6 +646,10 @@ function Tokens({
 }) {
   const revoke = useAction('Token revoked');
   const [minting, setMinting] = useState(false);
+  const [revoking, setRevoking] = useState<AgentToken | null>(null);
+  // A paused agent's live token cannot connect: it is not shown as Active.
+  const shownState = (state: string) =>
+    agent.paused && state === 'Active' ? 'Paused' : state;
   const heading = useRef<HTMLHeadingElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const revoked = useRef<string | null>(null);
@@ -681,13 +725,20 @@ function Tokens({
                     <td data-label="State">
                       <span
                         className="agent-token-state"
-                        data-state={state.toLowerCase()}
+                        data-state={shownState(state).toLowerCase()}
                       >
-                        {state}
+                        {shownState(state)}
+                        {agent.paused && state === 'Active' && (
+                          <span className="agent-token-why">
+                            {/* Two sentences to a screen reader too. */}
+                            <span className="sr-only">. </span>
+                            Refused until the agent is resumed.
+                          </span>
+                        )}
                         {state === 'Revoked' && token.revoked_at && (
                           <>
                             {' '}
-                            <InlineTime value={token.revoked_at} />
+                            <RelativeTime value={token.revoked_at} sentence />
                           </>
                         )}
                       </span>
@@ -695,7 +746,9 @@ function Tokens({
                     <td data-label="Made">
                       <RelativeTime value={token.created_at} />
                     </td>
-                    <td data-label="Expires">{formatTime(token.expires_at)}</td>
+                    <td data-label="Expires">
+                      <DateTime value={token.expires_at} year="always" />
+                    </td>
                     <td data-label="Last used">
                       {token.last_used_at ? (
                         <RelativeTime value={token.last_used_at} />
@@ -710,12 +763,7 @@ function Tokens({
                           aria-label={`Revoke token ending ${token.hint}`}
                           aria-disabled={revoke.isPending || undefined}
                           onClick={() => {
-                            if (revoke.isPending) return;
-                            revoked.current = token.id;
-                            revoke.mutate({
-                              path: `${path}/tokens/${token.id}`,
-                              method: 'DELETE',
-                            });
+                            if (!revoke.isPending) setRevoking(token);
                           }}
                         >
                           Revoke
@@ -729,6 +777,30 @@ function Tokens({
           </table>
         </div>
       )}
+      <Confirm
+        open={!!revoking}
+        onOpenChange={(open) => {
+          if (!open) setRevoking(null);
+        }}
+        title={`Revoke ${agent.name}’s token ending ${revoking?.hint ?? ''}?`}
+        description={`The client that uses it loses access to ${agent.name} at once. This cannot be undone: ${agent.name} needs a new token to connect again.`}
+        danger
+        confirmLabel="Revoke token"
+        onConfirm={() => {
+          if (!revoking) return;
+          revoked.current = revoking.id;
+          revoke.mutate(
+            { path: `${path}/tokens/${revoking.id}`, method: 'DELETE' },
+            {
+              // Nothing was revoked: no focus move is waiting for it.
+              onError: () => {
+                revoked.current = null;
+              },
+            },
+          );
+          setRevoking(null);
+        }}
+      />
       {/* Mounted only while open: when it closes, the component that held
           the token is gone, and nothing in this one ever saw it. */}
       {minting && <TokenDialog path={path} onClose={() => setMinting(false)} />}
@@ -769,7 +841,9 @@ function TokenDialog({ path, onClose }: { path: string; onClose: () => void }) {
       {fresh ? (
         <>
           <ClientSnippets token={fresh.token} />
-          <p className="muted">Expires {formatTime(fresh.expires_at)}.</p>
+          <p className="muted">
+            Expires <DateTime value={fresh.expires_at} year="always" />.
+          </p>
           <div className="dialog-actions">
             <CopyResult state={copied} />
             <Button onClick={() => void copy(fresh.token)}>Copy token</Button>
@@ -791,9 +865,12 @@ function TokenDialog({ path, onClose }: { path: string; onClose: () => void }) {
             );
           }}
         >
-          <Field label="Valid for" hint="1 to 90 days.">
+          <Field
+            label="Token lasts"
+            hint="After that it stops working; you can make a new one."
+          >
             <Picker
-              label="Valid for"
+              label="Token lasts"
               value={days}
               onChange={setDays}
               options={[

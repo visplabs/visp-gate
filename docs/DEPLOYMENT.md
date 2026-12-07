@@ -85,9 +85,10 @@ docker compose --profile demo up     # plus demo PostgreSQL and MySQL targets
 
 `docker compose` needs `VISP_GATE_MASTER_KEY` and `VISP_GATE_BOOTSTRAP_ADMIN_PASSWORD` in
 the environment. The `demo` profile only starts two databases with sample
-shop data; you add them as clusters yourself, with **TLS mode** `disable`
-(they have no certificate the gateway can verify) and an environment other
-than production if you want to try writes:
+shop data; you add them as clusters yourself, with **Provider** `onprem`
+(the wizard asks for one), **TLS mode** `disable` (they have no certificate
+the gateway can verify) and an environment other than production if you
+want to try writes:
 
 | Engine     | Host            | Port | Database | User   | Password          |
 | ---------- | --------------- | ---- | -------- | ------ | ----------------- |
@@ -207,6 +208,50 @@ background at about 10,000 rows a second, and show as waiting until then.
 Older nodes can keep writing during a rolling upgrade: the new columns have
 defaults.
 
+**Upgrading to history kinds.** Migrations `0014` to `0016` add `kind`,
+`approval_id`, `executed_by` and `executed_by_email` to `query_history`.
+`0014` changes only the catalog: the columns have a constant default or none,
+and their constraints are added without checking rows. It holds the table's
+strongest lock for an instant, so reads and writes of history wait only that
+long, unless a transaction that has used `query_history` stays open: `0014`
+waits for it, and every later query of the gateway waits behind `0014`. `0015`
+checks the existing rows while history stays readable and writable. `0016`
+builds an index on `executed_by`; writes to history (every query writes one)
+wait while it is built, and reads do not. Measured on a laptop with 1,000,000
+rows (650 MB): reads never waited more than 20 ms, and writes waited 0.1 to
+0.6 s (more on a busy server or right after a bulk load). The index is not
+built `CONCURRENTLY`: such a build waits for every open transaction in the
+database, and a node that waits for the migration lock at the same time holds
+one, so the two would deadlock. Older nodes keep
+writing during a rolling upgrade: their entries are `query`, and they count
+an agent's approved writes in its hourly budget until they are upgraded.
+
+Do not upgrade while a backup (`pg_dump`) or another long transaction uses
+`query_history`, or writes to `users`, on the metadata database. `0014` waits
+for any transaction that has read or written `query_history`, and for one that
+writes to `users` (for its foreign key; a reader of `users` does not stop it);
+`0016` waits only for a transaction that writes to `query_history`. Each waits
+at most two seconds for each lock (`lock_timeout`), so `0014` can hold history
+up for about four seconds. If a lock does not come, the migration fails and
+nothing of it is applied; the node writes the reason to stderr (`metadata
+migration failed`, with the migration's number and the hint), and also to its
+log when the log level lets it through, and exits, and starts again when its
+supervisor restarts it (Docker Compose `restart: unless-stopped`, a
+Kubernetes Deployment). Nodes that are already
+running go on serving meanwhile, but each start attempt makes their queries
+wait for up to those four seconds: stop the upgrade, or the backup, rather
+than let it restart in a loop. `visp-gate migrate` exits with an error; run it
+again later. `0015` waits without a limit, and stalls no query: only a
+`VACUUM`, `ANALYZE` or schema change of `query_history` holds it up, and the
+node starts once that ends.
+
+There is no way back once `0014` to `0016` are applied: a node of an earlier
+release (0.2.4 or before) that restarts afterwards refuses to start ("migration 14 was
+previously applied but is missing in the resolved migrations"). Finish the
+rolling upgrade rather than restart old nodes, and take a backup of the
+metadata database before upgrading if a return to the old release must stay
+possible.
+
 **Checkpoints.** A node writes the head of the chain to its log when it
 starts, at most every five minutes after that when the head has moved, and
 when it shuts down:
@@ -319,7 +364,15 @@ a minute on each node, for all administrators together.
 
 - Shutdown is graceful: active queries are cancelled, HTTP requests and queued
   history drain, what can be sealed is sealed and the head of the audit chain
-  is logged, pools close and the scheduler lock is released.
+  is logged, pools close and the scheduler lock is released. The audit queue
+  has five seconds to drain: an event it has not written by then is logged in
+  full as `audit_dead_letter` (reason `shutdown deadline`). Keep those log
+  lines: such an event may be in the log only. They are ERROR lines of the
+  target `vda_core::audit`; a `RUST_LOG` that hides them (`off`, or a filter
+  that leaves that target out) loses such an event without a trace. Give the
+  container a stop grace period longer than the HTTP drain plus these five
+  seconds (Docker's default is 10 s): a SIGKILL before the drain ends loses
+  the queue, with no log line.
 - Each node keeps small per-cluster connection pools (up to five connections per
   endpoint). Budget target connections across replicas accordingly.
 - Concurrency limits, cancellation and login throttling are per node. Use

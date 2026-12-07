@@ -1,6 +1,8 @@
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import {
+  Ban,
+  EyeOff,
   Table2,
   KeyRound,
   RefreshCw,
@@ -8,7 +10,7 @@ import {
   Play,
   X,
 } from 'lucide-react';
-import type { SchemaTree } from '../../api/types';
+import type { Policy, SchemaTree } from '../../api/types';
 type Namespace = SchemaTree['schemas'][number];
 type Table = Namespace['tables'][number];
 import { useResource } from '../../lib/query';
@@ -18,16 +20,39 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useToast } from '../../components/ui/toast';
 import { message } from '../../lib/utils';
 import { usePopoverLayer } from '../../lib/popover-layer';
-export const identifier = (name: string, engine = 'postgres') =>
-  engine === 'mysql'
-    ? `\`${name.replaceAll('`', '``')}\``
-    : `"${name.replaceAll('"', '""')}"`;
+import { quoteName } from '../../lib/workspace';
+import { columnMasked, tableBlockedBy } from '../../lib/schema-marks';
+/** A name as SQL: always quoted, the one rule of the console. */
+const identifier = (name: string, engine: string) =>
+  quoteName(name, engine === 'mysql' ? 'mysql' : 'postgres');
 const selectTop = (qualifiedName: string) =>
   `SELECT * FROM ${qualifiedName} LIMIT 100;`;
+/** What the policy does to a table or a column: an icon, a word for a
+ * screen reader and the sentence on hover. Never colour alone. */
+function PolicyMark({ kind }: { kind: 'masked' | 'blocked' }) {
+  const Icon = kind === 'masked' ? EyeOff : Ban;
+  return (
+    <span
+      className="schema-mark"
+      data-mark={kind}
+      title={
+        kind === 'masked'
+          ? 'The policy masks this column: its values show as ••••••.'
+          : 'The policy blocks this table: statements that use it are refused.'
+      }
+    >
+      <Icon size={12} aria-hidden="true" />
+      <span className="sr-only">
+        {kind === 'masked' ? ', Masked' : ', Blocked'}
+      </span>
+    </span>
+  );
+}
 /** One table row; columns mount only while expanded to keep large schemas light. */
 const SchemaTable = memo(function SchemaTable({
   namespace,
   table,
+  policy,
   engine,
   menuOpen,
   onMenuTable,
@@ -36,6 +61,8 @@ const SchemaTable = memo(function SchemaTable({
 }: {
   namespace: string;
   table: Table;
+  /** The masked and blocked patterns, when the policy has loaded. */
+  policy?: Pick<Policy, 'masked_columns' | 'blocked_tables'>;
   engine: string;
   menuOpen: boolean;
   onMenuTable: (name: string | null) => void;
@@ -44,6 +71,8 @@ const SchemaTable = memo(function SchemaTable({
 }) {
   const [open, setOpen] = useState(false);
   const name = `${identifier(namespace, engine)}.${identifier(table.name, engine)}`;
+  const blocked =
+    !!policy && tableBlockedBy(policy.blocked_tables, namespace, table.name);
   return (
     <div
       className="schema-table-group"
@@ -72,6 +101,7 @@ const SchemaTable = memo(function SchemaTable({
         >
           <Table2 size={14} />
           <span>{table.name}</span>
+          {blocked && <PolicyMark kind="blocked" />}
           <small>{table.row_estimate?.toLocaleString() ?? 'view'}</small>
         </summary>
         {open &&
@@ -94,6 +124,13 @@ const SchemaTable = memo(function SchemaTable({
                 <span className="column-dot" />
               )}
               <span>{column.name}</span>
+              {policy &&
+                columnMasked(
+                  policy.masked_columns,
+                  namespace,
+                  table.name,
+                  column.name,
+                ) && <PolicyMark kind="masked" />}
               <small>
                 {column.data_type}
                 {column.nullable ? ' ?' : ''}
@@ -191,6 +228,8 @@ export const SchemaExplorer = memo(function SchemaExplorer({
   onClose?: () => void;
 }) {
   const query = useResource<SchemaTree>(`/clusters/${clusterId}/schema`);
+  // The same read as the console's: the marks show only what it says.
+  const policy = useResource<Policy>(`/clusters/${clusterId}/policy`);
   const [menuTable, setMenuTable] = useState<string | null>(null);
   const [search, setSearch] = useState(''),
     [refreshing, setRefreshing] = useState(false);
@@ -288,6 +327,7 @@ export const SchemaExplorer = memo(function SchemaExplorer({
                 key={table.name}
                 namespace={namespace.name}
                 table={table}
+                policy={policy.data}
                 engine={engine}
                 menuOpen={
                   menuTable ===

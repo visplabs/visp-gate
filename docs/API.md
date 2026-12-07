@@ -13,6 +13,27 @@ Conventions
   Common codes: `unauthenticated` 401, `forbidden` 403, `not_found` 404,
   `validation` 400, `conflict` 409, `approval_required` 409, `query_denied` 422,
   `cost_exceeded` 422, `rate_limited` 429, `busy` 429, `upstream` 502, `internal` 500.
+- An `upstream` error of a statement (a query and the cost check before it, a request's
+  dry run, a preview, an approved write) has `details: {"reason": "…"}`, one of the
+  stable words below. Read it instead of the message, whose words can change. (An
+  agent's tool result has `fix` instead of `details`.)
+
+  | `reason`             | What happened                                                                                       | `message`                                                                       |
+  | -------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+  | `database`           | The database refused the statement; the message is its own. Also a driver error that is not the database's (decoding a value, the protocol) | the database's primary message, or the driver's                                 |
+  | `lock_timeout`       | The statement waited for a lock another session holds until the policy's lock timeout ended it (PostgreSQL 55P03, which also covers `NOWAIT`; MySQL 1205; MySQL's `NOWAIT`, error 3572, stays `database`). Nothing changed | the database's primary message                                                  |
+  | `hidden`             | `database` or `lock_timeout` on a statement that touches masked data, with the message hidden        | "Query failed. The database's message is hidden …"                              |
+  | `timeout`            | The statement ran past the policy's time limit or the gateway's deadline, or an administrator of the database cancelled it (`pg_cancel_backend`) | "Query timed out"                                                               |
+  | `cancelled`          | A person cancelled it, the access ended while it ran, the gateway shut down, or an administrator of a MySQL database ran `KILL QUERY` | "Query cancelled"                                                               |
+  | `affected_row_limit` | A write changed more rows than `max_affected_rows`; it was rolled back                               | "Affected row limit exceeded; transaction rolled back"                          |
+  | `unavailable`        | No connection to the database: it refused the gateway's login (for example a wrong stored password), the connection failed or did not open in time, or none was free in time. Nothing ran | when the database refused the login at once, as for a wrong password, its own message (also on masked data: it holds no row value); else "Target database unavailable" (on PostgreSQL also "too many connections", which the driver retries until the connect deadline) |
+  | `cost_unknown`       | The policy has `max_cost` and the database gave no cost estimate                                     | "Query cost could not be determined"                                            |
+
+  The reason is on the live answer only: it is not stored in history or on an approval.
+  The schema read (`GET /clusters/:id/schema`) and the agent login's script
+  (`GET /clusters/:id/agent-login/script`) have it on their 502 too. More reasons may be added; treat an unknown one as `database` without
+  a message to trust. The discovery scan's 502 ("Scan is still finishing") is not about a
+  statement and has no `reason`.
 - Paginated lists (grants, approvals, history, audit): `{"items": [...], "next_cursor": "string|null"}`;
   query `?limit=50&cursor=...`. Cursors are opaque and URL-safe, ordered by creation time
   and ID descending. Other lists return `{items: [...]}`.
@@ -109,7 +130,7 @@ interface Policy {
   allow_writes: boolean; // default false in production
   require_approval_for_writes: boolean; // default true
   max_affected_rows: number; // default 1000; the rows the statement reports: not cascades or triggers (see "Writes whose rows cannot be counted")
-  allow_ddl: boolean; // default false
+  allow_ddl: boolean; // default false; never on MySQL (issue `mysql_schema_change`)
   route_reads_to_replica: boolean; // default true
   masked_columns: string[]; // patterns: "email", "users.ssn", "*.password*"
   blocked_tables: string[]; // patterns: "secrets.*", "audit_trail"
@@ -217,8 +238,12 @@ interface HistoryEntry {
   error: string | null;
   created_at: string;
   ip: string | null;
-  agent_id: string | null; // the agent that ran it for user_id; null for a person's own query
+  agent_id: string | null; // the agent that ran it for user_id, or whose request an approved_write was; null for a person's own query
   task: string | null; // what the caller said the query is for
+  kind: "query" | "dry_run" | "approved_write";
+  approval_id: string | null; // set for approved_write
+  executed_by: string | null; // approved_write: the person who ran it
+  executed_by_email: string | null;
 }
 
 interface Approval {
@@ -418,6 +443,25 @@ recent_queries: HistoryEntry[] (≤10), unhealthy_clusters: Cluster[]}`
 - `POST /users` `{email, name, password, org_role}` → `User` (org admin)
 - `PATCH /users/:id` `{name?, org_role?, disabled?, password?}` → `User` (org admin)
 - `DELETE /users/:id` → `204` (org admin; soft: disables + revokes sessions)
+- The organization always keeps one active org admin. Disabling, demoting or deleting
+  (below) another admin answers `409 conflict` "The last administrator cannot be
+  removed." when no other active admin would be left. One request alone never gets it
+  (the caller is an active admin, and `400 validation` refuses disabling, demoting or
+  deleting your own account); it is the answer to the second of two admins who remove
+  each other at the same moment. That request changes nothing.
+- `DELETE /users/:id?permanent=true` → `204` (org admin): removes an account that never
+  signed in and that nothing records (no query history, approval request or review, audit
+  event as actor, or agent), with its grants. Audited as `user.delete` with the email, name,
+  role and number of grants removed. `409 conflict` when the person has signed in or is
+  recorded (disable the account instead); `400 validation` for your own account or a
+  malformed flag. The last active organization admin is never removed.
+  `permanent` is `true` or `false`, given once; any other query (another value, a second
+  `permanent`, another key such as `?x=1` or a misspelt `?Permanent=true`) is `400
+  validation` and changes nothing, so a mistyped flag never disables the account instead.
+  Up to 0.2.4 a plain `DELETE` ignored its query.
+- The audit events `user.create`, `user.update` and `user.disable` carry the person's
+  `email` in `details`, so the audit log can still name a person after the account is
+  deleted.
 
 ### Projects
 
@@ -466,12 +510,12 @@ database, username, password, tls_mode, replica_host?, replica_port?, tags?}` �
 ### Queries
 
 **Writes whose rows cannot be counted.** The affected-row limit, the preview of an
-approval request and a write's `affected_rows` count the rows that the database
-reports for the outermost statement. So the one write a statement may make is its own:
-an `INSERT`, `UPDATE`, `DELETE` or `MERGE` as the outermost statement, after a `WITH`
-of reads at most. The guard denies everything else that writes, for everyone, at every
-access level and whether approval is required or not; a request stored earlier with
-such a statement fails when it is run:
+approval request, a write's `affected_rows` and history count the rows that the
+database reports for the outermost statement. So the one write a statement may make is
+its own: an `INSERT`, `UPDATE`, `DELETE` or `MERGE` as the outermost statement, after a
+`WITH` of reads at most. The guard denies everything else that writes, for everyone, at
+every access level and whether approval is required or not; a request stored earlier
+with such a statement fails when it is run:
 
 - A write anywhere inside another statement: in `WITH` under a `SELECT`, next to the
   statement's own write (`WITH d AS (DELETE … RETURNING id) INSERT …`), in a subquery,
@@ -507,8 +551,31 @@ The count is what the database reports for the statement itself. Rows that trigg
 rules or functions change, and rows that a foreign key's `ON DELETE`/`ON UPDATE`
 `CASCADE` or `SET NULL` action changes in other tables, are not counted, on PostgreSQL
 and MySQL: `DELETE FROM parent WHERE id = 1` counts one row however many child rows the
-cascade deletes. A statement whose effect is not a row count (`TRUNCATE`, other schema
-changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes every row.
+cascade deletes. On PostgreSQL a statement whose effect is not a row count (`TRUNCATE`,
+other schema changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes
+every row.
+
+**Schema changes on MySQL.** The guard denies every schema change it parses on a MySQL
+cluster (`CREATE TABLE`, also `… AS SELECT`, `… LIKE` and `TEMPORARY`, `CREATE`/`ALTER`/`DROP
+VIEW`, `ALTER TABLE`, `CREATE`/`DROP INDEX`, `RENAME TABLE`, `TRUNCATE`, `DROP TABLE`,
+`CREATE`/`DROP DATABASE`, `DROP TRIGGER`), for everyone, whatever `allow_ddl` says, with
+issue `mysql_schema_change` and without advice about access or policy (no
+`insufficient_access`, `ddl_disabled` or `writes_disabled` for it). `analyze` answers 200
+with `verdict` `deny`; the console and `POST /approvals` answer 422 `query_denied`; a
+person with read access who asks for an approval gets 403 before the guard is asked, as
+for any change. Schema statements the parser does not know (among them `CREATE
+TRIGGER`, `CREATE PROCEDURE`, `CREATE EVENT`, `ALTER DATABASE`, some `ALTER TABLE` forms,
+`CREATE FULLTEXT INDEX`, `DROP TABLES`) are denied too, as `parse_error`. MySQL commits
+most schema changes by itself, outside the transaction in which the gateway counts,
+limits and rolls back a change, so they could be neither limited nor undone; a temporary
+table would end with the gateway's connection; and outside that transaction the
+gateway's MySQL sessions are read-only. Before
+this, such a request was accepted and "Approve and run" failed with 502 `upstream`
+("Cannot execute statement in a READ ONLY transaction"), or ran a temporary table that
+ended with the gateway's connection. A request stored before is refused when it is run.
+`preflight` is `blocked` / `edit_sql` with this code: no policy or access lets it run.
+An agent gets the fix `stop`. Make schema changes on MySQL with a migration tool or the
+database's own administration.
 
 - `POST /clusters/:id/analyze` `{sql}` → `Checked` (read): every field of `Analysis`, and
   `preflight`. Cheap; UI calls it debounced while typing. `preflight` is what the console's
@@ -530,7 +597,9 @@ changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes every
   reader's statement is ever `requires_approval`. `ask_admin` and `change_policy` come
   from the issues whose fix for an agent is `ask_owner` or `stop` (`insufficient_access`,
   `blocked_table`, `writes_disabled`, `ddl_disabled`); when several issues block, the
-  hardest stop decides, as for an agent.
+  hardest stop decides, as for an agent. The one exception is `mysql_schema_change`
+  (`stop` for an agent): no policy or access lets it run, so it decides before any other
+  issue, also another statement's, and a person gets `edit_sql`.
 
   A read that takes row locks (`SELECT … FOR UPDATE`) by a person with write access is
   `requires_approval` for the guard, but `POST /approvals` takes only a statement that
@@ -576,10 +645,66 @@ changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes every
 - `POST /clusters/:id/query` `{sql, query_id?, task?}` → `QueryResult`.
   `query_id` (client-generated UUID) lets the client cancel before the response arrives.
   Errors: `query_denied` 422 (`details: Analysis`), `approval_required` 409 (`details: Analysis`),
-  `cost_exceeded` 422 (`details: {cost, max_cost}`), `busy` 429, `upstream` 502 (`message` = DB error).
+  `cost_exceeded` 422 (`details: {cost, max_cost}`), `busy` 429, `upstream` 502 (`message` = DB error,
+  `details.reason` says which failure it is; see the table at the top).
+  The DB error is the database's primary message only, never its detail, hint or
+  position. When the query touches a table that a masked-column pattern may cover
+  (a bare pattern such as `email` covers every table), the message is shown only
+  when the database refused the statement while preparing it, and the code is a
+  name or syntax error on this list: PostgreSQL `42601`, `42P01`, `42703`, `42883`,
+  `42725`, `42702`, `42803`, `42P20`, `42P10`, `42804`, `42846`, `42704`, `42P18`,
+  `42712`, `42701`, `42501`, `42809`, `428C9`, `3F000`; MySQL `1064`, `1054`, `1146`, `1049`,
+  `1052`, `1066`, `1109`, `1305`, `1582`, `1111`, `1222`, `1248`, `1241`, `3579`,
+  `1176`, `1735`, `1273`. The
+  gateway prepares every statement before it runs it: PostgreSQL parses it,
+  resolves its names and types and expands views (Parse and Describe); MySQL parses
+  it and resolves its names (`COM_STMT_PREPARE`). Neither plans the statement or,
+  by itself, reads a table row (PostgreSQL may read the type catalog to describe the
+  result), so a message from that step is built from the statement's own text and
+  catalog names and types: an unknown or ambiguous name, a type mismatch, a syntax
+  error. Catalog names can include the column names, the column count and the
+  row-type name of a blocked table, when a view or a function the caller may use
+  exposes that table's row type; the catalog shows the same names (see the threat
+  model, I4). One exception on PostgreSQL: code that a database administrator
+  attached to a type (a domain's `CHECK`, a base type's input function) runs while
+  preparing when the statement coerces a literal to that type (`'{1}'::a_domain[]`);
+  if that code reads rows, its error is shown, and can hold a value. An
+  error raised while the statement runs is never shown, whatever its code, because
+  it can quote a value: a failed cast, a duplicate key, or a value cast to
+  `regclass` or `regoper` that comes back as a "name". Neither is an error without a
+  code, nor one whose code is not on the list. These are replaced, in the answer
+  and in history, by "Query failed. The database's message is hidden because it
+  could contain values from masked columns. Errors about names and syntax are
+  shown, so this one is most likely about values: check type conversions,
+  comparisons and constraints." The code stays `upstream`, with `details.reason`
+  `hidden`.
 - `POST /queries/:query_id/cancel` → `204` (own queries; admins any).
-- `GET /history?cluster_id=&user_id=&status=&limit=&cursor=` → `{items: HistoryEntry[], next_cursor}`.
-  Members see only their own; org admins see all. `limit` must be 1–200.
+- `GET /history?cluster_id=&user_id=&status=&kind=&limit=&cursor=` → `{items: HistoryEntry[], next_cursor}`.
+  Members see their own queries, also after they lose access to the cluster (as
+  with their own approval requests), and an approved write of someone else that they
+  ran only while they still administer its cluster, as an administrator of the
+  cluster or of its project with an unexpired grant; org admins see all. The filters
+  narrow that set. `limit` must be 1–200.
+  `kind` says what was tried: `query` (a read or a write run directly), `dry_run` (a
+  write run in a transaction that was rolled back, to preview an approval request; its
+  task also starts with "Dry run, rolled back") or `approved_write` (an approved
+  write; `user_id` is the requester, `executed_by` the person who ran it,
+  `approval_id` the request). `status` says whether it ran: a dry run that was
+  refused or failed is still a `dry_run`. Only the gateway sets `kind`; a task that
+  says "Dry run, rolled back" does not make a query a dry run. Entries recorded before
+  `kind` existed are all `query`. The `kind` filter takes one kind or several separated
+  by commas (`kind=query,approved_write` leaves out dry runs); any other value is 400.
+  A dry run belongs to the person who started it: the requester when a person asks
+  (the request is tried at once), or the person who asks for the preview of an
+  agent's request; its `agent_id` is null. Dry runs exist on PostgreSQL only. An
+  approved write of an agent's request has the agent in `agent_id` and its owner in
+  `user_id`; it is not counted in the agent's hourly budget, since a person approved
+  and ran it.
+  `row_count` is the rows a read returned, or the rows the database reports a write
+  affected (for a dry run, would have affected). PostgreSQL counts the rows an
+  `UPDATE` matched, also one that sets a value to itself. MySQL reports the rows an
+  `UPDATE` matched too (the gateway asks for found rows), and counts two for a row
+  that an `INSERT … ON DUPLICATE KEY UPDATE` updated or a `REPLACE` replaced.
   `running` is durably recorded before target execution. Abandoned executions become
   `unknown` after recovery; this does not imply success or rollback. History `id` is a
   fresh identity for each attempt and is distinct from the cancellation `query_id`.
@@ -630,7 +755,7 @@ the `requester`; `id` is null once the agent is deleted), `preview: Preview | nu
 `receipt: Receipt | null` and `error_code: string | null`, the code of the error that
 stopped the write as it was stored (for example `effect_changed`, `outcome_unknown` or
 `upstream`; null for a request that has not failed). People see the stored code; an agent
-reads one of three normalized codes from `get_approval`. Status is one of
+reads one of four normalized codes from `get_approval`. Status is one of
 `pending`, `approved`, `rejected`, `executing`, `executed`, `failed`, `expired`, `withdrawn`.
 
 **Dry run and preview (PostgreSQL).** When a person makes a request (for an agent's
@@ -658,9 +783,18 @@ target that is not a plain or partitioned table (a view), and for a statement th
 planner does not cover (such as `UPDATE ONLY`, `ON CONFLICT`, or a statement with
 parameters). A planned statement on a table is still limited to the locked rows. Otherwise the
 transaction is rolled back and the request becomes `failed` with `409 effect_changed`.
+The cluster's `max_affected_rows` at execution applies too. When it is now below the
+approved count, the gateway does not run the write, whatever the data is: the request
+fails with `409 approved_above_limit`, "The write was not run: it was approved for N
+rows, and the affected row limit is now M", and its history entry is `blocked`. The
+request is used up, as after any failure: once the limit is raised, the write needs a
+new request and a new approval. When the
+approved count is within it but more rows now match than it allows, the data changed:
+`effect_changed`, "it now targets more rows than the policy allows to be changed".
 
 **MySQL.** There is no dry run: `supported: false`, and nothing is bound beyond the
-statement itself.
+statement itself. A schema change is refused at the request (see Schema changes on
+MySQL).
 
 **Limits of the dry run.** A dry run runs the statement on the primary before anyone
 approves it, and then rolls it back. What cannot be rolled back still happens: sequences
@@ -1024,16 +1158,20 @@ clusters: [{id, name, engine, provider, region, environment, level, enforced_by}
   The agent never sees rows, and sees no counts before its write has run: `get_approval`
   shows the status, `previewed`, the reviewer's note and, after execution,
   `executed_rows`. While a request has not failed, `error_code` and `error` are null and
-  there is no `fix`. When the write failed at execution, the agent reads one of three
+  there is no `fix`. When the write failed at execution, the agent reads one of four
   outcomes, each with a fixed sentence in `error` and a fix:
 
-  | `error_code`      | `error`                                                          | `fix.action`    |
-  | ----------------- | ---------------------------------------------------------------- | --------------- |
-  | `effect_changed`  | "The data changed after the approval, so the write was not run." | `propose_write` |
-  | `outcome_unknown` | "Nobody knows whether the write ran. Your owner can see more."   | `stop`          |
-  | `write_failed`    | "The write failed when it ran. Your owner can see why."          | `ask_owner`     |
+  | `error_code`           | `error`                                                                                                          | `fix.action`    |
+  | ---------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------- |
+  | `effect_changed`       | "The data changed after the approval, so the write was not run."                                                 | `propose_write` |
+  | `outcome_unknown`      | "Nobody knows whether the write ran. Your owner can see more."                                                   | `stop`          |
+  | `approved_above_limit` | "The write was not run: it changes more rows than this database's row limit now allows. The request is used up." | `ask_owner`     |
+  | `write_failed`         | "The write failed when it ran. Your owner can see why."                                                          | `ask_owner`     |
 
-  `outcome_unknown` means the node that ran the write was lost. `write_failed` covers
+  `outcome_unknown` means the node that ran the write was lost. `approved_above_limit`
+  means the database's row limit was lowered below the approved count after the approval;
+  the fix says to propose the write again only if the owner says the limit was raised,
+  or to propose a smaller change. `write_failed` covers
   every other failure, also an old failed request with no stored code; the request is
   used up. A failed write is never told to retry later, to choose another database or to
   rewrite its SQL. People see the full text in `Approval.error`, which can hold counts
@@ -1139,7 +1277,16 @@ clusters: [{id, name, engine, provider, region, environment, level, enforced_by}
   locking clause (FOR UPDATE or FOR SHARE) and run it again." An argument that a tool
   does not take is `validation` with at most the first 64 characters of its name. When a statement has several
   blocking issues, the hardest stop decides the fix. A failure inside the gateway (5xx
-  other than `upstream`) has a generic message. Error codes are those of the query API,
+  other than `upstream`) has a generic message. An `upstream` error from the database
+  carries the database's message when the database refused the statement while
+  preparing it, or the fixed sentence that replaces it when it could hold a masked
+  value (see `POST /clusters/:id/query`); both have the fix `rewrite_sql`,
+  and the hidden one says that the error is most likely about values (casts,
+  comparisons, inserted values), not names. A refused privilege (PostgreSQL `42501`,
+  MySQL `1142`, `1143`, `1044`) is told by its code, also when its message is hidden:
+  its fix says the database does not let the agent read a table or column, and to
+  name the columns it needs and leave out the protected ones. Error codes are those
+  of the query API,
   plus:
   - `table_not_found` (404): `describe_table` found no such table.
   - `database_setup_drift` (409): the cluster's agent login allows more than the policy. The

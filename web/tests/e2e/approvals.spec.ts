@@ -65,7 +65,7 @@ test('a reviewer previews an agent’s request, approves and runs it, and sees a
   await signIn(page);
   await go(page, '/approvals');
   const row = page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: 'Anonymize the names' });
   // The first test of a run waits for a cold dev server to build the page.
   await expect(row).toBeVisible({ timeout: 20000 });
@@ -107,7 +107,9 @@ test('a reviewer previews an agent’s request, approves and runs it, and sees a
   await expect(confirm.getByLabel('SQL to preview')).toContainText(
     "UPDATE users SET name = 'Closed account'",
   );
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Preview write', exact: true })
+    .click();
 
   const changes = view.getByRole('region', { name: 'What changes' });
   await expect(changes).toContainText('Changes 2 rows in users.');
@@ -144,7 +146,9 @@ test('a reviewer previews an agent’s request, approves and runs it, and sees a
     .click();
   const run = page.getByRole('dialog', { name: 'Approve and run this write?' });
   await expect(run).toContainText('It will run only on these exact rows.');
-  await run.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await run
+    .getByRole('button', { name: 'Approve and run', exact: true })
+    .click();
 
   await expect(view.getByText('2 rows affected.')).toBeVisible();
   const receipt = view.getByRole('region', { name: 'Receipt' });
@@ -163,7 +167,11 @@ test('a reviewer previews an agent’s request, approves and runs it, and sees a
     view.getByRole('button', { name: 'Run approved write' }),
   ).toHaveCount(0);
   await expect(title(page)).toHaveText('Done: it ran');
-  await expect(view.locator('.ar-header .verdict-chip')).toHaveText('Allowed');
+  // The request's own outcome, not the guard's verdict.
+  await expect(view.locator('.ar-header [data-variant="status"]')).toHaveText(
+    'Ran',
+  );
+  await expect(view.locator('.ar-header .verdict-chip')).toHaveCount(0);
 
   // A receipt that names another key is not verified, and says so plainly.
   await go(page, `/approvals?tab=all&id=${SIGNED_EARLIER}`);
@@ -186,7 +194,7 @@ test('a preview that would run a database function is refused in place', async (
   await view.getByRole('button', { name: 'Preview', exact: true }).click();
   await page
     .getByRole('dialog', { name: 'Preview this write?' })
-    .getByRole('button', { name: 'Confirm', exact: true })
+    .getByRole('button', { name: 'Preview write', exact: true })
     .click();
   const changes = view.getByRole('region', { name: 'What changes' });
   await expect(changes.getByRole('alert')).toHaveText(
@@ -216,7 +224,7 @@ test('a preview of a request decided meanwhile says what happened', async ({
   await view.getByRole('button', { name: 'Preview', exact: true }).click();
   await page
     .getByRole('dialog', { name: 'Preview this write?' })
-    .getByRole('button', { name: 'Confirm', exact: true })
+    .getByRole('button', { name: 'Preview write', exact: true })
     .click();
   await expect(
     view.getByRole('region', { name: 'What changes' }).getByRole('alert'),
@@ -224,7 +232,11 @@ test('a preview of a request decided meanwhile says what happened', async ({
     'Only a pending request without a preview can be previewed This request was rejected by Alex Morgan a moment ago.',
   );
   await expect(title(page)).toHaveText('Rejected by Alex Morgan');
-  await expect(view.locator('.ar-header .verdict-chip')).toHaveText('Blocked');
+  // Rejected by a person, which is not the guard's Blocked.
+  await expect(view.locator('.ar-header [data-variant="status"]')).toHaveText(
+    'Rejected',
+  );
+  await expect(view.locator('.ar-header .verdict-chip')).toHaveCount(0);
 });
 
 test('an insert lists each column once and marks a protected one as masked', async ({
@@ -254,7 +266,7 @@ test('the requester withdraws an agent’s request', async ({ page }) => {
   await signIn(page, 'member@visp.dev');
   await go(page, '/approvals?tab=mine');
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: 'Anonymize the names' })
     .click();
   const view = detail(page);
@@ -272,7 +284,9 @@ test('the requester withdraws an agent’s request', async ({ page }) => {
   await expect(confirm).toContainText(
     'and the agent support-assistant sees it as withdrawn. This cannot be undone.',
   );
-  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm
+    .getByRole('button', { name: 'Withdraw request', exact: true })
+    .click();
   await expect(title(page)).toHaveText('Withdrawn by the requester');
   await expect(view.locator('.ar-header [data-variant="status"]')).toHaveText(
     'Withdrawn',
@@ -453,7 +467,7 @@ test('a second person sees whose preview it is, and dialogs give focus back', as
   await preview.click();
   await page
     .getByRole('dialog', { name: 'Preview this write?' })
-    .getByRole('button', { name: 'Confirm', exact: true })
+    .getByRole('button', { name: 'Preview write', exact: true })
     .click();
   const changes = view.getByRole('region', { name: 'What changes' });
   await expect(changes.getByRole('status')).toHaveText(
@@ -518,7 +532,7 @@ test('the preview and the receipt fit a phone and pass axe in both themes', asyn
       .click();
     await page
       .getByRole('dialog', { name: 'Preview this write?' })
-      .getByRole('button', { name: 'Confirm', exact: true })
+      .getByRole('button', { name: 'Preview write', exact: true })
       .click();
     await expect(detail(page).getByText('Changes 2 rows')).toBeVisible();
     await settled(page);
@@ -564,7 +578,7 @@ test('the decision fits one screen: header, who asked, checks, a dense list and 
     rows.filter((bottom) => bottom <= box.y + box.height).length,
   ).toBeGreaterThanOrEqual(7);
   const row = page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: 'Correct a customer name' });
   await expect(row.locator('.env-mark')).toHaveText('Production');
   await row.click();
@@ -646,7 +660,7 @@ test('the requester is told why they cannot approve, and a narrow screen has a w
   await go(page, `/approvals?tab=mine&id=${AGENT_REQUEST}`);
   const view = detail(page);
   await expect(title(page)).toHaveText(
-    'You asked for this: you cannot approve it',
+    'Your agent support-assistant asked for this: you cannot approve it',
   );
   // The list is a separate view here.
   await expect(page.locator('.ar-list-pane')).toBeHidden();
@@ -678,7 +692,7 @@ for (const [width, height] of [
     await view.getByRole('button', { name: 'Preview', exact: true }).click();
     await page
       .getByRole('dialog', { name: 'Preview this write?' })
-      .getByRole('button', { name: 'Confirm', exact: true })
+      .getByRole('button', { name: 'Preview write', exact: true })
       .click();
     await expect(view.getByText('Changes 2 rows')).toBeVisible();
     await settled(page);
@@ -815,7 +829,7 @@ test('at 1440x900 who asked and what changes share one view, with no empty timel
   await view.getByRole('button', { name: 'Preview', exact: true }).click();
   await page
     .getByRole('dialog', { name: 'Preview this write?' })
-    .getByRole('button', { name: 'Confirm', exact: true })
+    .getByRole('button', { name: 'Preview write', exact: true })
     .click();
   const headline = view.getByText('Changes 2 rows');
   await expect(headline).toBeVisible();

@@ -236,8 +236,23 @@ describe('approve and run, withdraw and receipts in the demo API', () => {
       status: 400,
       message: TEXT.readOnly,
     });
+    // A write inside WITH is refused by the guard (data_modifying_cte); a
+    // write after a WITH of reads runs, but cannot be previewed or bound.
     await expect(
       make("WITH x AS (UPDATE users SET name = 'a' WHERE id = 1) SELECT 1"),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'query_denied',
+      details: {
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: 'data_modifying_cte' }),
+        ]),
+      },
+    });
+    await expect(
+      make(
+        "WITH x AS (SELECT 1 AS id) UPDATE users SET name = 'a' WHERE id IN (SELECT id FROM x)",
+      ),
     ).rejects.toMatchObject({
       status: 422,
       code: 'unsupported_write',
@@ -789,6 +804,10 @@ describe('the approval review as a decision', () => {
     expect(title({}, { ...live, mine: true })).toBe(
       'You asked for this: you cannot approve it',
     );
+    // The owner of the agent did not ask; the agent did, for them.
+    expect(title({ agent }, { ...live, mine: true })).toBe(
+      'Your agent support-assistant asked for this: you cannot approve it',
+    );
     expect(title({}, { ...live, admin: false })).toBe(
       'Waiting for a cluster admin',
     );
@@ -817,12 +836,25 @@ describe('the approval review as a decision', () => {
     expect(title({ status: 'withdrawn' })).toBe('Withdrawn by the requester');
   });
 
+  it('offers to withdraw only to the person who may withdraw', () => {
+    const detail = (viewer: Viewer) =>
+      nextStep(request({ status: 'approved' }), viewer).detail;
+    // The reviewer may run it, but only the requester may withdraw it.
+    expect(detail({ ...live, canExecute: true })).toBe(
+      'Run it before it expires.',
+    );
+    expect(
+      detail({ ...live, mine: true, canExecute: true, canWithdraw: true }),
+    ).toBe('Run it before it expires, or withdraw it.');
+  });
+
   it('shows a verdict only for a decision, from the shared mapper', () => {
     const verdict = (fields: Partial<Approval>, viewer = live) =>
       nextStep(request(fields), viewer).verdict;
     expect(verdict({})).toBe('held');
-    expect(verdict({ status: 'executed' })).toBe('allowed');
-    expect(verdict({ status: 'rejected' })).toBe('blocked');
+    // A decided request has its own outcome, not the guard's verdict.
+    expect(verdict({ status: 'executed' })).toBeUndefined();
+    expect(verdict({ status: 'rejected' })).toBeUndefined();
     expect(verdict({ status: 'expired' })).toBeUndefined();
     // Approved or running: nothing has run, so it is not Allowed yet.
     expect(verdict({ status: 'approved' })).toBeUndefined();

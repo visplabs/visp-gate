@@ -4,7 +4,12 @@ import { useQueryClient } from '@tanstack/react-query';
 import { request, json } from '../../api/client';
 import { loginMessage } from '../../lib/utils';
 import { BrandMark } from '../../components/ui/brand';
-import { Button, Field } from '../../components/ui';
+import { Button, Field, FormError } from '../../components/ui';
+import {
+  SIGN_IN_REASONS,
+  reasonOf,
+  type SignInReason,
+} from '../../lib/sign-in-reason';
 /** Only same-origin absolute paths are valid post-login targets (no `//host` or `/\\host`). */
 const safeRedirect = (from: string | undefined) =>
   from && from.startsWith('/') && !/^\/[/\\]/.test(from) ? from : '/overview';
@@ -17,6 +22,28 @@ export function Login() {
     cache = useQueryClient();
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  // Why this page shows, from the app's own history state only (never the
+  // address). It is said once: the state is dropped as it is read, so a
+  // reload or Back does not say it again.
+  const [reason] = useState<SignInReason | undefined>(() =>
+    reasonOf(location.state),
+  );
+  // The words go into the live region after it is in the page, so a
+  // screen reader hears them.
+  const [said, setSaid] = useState(false);
+  useEffect(() => {
+    if (!reasonOf(location.state)) return;
+    const from = (location.state as { from?: string }).from;
+    navigate(`${location.pathname}${location.search}${location.hash}`, {
+      replace: true,
+      state: from ? { from } : null,
+    });
+  }, [location, navigate]);
+  useEffect(() => {
+    if (!reason) return;
+    const frame = requestAnimationFrame(() => setSaid(true));
+    return () => cancelAnimationFrame(frame);
+  }, [reason]);
   return (
     <main className="login">
       <div className="login-brand">
@@ -49,6 +76,11 @@ export function Login() {
         }}
       >
         <h1>Sign in to your workspace</h1>
+        {reason && (
+          <p className="login-reason" role="status">
+            {said ? SIGN_IN_REASONS[reason] : ''}
+          </p>
+        )}
 
         <Field label="Email">
           <input
@@ -72,11 +104,7 @@ export function Login() {
             }
           />
         </Field>
-        {error && (
-          <p className="error-text" role="alert">
-            {error}
-          </p>
-        )}
+        {error && <FormError>{error}</FormError>}
         <Button type="submit" variant="primary" disabled={busy}>
           {busy ? 'Signing in…' : 'Sign in'}
         </Button>

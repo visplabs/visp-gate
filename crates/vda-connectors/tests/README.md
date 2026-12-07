@@ -34,6 +34,10 @@ permissions and permission to cancel its own sessions. MySQL tests use InnoDB
 storage engines. `SELECT SLEEP` can be interrupted by MySQL without an error;
 the client deadline also enforces the timeout.
 
+`--test discard` checks on both engines that a statement whose future is
+dropped stops on the server, on each path that runs one (read, write, and on
+PostgreSQL dry run and approved write).
+
 Coverage includes row/byte truncation, empty-result metadata, read-only
 transactions, cancellation and dropped futures, timeouts, rollback on affected
 row caps, bounded PostgreSQL RETURNING, schema, health, EXPLAIN and type decoding.

@@ -379,10 +379,11 @@
   border-radius: 9px;
   background: color-mix(in srgb, var(--step-bg) 62%, var(--surface));
 }
-/* A write that ran after a person approved it: the card's edge turns to
-   the colour of what finally happened. */
+/* A write that ran after a person approved it: nothing is held any more,
+   so the card's edge goes quiet, as the badge that says it ran. A request's
+   outcome never takes a verdict colour. */
 .trail-step[data-ran] .trail-body {
-  border-left-color: var(--verdict-allowed-fg);
+  border-left-color: var(--label-secondary);
 }
 .trail-step[data-new] .trail-node {
   animation: trail-arrive 1.6s ease-out 1;

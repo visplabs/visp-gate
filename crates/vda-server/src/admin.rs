@@ -8,7 +8,7 @@ use crate::{
     rbac,
 };
 use axum::{
-    extract::{Path, Query, State},
+    extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
     Extension, Json,
 };
@@ -76,17 +76,21 @@ pub(crate) async fn create_user(
     role(&body.org_role)?;
     let hash = crate::auth::hash_password(body.password).await?;
     let id = Uuid::new_v4();
+    let email = body.email.trim().to_lowercase();
     let mut tx = state.db.begin().await?;
     sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role) VALUES ($1,$2,$3,$4,$5)")
         .bind(id)
-        .bind(body.email.trim().to_lowercase())
+        .bind(&email)
         .bind(body.name)
         .bind(hash)
         .bind(body.org_role)
         .execute(&mut *tx)
         .await?;
+    // Events about a person record the email, so the audit log can still name
+    // them after the account is deleted.
+    let details = json!({"email":email});
     state
-        .audit_change(&mut tx, &user, "user.create", Some(id), ip.0)
+        .audit_details(&mut tx, &user, "user.create", Some(id), ip.0, details)
         .await?;
     tx.commit().await?;
     Ok(Json(db::user(&state.db, id).await?))
@@ -126,14 +130,20 @@ pub(crate) async fn update_user(
     };
     let revoke = body.disabled == Some(true) || password.is_some() || body.org_role.is_some();
     let mut tx = state.db.begin().await?;
+    if body.disabled.is_some() || body.org_role.is_some() {
+        lock_the_administrators(&mut tx).await?;
+    }
+    if body.disabled == Some(true) || body.org_role.as_deref().is_some_and(|r| r != "admin") {
+        keep_an_administrator(&mut tx, id).await?;
+    }
     // Agent tokens end only when something is really taken away. The console
     // sends the role and the disabled flag on every save, also when unchanged.
-    let before: Option<(String, bool)> =
-        sqlx::query_as("SELECT org_role,disabled FROM users WHERE id=$1 FOR NO KEY UPDATE")
+    let before: Option<(String, bool, String)> =
+        sqlx::query_as("SELECT org_role,disabled,email FROM users WHERE id=$1 FOR NO KEY UPDATE")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
-    let (old_role, was_disabled) = before.ok_or_else(ApiError::not_found)?;
+    let (old_role, was_disabled, email) = before.ok_or_else(ApiError::not_found)?;
     let end_agents = password.is_some()
         || (body.disabled == Some(true) && !was_disabled)
         || body.org_role.as_ref().is_some_and(|role| *role != old_role);
@@ -153,7 +163,7 @@ pub(crate) async fn update_user(
     }
     // Sessions end as they always did. A real disable, a password reset and a
     // real role change also end the tokens of this person's agents.
-    let mut details = serde_json::json!({});
+    let mut details = json!({"email":email});
     if revoke {
         sqlx::query("DELETE FROM sessions WHERE user_id=$1")
             .bind(id)
@@ -162,7 +172,7 @@ pub(crate) async fn update_user(
     }
     if end_agents {
         let tokens = crate::agents::revoke_for_owner(&mut tx, id).await?;
-        details = serde_json::json!({"agent_tokens_revoked":tokens});
+        details = json!({"email":email,"agent_tokens_revoked":tokens});
     }
     state
         .audit_details(&mut tx, &user, "user.update", Some(id), ip.0, details)
@@ -173,37 +183,145 @@ pub(crate) async fn update_user(
     }
     Ok(Json(db::user(&state.db, id).await?))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeleteUser {
+    #[serde(default)]
+    permanent: bool,
+}
+/// `DELETE /users/:id` disables the account: its history keeps its name.
+/// With `?permanent=true` it removes an account that never signed in and that
+/// nothing records (an invitation made by mistake), or refuses with 409.
 pub(crate) async fn delete_user(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(ip): Extension<ClientIp>,
     Path(id): Path<String>,
+    query: Result<Query<DeleteUser>, QueryRejection>,
 ) -> Result<StatusCode, ApiError> {
     rbac::require_admin(&user)?;
     let id = db::id(&id)?;
+    let Query(options) = query.map_err(|_| ApiError::validation("Invalid query parameters"))?;
+    if options.permanent {
+        return remove_user(&state, &user, ip, id).await;
+    }
     if user.id == id {
         return Err(ApiError::validation("Cannot disable your own account"));
     }
     let mut tx = state.db.begin().await?;
-    let result = sqlx::query("UPDATE users SET disabled=true WHERE id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::not_found());
-    }
+    lock_the_administrators(&mut tx).await?;
+    keep_an_administrator(&mut tx, id).await?;
+    let email: Option<String> =
+        sqlx::query_scalar("UPDATE users SET disabled=true WHERE id=$1 RETURNING email")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let email = email.ok_or_else(ApiError::not_found)?;
     sqlx::query("DELETE FROM sessions WHERE user_id=$1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
     // Like sessions, agent tokens do not come back if the account is enabled again.
     let tokens = crate::agents::revoke_for_owner(&mut tx, id).await?;
-    let details = serde_json::json!({"agent_tokens_revoked":tokens});
+    let details = json!({"email":email,"agent_tokens_revoked":tokens});
     state
         .audit_details(&mut tx, &user, "user.disable", Some(id), ip.0, details)
         .await?;
     tx.commit().await?;
     crate::agents::stop_for_owner(&state, id);
+    Ok(StatusCode::NO_CONTENT)
+}
+/// The key of the one lock that every user write able to change who is an
+/// active organization administrator takes first: a disable, an enable, a
+/// role change either way, a permanent delete. It is a transaction-scoped
+/// advisory lock (`pg_advisory_xact_lock`), released at commit or rollback;
+/// nothing else uses this key ("vispadmn" in ASCII).
+const ADMINISTRATORS_LOCK: i64 = 0x7669_7370_6164_6d6e;
+/// Take the administrators' lock, before any row: such writes then run one
+/// after the other, and each sees what the one before it committed. A write
+/// that takes it locks its target row only after it, once, with the lock it
+/// needs, so it never waits for a row while holding a weaker lock on it.
+/// Signing in does not take it.
+async fn lock_the_administrators(tx: &mut sqlx::PgConnection) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(ADMINISTRATORS_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+/// Under the administrators' lock: refuse a change to `id` that would leave
+/// no active organization administrator. The caller's own account never
+/// reaches here (400 before).
+async fn keep_an_administrator(tx: &mut sqlx::PgConnection, id: Uuid) -> Result<(), ApiError> {
+    let (target, others): (bool, i64) = sqlx::query_as(
+        "SELECT COALESCE(bool_or(id=$1),false),count(*) FILTER (WHERE id<>$1)
+         FROM users WHERE org_role='admin' AND NOT disabled",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if target && others == 0 {
+        return Err(ApiError::conflict(
+            "The last administrator cannot be removed.",
+        ));
+    }
+    Ok(())
+}
+/// Remove an account that never signed in. Anyone who signed in may have left
+/// a trace (queries, requests, reviews, audit events, agents), so that account
+/// can only be disabled. The last active administrator is never removed.
+async fn remove_user(
+    state: &AppState,
+    user: &User,
+    ip: ClientIp,
+    id: Uuid,
+) -> Result<StatusCode, ApiError> {
+    if user.id == id {
+        return Err(ApiError::validation("Cannot delete your own account"));
+    }
+    let mut tx = state.db.begin().await?;
+    lock_the_administrators(&mut tx).await?;
+    keep_an_administrator(&mut tx, id).await?;
+    let found: Option<(String, String, String, bool, bool)> = sqlx::query_as(
+        "SELECT email,name,org_role,disabled,last_login_at IS NOT NULL FROM users WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (email, name, org_role, _, signed_in) = found.ok_or_else(ApiError::not_found)?;
+    if signed_in {
+        return Err(ApiError::conflict(
+            "This person has signed in, so the account can only be disabled.",
+        ));
+    }
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM query_history WHERE user_id=$1 OR executed_by=$1)
+          OR EXISTS (SELECT 1 FROM approvals WHERE requester_id=$1 OR reviewer_id=$1 OR executed_by=$1)
+          OR EXISTS (SELECT 1 FROM audit_log WHERE actor_id=$1)
+          OR EXISTS (SELECT 1 FROM agents WHERE owner_id=$1)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if recorded {
+        return Err(ApiError::conflict(
+            "This account has history, so it can only be disabled.",
+        ));
+    }
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM grants WHERE user_id=$1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    // Sessions and grants go with the account (ON DELETE CASCADE).
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let details = json!({"email":email,"name":name,"org_role":org_role,"grants_removed":grants});
+    state
+        .audit_details(&mut tx, user, "user.delete", Some(id), ip.0, details)
+        .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

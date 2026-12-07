@@ -76,17 +76,24 @@ describe('browser drafts', () => {
 });
 
 import { inDateRange } from '../src/components/ui/date-range';
-import { expiryLabel, sqlDiff } from '../src/lib/sql-diff';
+import { sqlDiff } from '../src/lib/sql-diff';
+import { expiryLabel, formatTime } from '../src/lib/time';
 it('filters inclusive UTC calendar dates without accepting unsupported API filters', () => {
-  expect(inDateRange('2026-10-02T23:59:59Z', '2026-10-02', '2026-10-02')).toBe(
-    true,
+  expect(
+    inDateRange('2026-10-02T23:59:59Z', '2026-10-02', '2026-10-02', 'UTC'),
+  ).toBe(true);
+  expect(inDateRange('2026-10-01T23:59:59Z', '2026-10-02', '', 'UTC')).toBe(
+    false,
   );
-  expect(inDateRange('2026-10-01T23:59:59Z', '2026-10-02', '')).toBe(false);
+  // The same instant is on the 2nd in Colombo: the filter follows the zone.
+  expect(
+    inDateRange('2026-10-01T23:59:59Z', '2026-10-02', '', 'Asia/Colombo'),
+  ).toBe(true);
 });
 it('shows live expiry and lossless SQL changes', () => {
   expect(
     expiryLabel('2026-10-02T01:15:00Z', Date.parse('2026-10-02T00:00:00Z')),
-  ).toBe('Expires in 1h 15m');
+  ).toBe('Expires in 1 hr 15 min');
   expect(
     expiryLabel('2026-10-01T00:00:00Z', Date.parse('2026-10-02T00:00:00Z')),
   ).toBe('Expired');
@@ -117,10 +124,9 @@ describe('sort and time helpers', () => {
       fetchedRows(rows, '', { column: 0, direction: 'desc' }).map((r) => r[0]),
     ).toEqual(['b10', 'b2', 'a', null]);
   });
-  it('formats timestamps and tolerates invalid dates', async () => {
-    const { formatTime } = await import('../src/lib/utils');
-    expect(formatTime(null)).toBe('—');
-    expect(formatTime('not a date')).toBe('Invalid Date');
+  it('formats timestamps and tolerates invalid dates', () => {
+    expect(formatTime(null)).toBe('Unknown');
+    expect(formatTime('not a date')).toBe('Unknown');
     expect(formatTime('2026-10-05T10:00:00Z')).toContain('Oct');
   });
 });

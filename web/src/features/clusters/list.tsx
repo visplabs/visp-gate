@@ -1,6 +1,12 @@
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Plus, LayoutGrid, List, Search } from 'lucide-react';
+import {
+  Plus,
+  LayoutGrid,
+  List,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { DiscoveredResources } from '../discovery/resources';
 import type {
   Cluster,
@@ -11,6 +17,7 @@ import type {
 } from '../../api/types';
 import { useResource } from '../../lib/query';
 import { useUser } from '../auth/session';
+import { rememberProject } from '../../lib/remembered-project';
 import {
   Badge,
   Button,
@@ -18,19 +25,36 @@ import {
   ErrorPanel,
   Picker,
   Skeleton,
+  SteadyLabel,
   TabBar,
   SegmentedControl,
 } from '../../components/ui';
 import { AddCluster } from './forms';
 import { ClusterCollection } from './collection';
 import { cloudName, engineName } from '../../lib/cloud';
+import { useAddressText, useClearFilters } from '../../lib/filters';
 const healthOrder = ['down', 'degraded', 'unknown', 'healthy'];
+/** The filters a list of this many clusters or fewer keeps behind one
+ * button: there is little to filter. */
+export const FEW_CLUSTERS = 8;
+/** The list's filters, as they are kept in the address. */
+const FILTERS = [
+  'q',
+  'environment',
+  'engine',
+  'provider',
+  'health',
+  'project_id',
+] as const;
 export function Clusters() {
   const [params, setParams] = useSearchParams();
   const clusters = useResource<{ items: Cluster[] }>('/clusters'),
     projects = useResource<{ items: Project[] }>('/projects');
   const user = useUser();
-  const history = useResource<Page<HistoryEntry>>('/history?limit=200');
+  // The viewer's last runs; dry runs are left out by the server.
+  const history = useResource<Page<HistoryEntry>>(
+    '/history?kind=query,approved_write&limit=200',
+  );
   const discovered = useResource<ResourcePage>(
     '/discovery/resources?limit=1',
     user?.org_role === 'admin',
@@ -41,7 +65,8 @@ export function Clusters() {
       : 'managed';
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(params);
-    if (value === 'all' || value === '') next.delete(key);
+    // "all" is a picker's "no filter"; typed in the search it is a search.
+    if (value === '' || (value === 'all' && key !== 'q')) next.delete(key);
     else next.set(key, value);
     setParams(next, { replace: true });
   };
@@ -60,7 +85,36 @@ export function Clusters() {
     setView = (value: string) => update('view', value);
   const adding = params.get('add') === 'true',
     setAdding = (value: boolean) => update('add', value ? 'true' : '');
-  const projectId = params.get('project_id');
+  // "all" in the address, typed by hand or from an old bookmark, is no
+  // filter, as for the other filters.
+  const projectId =
+    params.get('project_id') === 'all' ? null : params.get('project_id');
+  const searchField = useRef<HTMLInputElement>(null);
+  const searchText = useAddressText(search, setSearch);
+  // With few clusters the filters wait behind one button, unless the page
+  // was opened with a filter: then they show as they always did. The shape
+  // is chosen once per visit, when the count is first known, and kept: a
+  // count that changes later never swaps the controls under the person.
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const clearFilters = useClearFilters(
+    FILTERS,
+    () => searchField.current,
+    () => {
+      // Clearing is a choice of every project, kept for the list.
+      rememberProject(user?.id, 'all');
+      // The focus goes to the search: it must be on the page.
+      setFiltersOpen(true);
+    },
+  );
+  const active = FILTERS.filter((key) =>
+    key === 'q' ? !!params.get('q') : params.has(key),
+  ).length;
+  const filteredList = active > 0;
+  const count = clusters.data?.items.length;
+  const [shape, setShape] = useState<'full' | 'compact'>();
+  if (shape === undefined && count !== undefined)
+    setShape(filteredList || count > FEW_CLUSTERS ? 'full' : 'compact');
+  const compact = shape === 'compact';
   const items = useMemo(() => {
     const needle = search.toLowerCase();
     return (
@@ -116,6 +170,55 @@ export function Clusters() {
       ]}
     />
   );
+  // The six filters of the list.
+  const filterControls = (
+    <>
+      <div className="search-input">
+        <Search size={16} />
+        <input
+          ref={searchField}
+          aria-label="Search clusters"
+          placeholder="Search name or host…"
+          {...searchText}
+        />
+      </div>
+      <Picker
+        value={projectId ?? 'all'}
+        onChange={(value) => {
+          // Choosing here is a choice to keep for the list.
+          rememberProject(user?.id, value);
+          update('project_id', value);
+        }}
+        label="Filter project"
+        options={[
+          { value: 'all', label: 'All projects' },
+          ...(projects.data?.items ?? []).map((project) => ({
+            value: project.id,
+            label: project.name,
+          })),
+        ]}
+      />
+      {filter(environment, setEnvironment, 'Environments', [
+        'production',
+        'staging',
+        'development',
+      ])}
+      {filter(engine, setEngine, 'Engines', ['postgres', 'mysql'])}
+      {filter(provider, setProvider, 'Clouds', [
+        'aws',
+        'gcp',
+        'azure',
+        'onprem',
+        'other',
+      ])}
+      {filter(health, setHealth, 'Health states', [
+        'healthy',
+        'degraded',
+        'down',
+        'unknown',
+      ])}
+    </>
+  );
   return (
     <>
       <div className="page-heading">
@@ -154,7 +257,7 @@ export function Clusters() {
                   value: 'discovered',
                   label: (
                     <span className="inline">
-                      Discovered{' '}
+                      <SteadyLabel>Discovered</SteadyLabel>{' '}
                       <Badge tone="info">
                         {discovered.data?.counts.new ?? '—'}
                       </Badge>
@@ -170,46 +273,38 @@ export function Clusters() {
         ) : (
           <>
             <div className="filterbar">
-              <div className="search-input">
-                <Search size={16} />
-                <input
-                  aria-label="Search clusters"
-                  placeholder="Search clusters or hosts…"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                />
-              </div>
-              <Picker
-                value={projectId ?? 'all'}
-                onChange={(value) => update('project_id', value)}
-                label="Filter project"
-                options={[
-                  { value: 'all', label: 'All projects' },
-                  ...(projects.data?.items ?? []).map((project) => ({
-                    value: project.id,
-                    label: project.name,
-                  })),
-                ]}
-              />
-              {filter(environment, setEnvironment, 'Environments', [
-                'production',
-                'staging',
-                'development',
-              ])}
-              {filter(engine, setEngine, 'Engines', ['postgres', 'mysql'])}
-              {filter(provider, setProvider, 'Clouds', [
-                'aws',
-                'gcp',
-                'azure',
-                'onprem',
-                'other',
-              ])}
-              {filter(health, setHealth, 'Health states', [
-                'healthy',
-                'degraded',
-                'down',
-                'unknown',
-              ])}
+              {compact && (
+                <Button
+                  className="filters-toggle"
+                  aria-expanded={filtersOpen}
+                  aria-controls="cluster-filters"
+                  aria-label={active ? `Filters, ${active} active` : 'Filters'}
+                  onClick={() => setFiltersOpen(!filtersOpen)}
+                >
+                  <SlidersHorizontal size={16} aria-hidden />
+                  Filters
+                  {active > 0 && (
+                    <span className="filters-count" aria-hidden>
+                      {active}
+                    </span>
+                  )}
+                </Button>
+              )}
+              {/* Behind the button the six filters are one group that
+                  shows and hides; otherwise they sit in the bar as they
+                  always did. */}
+              {/* Until the count is known, neither shows. */}
+              {shape === undefined ? null : compact ? (
+                <div
+                  id="cluster-filters"
+                  className="cluster-filters"
+                  hidden={!filtersOpen}
+                >
+                  {filterControls}
+                </div>
+              ) : (
+                filterControls
+              )}
               <Picker
                 value={sort}
                 onChange={(value) => update('sort', value)}
@@ -247,28 +342,20 @@ export function Clusters() {
                   void projects.refetch();
                 }}
               />
+            ) : items.length === 0 && filteredList ? (
+              <Empty
+                title="No clusters match these filters"
+                description="Clear the filters to see every cluster you can reach."
+                action={<Button onClick={clearFilters}>Clear filters</Button>}
+              />
             ) : items.length === 0 ? (
               <Empty
-                title="No matching clusters"
-                description="Try fewer filters, or add a database to your workspace."
+                title="No clusters yet"
+                description="Add a database to your workspace to query it through the gate."
                 action={
-                  <Button
-                    onClick={() => {
-                      const next = new URLSearchParams(params);
-                      for (const key of [
-                        'q',
-                        'environment',
-                        'engine',
-                        'provider',
-                        'health',
-                        'project_id',
-                      ])
-                        next.delete(key);
-                      setParams(next, { replace: true });
-                    }}
-                  >
-                    Clear filters
-                  </Button>
+                  user?.org_role === 'admin' && (
+                    <Button onClick={() => setAdding(true)}>Add cluster</Button>
+                  )
                 }
               />
             ) : (

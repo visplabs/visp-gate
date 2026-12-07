@@ -49,7 +49,11 @@ describe('gate tiles', () => {
     const tiles = gateTiles(
       overview({ queries_24h: 9, blocked_24h: 2, pending_approvals: 3 }),
     );
-    expect(tiles.map((tile) => tile.window)).toEqual(['24 h', 'Now', '24 h']);
+    expect(tiles.map((tile) => tile.window)).toEqual([
+      '24 hours',
+      'Now',
+      '24 hours',
+    ]);
     for (const tile of tiles) expect(tile.meaning).not.toMatch(/includ/);
     expect(tiles[2]?.meaning).toBe('stopped by the guard');
   });
