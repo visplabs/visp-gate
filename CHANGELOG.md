@@ -500,6 +500,11 @@ change the API and storage schema; migrations run automatically at startup.
   no full stop after a colon or an ellipsis, and only the word "wait" (not
   "awaiting") counts as advice to wait.
 
+### Security
+
+- `serde_json` 1.0.157 (was 1.0.154) for RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650.
+
 ## [0.2.4] - 2026-12-06
 
 ### Security
