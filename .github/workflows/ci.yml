@@ -157,9 +157,11 @@ jobs:
       # fetched on demand.
       - run: ./node_modules/.bin/playwright install --with-deps chromium
         working-directory: web
+      # 741 tests on 2 workers take about 30 minutes (~400 ran in the first
+      # 15 on a GitHub runner); the margin covers a slow runner.
       - run: npm run test:e2e
         working-directory: web
-        timeout-minutes: 15
+        timeout-minutes: 45
       - uses: actions/upload-artifact@v4
         if: failure()
         with: {name: playwright-results, path: web/test-results, retention-days: 7, if-no-files-found: ignore}
