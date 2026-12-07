@@ -93,7 +93,9 @@ test('date presets update both URL boundaries atomically', async ({ page }) => {
   );
   // The rows show local time (the default), so the dates are local too.
   await expect(
-    page.getByText(/Dates in your time zone \(GMT[^)]*\) ·/),
+    page.getByText(
+      /Dates in your time zone \((GMT[+-]\d{1,2}(:\d{2})?|[A-Z]{3,5})\) ·/,
+    ),
   ).toBeVisible();
 });
 test('segmented preferences respond to arrow keys and persist in this browser', async ({

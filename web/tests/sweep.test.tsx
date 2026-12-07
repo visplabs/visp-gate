@@ -801,8 +801,10 @@ describe('D30: audit targets and time values', () => {
   });
   it('names the zone dates are in', () => {
     expect(zoneDates('UTC')).toBe('UTC dates');
+    // The zone's short name as this machine's runtime gives it: an offset
+    // ("GMT+5:30") or an abbreviation ("UTC", "GMT", "EST").
     expect(zoneDates(undefined)).toMatch(
-      /^Dates in your time zone \(GMT([+-]\d{1,2}(:\d{2})?)?\)$/,
+      /^Dates in your time zone \((GMT[+-]\d{1,2}(:\d{2})?|[A-Z]{3,5})\)$/,
     );
   });
 });
