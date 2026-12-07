@@ -177,9 +177,10 @@ async fn the_binary_writes_every_request_line_in_its_span_and_no_notice() {
         "{url}{separator}options=-c%20search_path%3D{},public",
         schema.name
     );
-    let key = Command::new(env!("CARGO_BIN_EXE_visp-gate"))
+    let key = tokio::process::Command::new(env!("CARGO_BIN_EXE_visp-gate"))
         .arg("gen-key")
         .output()
+        .await
         .unwrap();
     let key = String::from_utf8(key.stdout).unwrap().trim().to_owned();
     const N: usize = 8;
@@ -256,9 +257,10 @@ async fn a_failed_migration_reaches_the_operator_whatever_rust_log_says() {
         .execute(&mut *backup)
         .await
         .unwrap();
-    let key = Command::new(env!("CARGO_BIN_EXE_visp-gate"))
+    let key = tokio::process::Command::new(env!("CARGO_BIN_EXE_visp-gate"))
         .arg("gen-key")
         .output()
+        .await
         .unwrap();
     let key = String::from_utf8(key.stdout).unwrap().trim().to_owned();
     // (RUST_LOG, whether stdout is read, whether the log takes an error)
