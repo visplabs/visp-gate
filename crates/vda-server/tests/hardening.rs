@@ -163,6 +163,14 @@ async fn a_database_notice_never_reaches_the_log_even_under_a_span_directive() {
     let directives = "info,[http]=trace";
     let path = format!("/clusters/{}/query", f.cluster);
     let sql = format!("SELECT {function}()");
+    // Whether a callsite logs is cached for the whole process. With a single
+    // registered subscriber, tracing caches what the default of the thread
+    // that first reaches a callsite says, and other tests' threads have none:
+    // one that meets its first notice while this test runs would cache
+    // "never" for the notice and silence it here too. A second registered
+    // subscriber, alive for the whole test, makes tracing cache "sometimes"
+    // and ask each thread's own subscriber at every event.
+    let _ask_each_thread = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let mut texts = Vec::new();
     for gateway in [false, true] {
         let capture = Capture::default();
