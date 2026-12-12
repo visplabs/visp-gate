@@ -4,6 +4,7 @@ import { ChevronRight } from 'lucide-react';
 import type {
   Agent,
   Approval,
+  ApprovalPage,
   Cluster,
   HistoryEntry,
   Page,
@@ -91,6 +92,7 @@ function ReviewRow({
       <Link
         className={`button ${mine ? 'secondary' : 'primary'} ov-review-go`}
         to={`/approvals?id=${approval.id}&tab=all`}
+        aria-label={`${mine ? 'Open' : 'Review'} ${approval.reason} · ${approval.cluster_name} · ${approval.id}`}
         aria-describedby={id}
       >
         {mine ? 'Open' : 'Review'}
@@ -102,12 +104,22 @@ function ReviewRow({
 /** Actionable work comes from scoped approval and cluster APIs, never
  * fabricated totals. Reviews first, ranked by risk and expiry, then the
  * caller's own requests that still wait. */
+export function useReviews() {
+  return useResource<ApprovalPage>(
+    `/approvals?reviewable=true&limit=${REVIEW_CAP}`,
+    true,
+    5000,
+  );
+}
+
 export function NeedsYou() {
   const user = useUser();
   const mine = useResource<Page<Approval>>(
       '/approvals?mine=true&status=pending&limit=5',
+      true,
+      5000,
     ),
-    inbox = useResource<Page<Approval>>('/approvals?status=pending&limit=50'),
+    inbox = useReviews(),
     clusters = useResource<{ items: Cluster[] }>('/clusters');
   const now = useMinuteClock();
   const clusterById = useMemo(
@@ -136,17 +148,14 @@ export function NeedsYou() {
     [mine.data, now],
   );
   const error = mine.error ?? inbox.error ?? clusters.error;
-  const more = !!inbox.data?.next_cursor;
+  const total = inbox.data?.counts?.reviewable ?? waiting.length;
   const shown = waiting.slice(0, REVIEW_CAP);
   return (
     <section className="ov-needs" aria-labelledby="ov-needs-title">
       <div className="ov-section-head">
         <h2 id="ov-needs-title">Needs you</h2>
         {!!waiting.length && (
-          <span className="ov-count">
-            {waiting.length}
-            {more ? '+' : ''} to review
-          </span>
+          <span className="ov-count">{total} to review</span>
         )}
       </div>
       {mine.isPending || inbox.isPending || clusters.isPending ? (
@@ -179,10 +188,9 @@ export function NeedsYou() {
                   />
                 ))}
               </ul>
-              {(waiting.length > shown.length || more) && (
-                <Link className="ov-more" to="/approvals">
-                  See all {waiting.length}
-                  {more ? '+' : ''} in Approvals
+              {total > shown.length && (
+                <Link className="ov-more" to="/approvals?reviewable=true">
+                  See all {total} in Approvals
                   <ChevronRight size={14} aria-hidden />
                 </Link>
               )}
@@ -225,7 +233,8 @@ function ActivityRow({
   agents: ReadonlyMap<string, Agent>;
 }) {
   const user = useUser();
-  const verdict = verdictOfHistory(entry);
+  const verdict =
+    entry.status === 'running' ? undefined : verdictOfHistory(entry);
   const actor = actorOfHistory(entry, { agents, me: user });
   return (
     <li>
@@ -240,7 +249,18 @@ function ActivityRow({
             <span className="ov-run-status">{runStatusText(entry.status)}</span>
           )}
         </span>
-        <code className="ov-activity-sql">{statementSummary(entry.sql)}</code>
+        <span className="ov-activity-sql">
+          {entry.execution_kind === 'preview' ? (
+            <strong>
+              {entry.status === 'ok' ? 'Preview (rolled back)' : 'Preview'}{' '}
+              ·{' '}
+            </strong>
+          ) : entry.execution_kind === 'execution' ? (
+            'Execution · '
+          ) : null}
+          <code>{statementSummary(entry.sql)}</code>
+          {entry.approval_id && <small> · Approval {entry.approval_id}</small>}
+        </span>
         <span className="ov-activity-who">
           {actor.kind === 'agent' ? (
             <>
@@ -272,6 +292,7 @@ export function MyWork() {
   const history = useResource<Page<HistoryEntry>>(
     `/history?${everyone ? '' : `user_id=${user?.id}&`}limit=5`,
     everyone || !!user?.id,
+    5000,
   );
   const hasAgent = !!history.data?.items.some((entry) => entry.agent_id);
   // Names only: an agent the caller cannot list still shows as an agent.

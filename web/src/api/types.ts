@@ -191,6 +191,8 @@ export interface QueryResult {
 }
 
 export interface HistoryEntry {
+  execution_kind?: 'preview' | 'execution' | null;
+  approval_id?: string | null;
   id: string;
   cluster_id: string;
   cluster_name: string;
@@ -207,6 +209,13 @@ export interface HistoryEntry {
   agent_id?: string | null;
   /** What the caller said the query is for. An agent always says. */
   task?: string | null;
+}
+
+export interface ApprovalPage extends Page<Approval> {
+  counts: Record<
+    'pending' | 'approved' | 'mine' | 'all' | 'reviewable',
+    number
+  >;
 }
 
 export interface Approval {

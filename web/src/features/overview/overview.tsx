@@ -11,7 +11,7 @@ import {
 import { VerdictChip } from '../../components/ui/verdict';
 import { useUser } from '../auth/session';
 import { SetupChecklist } from './setup';
-import { MyWork, NeedsYou } from './my-work';
+import { MyWork, NeedsYou, useReviews } from './my-work';
 import { allowedCount, gateTiles, type Overview } from './model';
 import { AgentActivity } from './agents';
 
@@ -40,6 +40,8 @@ function GateTiles({ data }: { data: Overview }) {
   const tiles = gateTiles(data);
   const allowed = allowedCount(data);
   const total = data.queries_24h;
+  const other = data.running_24h + data.unknown_24h + data.cancelled_24h;
+  const outcomes = `${data.running_24h} running, ${data.unknown_24h} unknown, ${data.cancelled_24h} cancelled`;
   return (
     <section className="ov-gate" aria-labelledby="ov-gate-title">
       <div className="ov-section-head">
@@ -75,16 +77,23 @@ function GateTiles({ data }: { data: Overview }) {
           </li>
         ))}
       </ul>
+      {other > 0 && <p className="ov-count">{outcomes}</p>}
       {total > 0 && (
         <div
           className="ov-split"
           role="img"
-          aria-label={`Of ${total} statements in 24 hours: ${allowed} let through and did not fail, ${data.errors_24h} failed on the database, ${data.blocked_24h} stopped`}
+          aria-label={`Of ${total} statements in 24 hours: ${allowed} completed successfully, ${data.errors_24h} failed on the database, ${data.blocked_24h} stopped, ${outcomes}`}
         >
           {allowed > 0 && (
             <i
               data-verdict="allowed"
               style={{ flexGrow: allowed }}
+              aria-hidden
+            />
+          )}
+          {other > 0 && (
+            <i
+              style={{ flexGrow: other, background: 'var(--label-tertiary)' }}
               aria-hidden
             />
           )}
@@ -166,6 +175,10 @@ function DatabaseHealth({ data }: { data: Overview }) {
             </li>
           ))}
         </ul>
+      ) : data.healthy !== data.clusters_total ? (
+        <p className="ov-calm">
+          Health unknown for {plural(data.unknown, 'database')}.
+        </p>
       ) : (
         <p className="ov-calm">
           All {plural(data.clusters_total, 'database')} answer the gate.
@@ -194,7 +207,8 @@ function Discovery({ data }: { data: NonNullable<Overview['discovery']> }) {
 }
 
 export function OverviewPage() {
-  const query = useResource<Overview>('/overview'),
+  const query = useResource<Overview>('/overview', true, 5000),
+    reviews = useReviews(),
     user = useUser();
   const admin = user?.org_role === 'admin';
   if (query.isPending || query.error)
@@ -209,12 +223,33 @@ export function OverviewPage() {
       </>
     );
   const data = query.data;
+  const count = reviews.data?.counts?.reviewable ?? 0;
+  const health = data.down + data.degraded + data.unknown;
   return (
     <div className="ov">
       <Heading />
+      {(count > 0 || health > 0) && (
+        <nav aria-label="Needs attention" className="ov-section-head">
+          {count > 0 && (
+            <Link to="/approvals?reviewable=true">{count} to review</Link>
+          )}
+          {health > 0 && (
+            <a href="#ov-health-title">
+              Health · {data.down} down, {data.degraded} degraded,{' '}
+              {data.unknown} unknown
+            </a>
+          )}
+        </nav>
+      )}
       {admin && <SetupChecklist />}
       <AgentActivity />
-      <GateTiles data={data} />
+      {data.ok_24h == null ? (
+        <p role="status">
+          Statement totals are unavailable during the gateway upgrade.
+        </p>
+      ) : (
+        <GateTiles data={data} />
+      )}
       <div className="ov-columns">
         <div className="ov-main">
           <NeedsYou />

@@ -116,6 +116,10 @@ impl From<vda_connectors::ConnectorError> for ApiError {
         // Connection failures stay generic. Database statement diagnostics are
         // part of the v1 query error contract and are visible to the query owner.
         tracing::warn!(error = %error, "target operation failed");
+        if matches!(error, vda_connectors::ConnectorError::OutcomeUnknown) {
+            return Self::new(StatusCode::BAD_GATEWAY, "outcome_unknown",
+                "The database did not confirm COMMIT. The write may have taken effect. Check the target before retrying.");
+        }
         if let vda_connectors::ConnectorError::EffectChanged(reason) = &error {
             return Self::new(
                 StatusCode::CONFLICT,

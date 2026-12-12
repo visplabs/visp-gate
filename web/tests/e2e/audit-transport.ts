@@ -42,9 +42,9 @@ export async function installAuditTransport(page: Page, fault?: AuditFault) {
       if(fault && path.startsWith(fault.path)) {
         if(fault.kind==='expiring' && value?.expires_at) return {...value,expires_at:new Date(Date.now()+2000).toISOString()};
         if(fault.kind==='empty') {
-          if(path.startsWith('/overview')) return {...value,clusters_total:0,healthy:0,degraded:0,down:0,unknown:0,queries_24h:0,blocked_24h:0,errors_24h:0,pending_approvals:0,recent_queries:[],unhealthy_clusters:[],discovery:null};
+          if(path.startsWith('/overview')) return {...value,clusters_total:0,healthy:0,degraded:0,down:0,unknown:0,queries_24h:0,ok_24h:0,running_24h:0,cancelled_24h:0,unknown_24h:0,blocked_24h:0,errors_24h:0,pending_approvals:0,recent_queries:[],unhealthy_clusters:[],discovery:null};
           if(path==='/users')return {items:value.items.slice(0,1)};
-          if(value && Array.isArray(value.items))return {...value,items:[],next_cursor:null};
+          if(value && Array.isArray(value.items))return {...value,counts:{pending:0,approved:0,mine:0,all:0,reviewable:0},items:[],next_cursor:null};
           if(value && Array.isArray(value.schemas))return {schemas:[]};
         }
         if(fault.kind==='long' && value && value.rows) return {...value,rows:value.rows.map((row,index)=>row.map((cell,column)=>column===1?'Long text '+('Detailed customer context. '.repeat(80)):cell)),truncated:true};

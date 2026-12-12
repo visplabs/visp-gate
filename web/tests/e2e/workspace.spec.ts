@@ -198,7 +198,7 @@ test('mobile approval review has no horizontal page overflow and respects four-e
   await signIn(page);
   await go(page, '/approvals');
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .first()
     .click();
   // On a phone the note opens from the one-row decision bar.
@@ -237,7 +237,7 @@ test('approval actions expire promptly in both themes and viewport sizes', async
       await signIn(page);
       await go(page, '/approvals');
       await page
-        .getByRole('button', { name: 'Review', exact: true })
+        .getByRole('button', { name: /^Review / })
         .first()
         .click();
       await expect(
@@ -276,7 +276,7 @@ test('approval actions expire promptly in both themes and viewport sizes', async
       );
     }
 });
-test('date range filters loaded history and CSV export is explicit', async ({
+test('date range filters history before paging and CSV export is explicit', async ({
   page,
 }) => {
   await signIn(page);
@@ -284,7 +284,9 @@ test('date range filters loaded history and CSV export is explicit', async ({
   await page.getByRole('button', { name: 'Date range', exact: true }).click();
   await page.getByRole('button', { name: 'Custom', exact: true }).click();
   await page.getByLabel('From date', { exact: true }).fill('2099-01-01');
-  await expect(page.getByText('No queries yet', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('No matching queries', { exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Export loaded rows as CSV' }),
   ).toBeDisabled();

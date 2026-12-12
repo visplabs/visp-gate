@@ -65,7 +65,7 @@ test('a reviewer previews an agent’s request, approves and runs it, and sees a
   await signIn(page);
   await go(page, '/approvals');
   const row = page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: 'Anonymize the names' });
   // The first test of a run waits for a cold dev server to build the page.
   await expect(row).toBeVisible({ timeout: 20000 });
@@ -254,7 +254,7 @@ test('the requester withdraws an agent’s request', async ({ page }) => {
   await signIn(page, 'member@visp.dev');
   await go(page, '/approvals?tab=mine');
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: 'Anonymize the names' })
     .click();
   const view = detail(page);
@@ -564,7 +564,7 @@ test('the decision fits one screen: header, who asked, checks, a dense list and 
     rows.filter((bottom) => bottom <= box.y + box.height).length,
   ).toBeGreaterThanOrEqual(7);
   const row = page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: 'Correct a customer name' });
   await expect(row.locator('.env-mark')).toHaveText('Production');
   await row.click();
@@ -782,6 +782,23 @@ test('closing a request gives focus back to its row; a link to a missing request
   await expect(page.locator('.ar-list')).toBeFocused();
   await settled(page);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});
+
+test('closing an approval preserves focus moved to the user menu during navigation', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/approvals?id=${MYSQL_PENDING}`);
+  const close = detail(page).getByRole('button', { name: 'Close approval' });
+  const menu = page.getByRole('button', { name: 'User menu' });
+  await close.focus();
+  // Move focus in the same event turn, before the router commits the change.
+  await close.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    document.querySelector<HTMLElement>('[aria-label="User menu"]')?.focus();
+  });
+  await expect(close).toHaveCount(0);
+  await expect(menu).toBeFocused();
 });
 
 test('approved and running requests have not run: they show their status, not Allowed', async ({

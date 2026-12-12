@@ -21,6 +21,7 @@ import type {
   Approval,
   Policy,
 } from '../../api/types';
+import { ApiError } from '../../api/errors';
 import { request, json } from '../../api/client';
 import { useAction, useResource } from '../../lib/query';
 import {
@@ -220,12 +221,9 @@ export function ConsoleWorkspace({
       const tab = importedTab(tabs.length + 1, cluster.engine, initialSql);
       setTabs((tabs) => [...tabs, tab]);
       setActive(tab.id);
-      setResult(undefined);
     }
   }, [initialSql, tabs.length, cluster.engine]);
-  const [debounced, setDebounced] = useState(sql),
-    [result, setResult] = useState<QueryResult | undefined>(),
-    [executionError, setExecutionError] = useState<unknown>();
+  const [debounced, setDebounced] = useState(sql);
   const toast = useToast(),
     cache = useQueryClient(),
     queryId = useRef<string | undefined>(undefined);
@@ -281,13 +279,22 @@ export function ConsoleWorkspace({
       query?.queryKey[1] === cluster.id ? previous : undefined,
   });
   const running = useMutation({
-    mutationFn: ({ sql, id }: { sql: string; id: string; tabId: string }) =>
+    retry: false,
+    mutationFn: ({
+      sql,
+      id,
+    }: {
+      sql: string;
+      id: string;
+      tabId: string;
+      submittedAt: Date;
+      readOnly: boolean;
+    }) =>
       request<QueryResult>(
         `/clusters/${cluster.id}/query`,
         json('POST', { sql, query_id: id }),
       ),
-    onSuccess: (value, variables) => {
-      setResult(value);
+    onSuccess: (_, variables) => {
       setTabs((tabs) =>
         tabs.map((tab) =>
           tab.id === variables.tabId
@@ -296,12 +303,15 @@ export function ConsoleWorkspace({
         ),
       );
     },
-    onError: (error) => setExecutionError(error),
     onSettled: () => {
       queryId.current = undefined;
       void cache.invalidateQueries({ queryKey: ['api'] });
     },
   });
+  // Keep one in-memory snapshot. A new run replaces it, and only the
+  // submitting tab can display its rows or error.
+  const submission =
+    running.variables?.tabId === current.id ? running.variables : undefined;
   const analysisFresh =
     sql.trim() === analyzed &&
     !analysis.isFetching &&
@@ -336,9 +346,18 @@ export function ConsoleWorkspace({
     if (!can.run) return;
     const id = crypto.randomUUID();
     queryId.current = id;
-    setExecutionError(undefined);
-    setResult(undefined);
-    running.mutate({ sql, id, tabId: current.id });
+    const statements = analysis.data?.statements ?? [];
+    running.mutate({
+      sql,
+      id,
+      tabId: current.id,
+      submittedAt: new Date(),
+      readOnly:
+        statements.length > 0 &&
+        statements.every(({ kind }) =>
+          ['select', 'show', 'explain'].includes(kind),
+        ),
+    });
   };
   const runRef = useRef(run),
     cancelRef = useRef(() => {
@@ -401,10 +420,10 @@ export function ConsoleWorkspace({
     const tab = newTab(tabs.length + 1, cluster.engine);
     setTabs((tabs) => [...tabs, tab]);
     setActive(tab.id);
-    setResult(undefined);
-    setExecutionError(undefined);
   };
   const finishClose = (kind: 'one' | 'others') => {
+    if (running.variables && (kind === 'others' ? !submission : submission))
+      running.reset();
     if (kind === 'others') setTabs([current]);
     else {
       const next = closeTab(tabs, index, current.id);
@@ -417,8 +436,6 @@ export function ConsoleWorkspace({
         setActive(tab.id);
       }
     }
-    setResult(undefined);
-    setExecutionError(undefined);
     setCloseConfirm(null);
   };
   const addTabRef = useRef(addTab);
@@ -471,7 +488,6 @@ export function ConsoleWorkspace({
       const tab = importedTab(tabs.length + 1, cluster.engine, fix.sql);
       setTabs((tabs) => [...tabs, tab]);
       setActive(tab.id);
-      setResult(undefined);
     },
     [updateSql, tabs.length, cluster.engine],
   );
@@ -544,11 +560,7 @@ export function ConsoleWorkspace({
             tabs={tabs}
             active={current.id}
             busy={running.isPending}
-            onSelect={(id) => {
-              setActive(id);
-              setResult(undefined);
-              setExecutionError(undefined);
-            }}
+            onSelect={setActive}
             onNew={addTab}
             onClose={() =>
               current.sql !== current.savedSql
@@ -616,7 +628,6 @@ export function ConsoleWorkspace({
                   );
                   setTabs((tabs) => [...tabs, tab]);
                   setActive(tab.id);
-                  setResult(undefined);
                 }}
                 onSaved={() =>
                   setTabs((tabs) =>
@@ -641,6 +652,7 @@ export function ConsoleWorkspace({
               </Tip>
             </div>
             <SqlEditor
+              key={current.id}
               value={sql}
               onChange={updateSql}
               onRun={() => runRef.current()}
@@ -674,17 +686,20 @@ export function ConsoleWorkspace({
             maximum={editorMaximum}
           />
           <div className="console-results">
-            {!!executionError && (
-              <>
-                <ErrorPanel error={executionError} />
-                <p className="query-error-hint">
-                  Check table and column names in Schema, then review the
-                  cluster policy. Correct the SQL before running again.
-                </p>
-              </>
-            )}
-            {result ? (
-              <Results key={result.query_id} result={result} />
+            {submission && running.isError ? (
+              <ExecutionFailure
+                error={running.error}
+                readOnly={submission.readOnly}
+                dismiss={running.reset}
+              />
+            ) : submission && running.data ? (
+              <Results
+                key={running.data.query_id}
+                result={running.data}
+                submittedSql={submission.sql}
+                submittedAt={submission.submittedAt}
+                previous={sql !== submission.sql}
+              />
             ) : (
               <div className="results-placeholder">
                 <TerminalPlaceholder running={running.isPending} />
@@ -893,6 +908,43 @@ function TerminalPlaceholder({ running }: { running: boolean }) {
           ? 'The gateway is executing your guarded SQL.'
           : 'Run a query to see its results here.'}
       </p>
+    </div>
+  );
+}
+
+function ExecutionFailure({
+  error,
+  readOnly,
+  dismiss,
+}: {
+  error: unknown;
+  readOnly: boolean;
+  dismiss: () => void;
+}) {
+  const unknown = error instanceof ApiError && error.code === 'outcome_unknown';
+  const cancelled =
+    error instanceof ApiError &&
+    (error.code === 'cancelled' ||
+      (error.code === 'upstream' && error.message === 'Query cancelled'));
+  return (
+    <div className="query-error-hint">
+      <div role={cancelled ? 'status' : 'alert'}>
+        <strong>
+          {unknown
+            ? 'Write outcome unknown.'
+            : cancelled
+              ? 'Query was cancelled.'
+              : 'Query failed.'}
+        </strong>
+        {!cancelled && <p>{message(error)}</p>}
+        {!readOnly && !unknown && (
+          <p>
+            The write may have taken effect. Verify the database state before
+            running it again.
+          </p>
+        )}
+      </div>
+      <Button onClick={dismiss}>Dismiss</Button>
     </div>
   );
 }

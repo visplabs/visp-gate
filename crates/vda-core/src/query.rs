@@ -204,7 +204,10 @@ pub async fn run(
         cluster_id,
         body,
         ip,
-        (approved, None),
+        Approval {
+            approved,
+            ..Default::default()
+        },
         Mode::Run,
         &mut None,
     )
@@ -227,7 +230,7 @@ pub async fn run_traced(
         cluster_id,
         body,
         ip,
-        (false, None),
+        Approval::default(),
         Mode::Run,
         &mut recorded,
     )
@@ -245,6 +248,18 @@ pub async fn dry_run(
     body: QueryInput,
     ip: std::net::IpAddr,
 ) -> Result<crate::preview::Preview, ApiError> {
+    dry_run_for_approval(core, actor, cluster_id, body, ip, None).await
+}
+
+/// Link a preview to the request being created or reviewed.
+pub async fn dry_run_for_approval(
+    core: &Core,
+    actor: &Actor,
+    cluster_id: Uuid,
+    body: QueryInput,
+    ip: std::net::IpAddr,
+    approval_id: Option<Uuid>,
+) -> Result<crate::preview::Preview, ApiError> {
     let cluster = crate::records::cluster(&core.db, cluster_id).await?;
     if cluster.engine != "postgres" {
         // Checked again with the access level in the pipeline; here only the
@@ -261,7 +276,10 @@ pub async fn dry_run(
         cluster_id,
         body,
         ip,
-        (false, None),
+        Approval {
+            id: approval_id,
+            ..Default::default()
+        },
         Mode::DryRun,
         &mut None,
     )
@@ -313,6 +331,24 @@ pub async fn run_approved_bound(
     timeout_ms: u64,
     expected: Option<vda_connectors::Expected>,
 ) -> Result<QueryResult, ApiError> {
+    run_approved_for_request(
+        core, actor, cluster_id, body, ip, timeout_ms, expected, None,
+    )
+    .await
+}
+
+/// Link the approved attempt to its request, including unbound writes.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_approved_for_request(
+    core: &Core,
+    actor: &Actor,
+    cluster_id: Uuid,
+    body: QueryInput,
+    ip: std::net::IpAddr,
+    timeout_ms: u64,
+    expected: Option<vda_connectors::Expected>,
+    approval_id: Option<Uuid>,
+) -> Result<QueryResult, ApiError> {
     let mode = expected.map_or(Mode::Run, Mode::Bound);
     run_inner(
         core,
@@ -320,11 +356,22 @@ pub async fn run_approved_bound(
         cluster_id,
         body,
         ip,
-        (true, Some(timeout_ms)),
+        Approval {
+            approved: true,
+            timeout_ms: Some(timeout_ms),
+            id: approval_id,
+        },
         mode,
         &mut None,
     )
     .await
+}
+
+#[derive(Default)]
+struct Approval {
+    approved: bool,
+    timeout_ms: Option<u64>,
+    id: Option<Uuid>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -334,11 +381,15 @@ async fn run_inner(
     cluster_id: Uuid,
     body: QueryInput,
     ip: std::net::IpAddr,
-    approval: (bool, Option<u64>),
+    approval: Approval,
     mode: Mode,
     recorded: &mut Option<Uuid>,
 ) -> Result<QueryResult, ApiError> {
-    let (approved, timeout_ms) = approval;
+    let Approval {
+        approved,
+        timeout_ms,
+        id: approval_id,
+    } = approval;
     // A dry run changes nothing, so it may preview a write that needs approval.
     let passes = approved || matches!(mode, Mode::DryRun);
     validate_sql(&body.sql)?;
@@ -402,6 +453,12 @@ async fn run_inner(
         user_id: actor.user_id,
         user_email: actor.email.clone(),
         agent_id: actor.agent.as_ref().map(|a| a.agent_id),
+        execution_kind: if matches!(mode, Mode::DryRun) {
+            "preview"
+        } else {
+            "execution"
+        },
+        approval_id,
         task: match (&mode, body.task.as_deref()) {
             (Mode::DryRun, Some(task)) => Some(format!("Dry run, rolled back: {}", task.trim())),
             (Mode::DryRun, None) => Some("Dry run, rolled back".into()),
@@ -427,7 +484,7 @@ async fn run_inner(
         target_type: Some("cluster".into()),
         target_id: Some(c.id),
         ip: Some(ip),
-        details: json!({"query_id":query_id,"history_id":history_id,"status":history.status,"agent_id":history.agent_id}),
+        details: json!({"query_id":query_id,"history_id":history_id,"status":history.status,"agent_id":history.agent_id,"execution_kind":history.execution_kind,"approval_id":approval_id}),
         created_at: chrono::Utc::now(),
     };
     let unavailable = |error: sqlx::Error| {
@@ -460,6 +517,7 @@ async fn run_inner(
             // below the crash-recovery threshold, with bounded pool/DNS overhead.
             let deadline =
                 Duration::from_millis(policy.statement_timeout_ms) + Duration::from_secs(30);
+            let commit = vda_connectors::CommitState::default();
             let mut result = tokio::time::timeout(
                 deadline,
                 pipeline(
@@ -470,11 +528,16 @@ async fn run_inner(
                     query_id,
                     token,
                     (passes, agent),
+                    &commit,
                     mode,
                 ),
             )
             .await
-            .unwrap_or_else(|_| Err(vda_connectors::ConnectorError::Timeout.into()));
+            .unwrap_or_else(|_| {
+                Err(commit
+                    .interrupted(vda_connectors::ConnectorError::Timeout)
+                    .into())
+            });
             if crate::masking::touches_masked(&analysis, &policy.masked_columns) {
                 if let Err(error) = &mut result {
                     if error.kind == crate::error::ErrorKind::Database {
@@ -495,6 +558,7 @@ async fn run_inner(
                 {
                     "blocked"
                 }
+                Err(e) if e.code == "outcome_unknown" => "unknown",
                 Err(e) if e.kind == crate::error::ErrorKind::Cancelled => "cancelled",
                 Err(_) => "error",
             };
@@ -511,20 +575,35 @@ async fn run_inner(
                 )
                 .increment(1);
             }
-            // Finalization is synchronous and contains no caller-controlled identity.
-            // On failure/crash the committed intent survives for maintenance recovery.
+            // Target I/O is over. Only retry metadata, keyed by the immutable
+            // attempt ID (the caller's query_id can be reused).
             if !blocked {
-                sqlx::query(
-                    "UPDATE query_history SET status=$2,row_count=$3,elapsed_ms=$4,error=$5
-             WHERE id=$1 AND status IN ('running','blocked')",
-                )
-                .bind(history_id)
-                .bind(status)
-                .bind(result.as_ref().ok().map(|r| r.row_count as i64))
-                .bind(start.elapsed().as_millis() as i64)
-                .bind(result.as_ref().err().map(|e| &e.message))
-                .execute(&core.db)
-                .await?;
+                let completion = Completion {
+                    id: history_id,
+                    status,
+                    rows: result.as_ref().ok().map(|r| r.row_count as i64),
+                    elapsed: start.elapsed().as_millis() as i64,
+                    error: result.as_ref().err().map(|e| e.message.clone()),
+                };
+                if !completion.save(&core.db).await {
+                    let queued = completion.queue(&core.db).await;
+                    let db = core.db.clone();
+                    core.tasks.spawn(async move {
+                        for delay in [0, 50, 250, 1000] {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            if queued {
+                                if reconcile(&db, Some(history_id)).await.is_ok() {
+                                    return;
+                                }
+                            } else if completion.save(&db).await || completion.queue(&db).await {
+                                return;
+                            }
+                        }
+                        if !queued {
+                            tracing::error!(%history_id, "history completion could not be saved or queued");
+                        }
+                    });
+                }
             }
             result
         }
@@ -533,6 +612,85 @@ async fn run_inner(
     let result = task.await.map_err(|_| ApiError::internal())?;
     drop(cancel_on_drop);
     result
+}
+
+struct Completion {
+    id: Uuid,
+    status: &'static str,
+    rows: Option<i64>,
+    elapsed: i64,
+    error: Option<String>,
+}
+
+impl Completion {
+    async fn queue(&self, db: &sqlx::PgPool) -> bool {
+        let insert = sqlx::query(
+            "INSERT INTO pending_history_completions(history_id,status,row_count,elapsed_ms,error)
+             VALUES ($1,$2,$3,$4,$5) ON CONFLICT (history_id) DO NOTHING",
+        )
+        .bind(self.id)
+        .bind(self.status)
+        .bind(self.rows)
+        .bind(self.elapsed)
+        .bind(&self.error)
+        .execute(db);
+        matches!(
+            tokio::time::timeout(Duration::from_secs(2), insert).await,
+            Ok(Ok(_))
+        )
+    }
+
+    async fn save(&self, db: &sqlx::PgPool) -> bool {
+        let update = sqlx::query(
+            "UPDATE query_history SET status=$2,row_count=$3,elapsed_ms=$4,error=$5
+             WHERE id=$1 AND status IN ('running','unknown',$2)",
+        )
+        .bind(self.id)
+        .bind(self.status)
+        .bind(self.rows)
+        .bind(self.elapsed)
+        .bind(&self.error)
+        .execute(db);
+        if matches!(tokio::time::timeout(Duration::from_secs(2), update).await, Ok(Ok(done)) if done.rows_affected() == 1)
+        {
+            return true;
+        }
+        tracing::warn!(history_id=%self.id, status=self.status, "history finalization unconfirmed");
+        false
+    }
+}
+
+/// Retry a bounded batch on maintenance, including attempts left by a
+/// previous process. Reconciliation never takes a target connection.
+pub async fn reconcile_history(db: &sqlx::PgPool) {
+    if reconcile(db, None).await.is_err() {
+        tracing::warn!("history reconciliation deferred");
+    }
+}
+
+async fn reconcile(db: &sqlx::PgPool, id: Option<Uuid>) -> Result<(), ()> {
+    // Remove the pending record only in the same statement that applied it.
+    // A prior UPDATE may have succeeded and lost its acknowledgement.
+    let repair = sqlx::query(
+        "WITH pending AS (
+            SELECT * FROM pending_history_completions
+            WHERE $1::uuid IS NULL OR history_id=$1
+            ORDER BY history_id LIMIT 100 FOR UPDATE SKIP LOCKED
+         ), repaired AS (
+            UPDATE query_history h SET status=p.status,row_count=p.row_count,
+                elapsed_ms=p.elapsed_ms,error=p.error
+            FROM pending p WHERE h.id=p.history_id AND h.status IN ('running','unknown',p.status)
+            RETURNING h.id
+         )
+         DELETE FROM pending_history_completions p USING repaired r WHERE p.history_id=r.id",
+    )
+    .bind(id)
+    .execute(db);
+    tokio::time::timeout(Duration::from_secs(2), repair)
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -544,6 +702,7 @@ async fn pipeline(
     query_id: Uuid,
     token: CancellationToken,
     (approved, agent): (bool, bool),
+    commit: &vda_connectors::CommitState,
     mode: Mode,
 ) -> Result<QueryResult, ApiError> {
     match analysis.verdict {
@@ -571,7 +730,7 @@ async fn pipeline(
         .ok_or_else(ApiError::internal)?;
     let pools = core.pools.get(core, c, policy).await?;
     if !matches!(mode, Mode::Run) {
-        return write_with_effect(c, policy, analysis, query_id, token, &pools, mode).await;
+        return write_with_effect(c, policy, analysis, query_id, token, &pools, mode, commit).await;
     }
     // An agent's query runs as the cluster's agent login when one is set, and
     // only while the database itself is verified to allow no more than the
@@ -636,7 +795,7 @@ async fn pipeline(
     let mut result = if read {
         pool.execute_read(&sql, &limits, token).await?
     } else {
-        pool.execute_write(&sql, &limits, policy.max_affected_rows, token)
+        pool.execute_write_tracked(&sql, &limits, policy.max_affected_rows, token, commit)
             .await?
     };
     drop(permit);
@@ -664,6 +823,7 @@ async fn pipeline(
 /// A dry run or a bound write. Both change data in a transaction on the
 /// cluster's own login on the primary: the agent login is read-only, and a
 /// replica cannot write.
+#[allow(clippy::too_many_arguments)]
 async fn write_with_effect(
     c: &ClusterRecord,
     policy: &Policy,
@@ -672,6 +832,7 @@ async fn write_with_effect(
     token: CancellationToken,
     pools: &crate::pools::ClusterPools,
     mode: Mode,
+    commit: &vda_connectors::CommitState,
 ) -> Result<QueryResult, ApiError> {
     if analysis.is_read_only() {
         return Err(ApiError::validation(
@@ -728,12 +889,13 @@ async fn write_with_effect(
         Mode::Bound(expected) => {
             let result = pools
                 .primary
-                .execute_bound_write(
+                .execute_bound_write_tracked(
                     write_sql(&sql, plan.as_ref()),
                     &expected,
                     &limits,
                     policy.max_affected_rows,
                     token,
+                    commit,
                 )
                 .await?;
             (result, None)

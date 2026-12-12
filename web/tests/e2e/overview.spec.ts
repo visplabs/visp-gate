@@ -22,7 +22,7 @@ test('the gate tiles say their window, and each number is the list it opens', as
   await expect(tiles.nth(0)).toContainText('Allowed');
   await expect(tiles.nth(0)).toContainText('24 h');
   await expect(tiles.nth(0)).toContainText('28');
-  await expect(tiles.nth(0)).toContainText('let through, and did not fail');
+  await expect(tiles.nth(0)).toContainText('completed successfully');
   await expect(tiles.nth(1)).toContainText('Held');
   await expect(tiles.nth(1)).toContainText('Now');
   await expect(tiles.nth(1)).toContainText('7');
@@ -34,17 +34,15 @@ test('the gate tiles say their window, and each number is the list it opens', as
   // No masked count comes from the API, so there is no Masked tile.
   await expect(gate(page).getByText('Masked')).toHaveCount(0);
   await expect(
-    gate(page).getByRole('img', { name: /28 let through and did not fail/ }),
+    gate(page).getByRole('img', { name: /28 completed successfully/ }),
   ).toBeVisible();
   // Allowed opens the list of its 28 statements.
   await tiles.nth(0).click();
-  await expect(page).toHaveURL(/\/history\?status=ok$/);
-  await expect(page.locator('.loaded-note')).toContainText(
-    '28 matching of 28 loaded',
-  );
+  await expect(page).toHaveURL(/\/history\?status=ok&window=24h$/);
+  await expect(page.locator('.loaded-note')).toContainText('28 loaded');
   await page.goBack();
   await gate(page).getByRole('link').nth(2).click();
-  await expect(page).toHaveURL(/\/history\?status=blocked$/);
+  await expect(page).toHaveURL(/\/history\?status=blocked&window=24h$/);
   await page.goBack();
   await gate(page).getByRole('link').nth(1).click();
   await expect(page).toHaveURL(/\/approvals$/);
@@ -89,9 +87,7 @@ test('needs you ranks reviews, caps them, and keeps database health apart', asyn
   const list = needs(page);
   await expect(list).toContainText('7 to review');
   await expect(list.locator('.ov-review')).toHaveCount(5);
-  await expect(
-    list.getByRole('link', { name: 'Review', exact: true }),
-  ).toHaveCount(5);
+  await expect(list.getByRole('link', { name: /^Review / })).toHaveCount(5);
   // An agent's request says so, and for whom.
   await expect(
     list.locator('.actor-badge[data-actor="agent"]').first(),
@@ -105,10 +101,10 @@ test('needs you ranks reviews, caps them, and keeps database health apart', asyn
   await expect(health).toContainText('Connection timed out');
   await expect(health).toContainText('warehouse-prod');
   await list.getByRole('link', { name: 'See all 7 in Approvals' }).click();
-  await expect(page).toHaveURL(/\/approvals$/);
+  await expect(page).toHaveURL(/\/approvals\?reviewable=true$/);
   await page.goBack();
   await needs(page)
-    .getByRole('link', { name: 'Review', exact: true })
+    .getByRole('link', { name: /^Review / })
     .first()
     .click();
   await expect(page).toHaveURL(/\/approvals\?id=.+&tab=all$/);
@@ -178,7 +174,7 @@ test('a new workspace starts with setup and calm zeros', async ({ page }) => {
   await expect(gate(page)).toContainText(
     'No statement reached the gate in 24 hours',
   );
-  await expect(gate(page)).toContainText('Nothing ran in 24 hours');
+  await expect(gate(page)).toContainText('Nothing completed in 24 hours');
   await expect(gate(page)).toContainText('Nobody is waiting for a review');
   await expect(gate(page)).toContainText('Nothing blocked in 24 hours');
   await expect(gate(page).getByRole('img')).toHaveCount(0);

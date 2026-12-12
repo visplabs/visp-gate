@@ -148,6 +148,8 @@ export function createApprovals(context: {
     analysis: ReturnType<typeof analyzeDemo>,
     result?: QueryResult,
     error?: string | null,
+    approvalId?: string,
+    kind?: 'preview' | 'execution',
   ) => void;
   result: (cluster: Cluster, sql: string, query_id: string) => QueryResult;
   /** Whether an agent that the agents list knows is active (not paused). */
@@ -516,6 +518,7 @@ export function createApprovals(context: {
         analysis,
         undefined,
         approval.error,
+        approval.id,
       );
       audit('approval.failed', 'approval', approval.id, { code: 'upstream' });
       fail('upstream', approval.error, 502);
@@ -535,6 +538,8 @@ export function createApprovals(context: {
       'ok',
       approval.analysis,
       approval.result,
+      null,
+      approval.id,
     );
     audit('approval.executed', 'approval', approval.id, {
       affected_rows: approval.result.affected_rows,
@@ -546,13 +551,48 @@ export function createApprovals(context: {
   async function list(actor: User, query: URLSearchParams) {
     await ready;
     for (const approval of state.approvals) expire(approval);
-    return state.approvals.filter(
+    const needle = query.get('q')?.toLowerCase() ?? '';
+    const visibleRows = state.approvals.filter(
       (a) =>
         visible(a, actor) &&
-        (!query.get('status') || a.status === query.get('status')) &&
         (!query.get('cluster_id') ||
           a.cluster_id === query.get('cluster_id')) &&
-        (query.get('mine') !== 'true' || a.requester.id === actor.id),
+        [a.reason, a.sql, a.requester.name, a.agent?.name]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+          .includes(needle),
+    );
+    const mine = (a: Approval) => a.requester.id === actor.id;
+    const reviewable = (a: Approval) => a.status === 'pending' && !mine(a);
+    return {
+      counts: {
+        all: visibleRows.length,
+        mine: visibleRows.filter(mine).length,
+        pending: visibleRows.filter((a) => a.status === 'pending').length,
+        approved: visibleRows.filter((a) => a.status === 'approved').length,
+        reviewable: visibleRows.filter(reviewable).length,
+      },
+      items: visibleRows.filter(
+        (a) =>
+          (!query.get('status') || a.status === query.get('status')) &&
+          (query.get('mine') !== 'true' || mine(a)) &&
+          (query.get('reviewable') !== 'true' || reviewable(a)),
+      ),
+    };
+  }
+  function recordPreview(actor: User, cluster: Cluster, approval: Approval) {
+    if (!approval.preview?.supported) return;
+    context.history(
+      actor,
+      cluster,
+      approval.sql,
+      'ok',
+      approval.analysis,
+      undefined,
+      null,
+      approval.id,
+      'preview',
     );
   }
   async function route(
@@ -614,6 +654,7 @@ export function createApprovals(context: {
         expires_at: new Date(Date.now() + 86400000).toISOString(),
       };
       state.approvals.unshift(approval);
+      recordPreview(actor, cluster, approval);
       audit('approval.create', 'approval', approval.id, {});
       return approval;
     }
@@ -652,6 +693,7 @@ export function createApprovals(context: {
       }
       await context.wait();
       approval.preview = previewWrite(approval.sql, cluster, policy(cluster));
+      recordPreview(actor, cluster, approval);
       audit('approval.preview', 'approval', approval.id, {
         affected_rows: approval.preview.affected_rows,
         bound_to: approval.preview.bound_to,

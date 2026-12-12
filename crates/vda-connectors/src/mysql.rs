@@ -294,7 +294,7 @@ pub(crate) async fn execute(
     pool: &MySqlPool,
     sql: &str,
     limits: &ExecLimits,
-    write_cap: Option<u64>,
+    write_cap: Option<(u64, &crate::CommitState)>,
     token: CancellationToken,
 ) -> Result<QueryResult, ConnectorError> {
     let start = Instant::now();
@@ -326,7 +326,7 @@ pub(crate) async fn execute(
             }
         });
         setup(&mut connection, limits, write_cap.is_some()).await?;
-        let result = if let Some(cap) = write_cap {
+        let result = if let Some((cap, _)) = write_cap {
             write(&mut connection, sql, cap).await
         } else {
             read(&mut connection, sql, limits).await
@@ -334,15 +334,11 @@ pub(crate) async fn execute(
         match result {
             Ok(result) if result.truncated && write_cap.is_none() => Ok(result),
             Ok(result) => {
-                command(
-                    &mut connection,
-                    if write_cap.is_some() {
-                        "COMMIT"
-                    } else {
-                        "ROLLBACK"
-                    },
-                )
-                .await?;
+                if let Some((_, commit)) = write_cap {
+                    commit.send(connection.execute("COMMIT")).await?;
+                } else {
+                    command(&mut connection, "ROLLBACK").await?;
+                }
                 finish(&mut connection, sql, write_cap.is_some());
                 Ok(result)
             }
@@ -355,6 +351,7 @@ pub(crate) async fn execute(
         }
     };
     let result = cancel::race(operation, &token, timeout.saturating_sub(start.elapsed())).await;
+    let result = cancel::classify(result, write_cap.map(|(_, state)| state));
     if matches!(
         result,
         Err(ConnectorError::Cancelled | ConnectorError::Timeout)

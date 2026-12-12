@@ -15,7 +15,7 @@ import {
   Skeleton,
   EnvBadge,
 } from '../../components/ui';
-import { DateRange, inDateRange } from '../../components/ui/date-range';
+import { DateRange } from '../../components/ui/date-range';
 import { RelativeTime } from '../../components/ui/time';
 import { csvCell, download } from '../../lib/utils';
 import { dayLabel, statementSummary } from '../../lib/activity';
@@ -109,6 +109,13 @@ export function HistoryTable({
                         id={`history-expanded-${entry.id}`}
                       >
                         <pre>{entry.sql}</pre>
+                        {entry.approval_id && (
+                          <Link
+                            to={`/approvals?id=${entry.approval_id}&tab=all`}
+                          >
+                            Approval {entry.approval_id}
+                          </Link>
+                        )}
                         {entry.error && (
                           <p className="error-text">{entry.error}</p>
                         )}
@@ -143,6 +150,15 @@ export function HistoryTable({
                   </td>
                   {showUser && <td className="muted">{entry.user_email}</td>}
                   <td>
+                    {entry.execution_kind === 'preview' ? (
+                      <strong>
+                        {entry.status === 'ok'
+                          ? 'Preview (rolled back)'
+                          : 'Preview'}
+                      </strong>
+                    ) : entry.execution_kind === 'execution' ? (
+                      <small>Execution</small>
+                    ) : null}
                     <Badge
                       variant="verdict"
                       tone={
@@ -205,10 +221,21 @@ export function HistoryPage() {
     actor = searchParams.get('user_id') ?? 'all',
     from = searchParams.get('from') ?? '',
     to = searchParams.get('to') ?? '';
+  const windowFilter = searchParams.get('window');
+  const filtered = !!(
+    from ||
+    to ||
+    windowFilter ||
+    cluster !== 'all' ||
+    status !== 'all' ||
+    actor !== 'all' ||
+    searchParams.has('cursor')
+  );
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams);
     if (value === 'all' || !value) next.delete(key);
     else next.set(key, value);
+    if (key === 'from' || key === 'to') next.delete('window');
     next.delete('cursor');
     next.delete('entry');
     setSearchParams(next, { replace: true });
@@ -222,12 +249,16 @@ export function HistoryPage() {
       user?.org_role === 'admin',
     );
   const filter = {
+    from,
+    to,
+    window: windowFilter,
     cluster_id: cluster === 'all' ? undefined : cluster,
     status: status === 'all' ? undefined : status,
     user_id: actor === 'all' ? undefined : actor,
   };
   const query = useInfiniteQuery({
     queryKey: ['api', 'history', filter, searchParams.get('cursor')],
+    staleTime: 0,
     queryFn: ({ pageParam, signal }) =>
       request<{ items: HistoryEntry[]; next_cursor: string | null }>(
         `/history${params({ ...filter, limit: 50, cursor: pageParam })}`,
@@ -236,14 +267,10 @@ export function HistoryPage() {
     initialPageParam: searchParams.get('cursor') as string | null,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
-  const loaded = useMemo(
-      () => query.data?.pages.flatMap((page) => page.items) ?? [],
-      [query.data],
-    ),
-    items = useMemo(
-      () => loaded.filter((entry) => inDateRange(entry.created_at, from, to)),
-      [loaded, from, to],
-    );
+  const items = useMemo(
+    () => query.data?.pages.flatMap((page) => page.items) ?? [],
+    [query.data],
+  );
   const entryLinks = useMemo(
     () =>
       Object.fromEntries(
@@ -270,6 +297,8 @@ export function HistoryPage() {
           'user',
           'sql',
           'status',
+          'execution_kind',
+          'approval_id',
           'rows',
           'duration_ms',
           'created_at',
@@ -283,6 +312,8 @@ export function HistoryPage() {
             entry.user_email,
             entry.sql,
             entry.status,
+            entry.execution_kind,
+            entry.approval_id,
             entry.row_count,
             entry.elapsed_ms,
             entry.created_at,
@@ -298,7 +329,10 @@ export function HistoryPage() {
       <div className="page-heading">
         <div>
           <h1>Query history</h1>
-          <p>Every execution, including blocked and cancelled queries.</p>
+          <p>
+            Query attempts and previews, including blocked and cancelled
+            queries.
+          </p>
         </div>
         <Button disabled={!items.length} onClick={exportRows}>
           Export loaded rows as CSV
@@ -361,6 +395,7 @@ export function HistoryPage() {
               if (range[key]) next.set(key, range[key]);
               else next.delete(key);
             }
+            next.delete('window');
             next.delete('cursor');
             next.delete('entry');
             setSearchParams(next, { replace: true });
@@ -370,27 +405,41 @@ export function HistoryPage() {
           onFrom={(value) => update('from', value)}
           onTo={(value) => update('to', value)}
         />
+        {filtered && (
+          <Button
+            onClick={() => {
+              setSearchParams({}, { replace: true });
+            }}
+          >
+            Clear filters
+          </Button>
+        )}
       </div>
       <p className="loaded-note" role="status">
-        UTC date range ·{' '}
+        {windowFilter === '24h' ? 'Last 24 hours' : 'UTC date range'} ·{' '}
         {query.isPending
           ? 'Loading queries…'
           : !query.data
             ? 'Count unavailable.'
-            : `${items.length} matching of ${loaded.length} loaded queries. Load more to include older rows.`}
+            : `${items.length} loaded queries.${query.hasNextPage ? ' More available.' : ''}`}
       </p>
       {searchParams.get('entry') &&
-        !loaded.some((entry) => entry.id === searchParams.get('entry')) &&
+        !items.some((entry) => entry.id === searchParams.get('entry')) &&
         !query.isPending && (
           <p className="callout warning">
-            This linked query is not in the loaded rows. Load more, or clear
-            filters.
+            This linked query is outside the loaded rows.
+            {query.hasNextPage && ' Load more to see older queries.'}
           </p>
         )}
       {query.isPending ? (
         <Skeleton />
-      ) : query.error ? (
+      ) : query.error && !query.isFetchNextPageError ? (
         <ErrorPanel error={query.error} retry={() => void query.refetch()} />
+      ) : !items.length && filtered ? (
+        <Empty
+          title="No matching queries"
+          description="Change or clear the filters to see more queries."
+        />
       ) : (
         <HistoryTable
           clusters={clusters.data?.items ?? []}
@@ -407,7 +456,7 @@ export function HistoryPage() {
           retry={() => void query.fetchNextPage()}
         />
       )}
-      {query.hasNextPage && (
+      {query.hasNextPage && !query.isFetchNextPageError && (
         <Button
           disabled={query.isFetchingNextPage}
           onClick={() => void query.fetchNextPage()}

@@ -4,9 +4,58 @@ use sqlx::{pool::PoolConnection, Connection, Database};
 use std::{
     future::Future,
     ops::{Deref, DerefMut},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+
+/// Per-write state shared by the driver and its caller's absolute deadline.
+#[derive(Debug, Default)]
+pub struct CommitState(AtomicBool);
+
+impl CommitState {
+    /// Dropping the operation while awaiting COMMIT loses its acknowledgement.
+    pub fn interrupted(&self, error: ConnectorError) -> ConnectorError {
+        if self.0.load(Ordering::Relaxed) {
+            ConnectorError::OutcomeUnknown
+        } else {
+            error
+        }
+    }
+
+    pub(crate) async fn send<T>(
+        &self,
+        command: impl Future<Output = Result<T, sqlx::Error>>,
+    ) -> Result<(), ConnectorError> {
+        self.0.store(true, Ordering::Relaxed);
+        let result = command.await;
+        self.0.store(false, Ordering::Relaxed);
+        match result {
+            Ok(_) => Ok(()),
+            // Only classify explicit rejections as definite. A transport
+            // error, interruption, or ambiguous server error proves nothing.
+            Err(sqlx::Error::Database(db))
+                if db.code().is_some_and(|code| {
+                    code.starts_with("23") // integrity constraints
+                    || matches!(code.as_ref(), "40000" | "40001" | "40002" | "40P01" | "P0001")
+                }) =>
+            {
+                Err(error(sqlx::Error::Database(db)))
+            }
+            Err(_) => Err(ConnectorError::OutcomeUnknown),
+        }
+    }
+}
+
+pub(crate) fn classify<T>(
+    result: Result<T, ConnectorError>,
+    commit: Option<&CommitState>,
+) -> Result<T, ConnectorError> {
+    match commit {
+        Some(state) => result.map_err(|e| state.interrupted(e)),
+        None => result,
+    }
+}
 
 /// An unfinished operation must never return a connection to the pool.
 pub(crate) struct GuardedConnection<DB: Database> {
@@ -201,6 +250,60 @@ mod tests {
             Err(ConnectorError::Timeout)
         ));
     }
+    #[tokio::test]
+    async fn interruption_only_becomes_unknown_during_commit() {
+        for cancel in [false, true] {
+            let token = CancellationToken::new();
+            let commit = CommitState::default();
+            let pending = commit.send(async {
+                if cancel {
+                    token.cancel();
+                }
+                std::future::pending::<Result<(), sqlx::Error>>().await
+            });
+            let result = race(pending, &token, Duration::from_millis(10)).await;
+            assert!(matches!(
+                classify(result, Some(&commit)),
+                Err(ConnectorError::OutcomeUnknown)
+            ));
+        }
+        let commit = CommitState::default();
+        assert!(matches!(
+            commit.interrupted(ConnectorError::Timeout),
+            ConnectorError::Timeout
+        ));
+        let pending = commit.send(std::future::pending::<Result<(), sqlx::Error>>());
+        assert!(tokio::time::timeout(Duration::from_millis(5), pending)
+            .await
+            .is_err());
+        assert!(matches!(
+            commit.interrupted(ConnectorError::Timeout),
+            ConnectorError::OutcomeUnknown
+        ));
+    }
+
+    #[tokio::test]
+    async fn lost_commit_reply_is_unknown_but_acknowledgement_is_final() {
+        for failure in [
+            sqlx::Error::Io(std::io::ErrorKind::UnexpectedEof.into()),
+            sqlx::Error::Protocol("truncated reply".into()),
+        ] {
+            let commit = CommitState::default();
+            assert!(matches!(
+                commit.send(async { Err::<(), _>(failure) }).await,
+                Err(ConnectorError::OutcomeUnknown)
+            ));
+        }
+        let token = CancellationToken::new();
+        let commit = CommitState::default();
+        let ack = commit.send(async {
+            token.cancel();
+            Ok(())
+        });
+        let result = race(ack, &token, Duration::from_secs(1)).await;
+        assert!(classify(result, Some(&commit)).is_ok());
+    }
+
     #[tokio::test]
     async fn stalled_or_failed_resets_never_return_connections() {
         let stalled = deadline(std::future::pending(), Duration::from_millis(1)).await;
