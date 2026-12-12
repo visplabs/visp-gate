@@ -549,15 +549,21 @@ export const Results = memo(function Results({
         {submittedSql !== result.executed_sql && (
           <>
             <h3>Submitted SQL</h3>
-            <pre className="sql-preview-block" tabIndex={0}>
-              {submittedSql}
-            </pre>
+            <textarea
+              className="sql-preview-block"
+              aria-label="Submitted SQL"
+              value={submittedSql}
+              readOnly
+            />
             <h3>Executed by the gateway</h3>
           </>
         )}
-        <pre className="sql-preview-block" tabIndex={0}>
-          {result.executed_sql}
-        </pre>
+        <textarea
+          className="sql-preview-block"
+          aria-label="Executed SQL"
+          value={result.executed_sql}
+          readOnly
+        />
       </Modal>
       {result.affected_rows !== null && (
         <div className="callout success">

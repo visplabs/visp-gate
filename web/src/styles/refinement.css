@@ -866,6 +866,11 @@ td.numeric {
   border-radius: 7px;
   padding: 12px;
 }
+textarea.sql-preview-block {
+  font-family: var(--font-mono);
+  field-sizing: content;
+  min-height: 4rem;
+}
 .day-heading th {
   padding-top: 24px;
   height: 48px;

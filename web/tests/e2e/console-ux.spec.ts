@@ -50,8 +50,15 @@ test('the last submission owns its SQL, time, rows and export across edits and t
   expect(time).toBeTruthy();
   await page.getByRole('button', { name: 'View executed SQL' }).click();
   const dialog = page.getByRole('dialog', { name: 'Executed SQL' });
-  await expect(dialog.locator('pre').first()).toHaveText('SELECT 1');
-  await expect(dialog.locator('pre').last()).toContainText(/LIMIT 1001/i);
+  const submitted = dialog.getByRole('textbox', { name: 'Submitted SQL' });
+  const executed = dialog.getByRole('textbox', { name: 'Executed SQL' });
+  await expect(submitted).toHaveValue('SELECT 1');
+  await expect(executed).toHaveValue(/LIMIT 1001/i);
+  await expect(submitted).not.toBeEditable();
+  await expect(executed).not.toBeEditable();
+  await submitted.focus();
+  await page.keyboard.press('Tab');
+  await expect(executed).toBeFocused();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Export previous results' }).click();
   const download = page.waitForEvent('download');
