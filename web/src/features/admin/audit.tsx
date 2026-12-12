@@ -20,7 +20,7 @@ import {
   EnvBadge,
   Badge,
 } from '../../components/ui';
-import { DateRange, inDateRange } from '../../components/ui/date-range';
+import { DateRange } from '../../components/ui/date-range';
 import { RelativeTime } from '../../components/ui/time';
 import { csvCell, download, formatTime, message } from '../../lib/utils';
 import { dayLabel } from '../../lib/activity';
@@ -37,6 +37,13 @@ export function AuditPage() {
     actor = searchParams.get('actor_id') ?? 'all',
     from = searchParams.get('from') ?? '',
     to = searchParams.get('to') ?? '';
+  const filtered = !!(
+    from ||
+    to ||
+    action ||
+    actor !== 'all' ||
+    searchParams.has('cursor')
+  );
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams);
     if (value === 'all' || !value) next.delete(key);
@@ -63,10 +70,18 @@ export function AuditPage() {
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
   const sentinel = useRef<HTMLDivElement>(null);
   const query = useInfiniteQuery({
-    queryKey: ['api', 'audit', action, actor, searchParams.get('cursor')],
+    queryKey: [
+      'api',
+      'audit',
+      action,
+      actor,
+      from,
+      to,
+      searchParams.get('cursor'),
+    ],
     queryFn: ({ pageParam, signal }) =>
       request<{ items: AuditEvent[]; next_cursor: string | null }>(
-        `/audit${params({ action, actor_id: actor === 'all' ? undefined : actor, limit: 50, cursor: pageParam })}`,
+        `/audit${params({ from, to, action, actor_id: actor === 'all' ? undefined : actor, limit: 50, cursor: pageParam })}`,
         { signal },
       ),
     initialPageParam: searchParams.get('cursor') as string | null,
@@ -96,14 +111,10 @@ export function AuditPage() {
     observer.observe(element);
     return () => observer.disconnect();
   }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
-  const loaded = useMemo(
-      () => query.data?.pages.flatMap((page) => page.items) ?? [],
-      [query.data],
-    ),
-    items = useMemo(
-      () => loaded.filter((event) => inDateRange(event.created_at, from, to)),
-      [loaded, from, to],
-    );
+  const items = useMemo(
+    () => query.data?.pages.flatMap((page) => page.items) ?? [],
+    [query.data],
+  );
   const eventLinks = useMemo(
     () =>
       Object.fromEntries(
@@ -211,6 +222,16 @@ export function AuditPage() {
           onFrom={(value) => update('from', value)}
           onTo={(value) => update('to', value)}
         />
+        {filtered && (
+          <Button
+            onClick={() => {
+              setActionInput('');
+              setSearchParams({}, { replace: true });
+            }}
+          >
+            Clear filters
+          </Button>
+        )}
       </div>
       <p className="loaded-note" role="status">
         UTC date range ·{' '}
@@ -218,18 +239,19 @@ export function AuditPage() {
           ? 'Loading events…'
           : !query.data
             ? 'Count unavailable.'
-            : `${items.length} matching of ${loaded.length} loaded events. Export includes these rows only.`}
+            : `${items.length} loaded events.${query.hasNextPage ? ' More available.' : ''}`}
       </p>
       {query.isPending ? (
         <Skeleton />
-      ) : query.error ? (
+      ) : query.error && !query.isFetchNextPageError ? (
         <ErrorPanel error={query.error} retry={() => void query.refetch()} />
       ) : items.length === 0 ? (
         <Empty
-          title="No matching audit events"
-          description="Clear the filters to see more activity."
-          action={
-            <Button onClick={() => setSearchParams({})}>Clear filters</Button>
+          title={filtered ? 'No matching audit events' : 'No audit events yet'}
+          description={
+            filtered
+              ? 'Change or clear the filters to see more activity.'
+              : 'New activity will appear here.'
           }
         />
       ) : (
@@ -322,7 +344,7 @@ export function AuditPage() {
         />
       )}
       <div ref={sentinel}>
-        {query.hasNextPage && (
+        {query.hasNextPage && !query.isFetchNextPageError && (
           <Button
             disabled={query.isFetchingNextPage}
             onClick={() => void query.fetchNextPage()}

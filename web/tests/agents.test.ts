@@ -448,16 +448,11 @@ describe('the mock tells the truth about agents', () => {
   });
   it('counts the overview as the server does: the last 24 hours', async () => {
     const { api } = await signIn();
-    const overview = await api<{
-      queries_24h: number;
-      blocked_24h: number;
-      errors_24h: number;
-    }>('/overview');
-    const ok = await api<{ items: unknown[] }>('/history?status=ok&limit=200');
-    // In the demo the Allowed tile and the list it opens agree.
-    expect(
-      overview.queries_24h - overview.blocked_24h - overview.errors_24h,
-    ).toBe(ok.items.length);
+    const overview = await api<{ ok_24h: number }>('/overview');
+    const ok = await api<{ items: unknown[] }>(
+      '/history?status=ok&window=24h&limit=200',
+    );
+    expect(overview.ok_24h).toBe(ok.items.length);
   });
 });
 

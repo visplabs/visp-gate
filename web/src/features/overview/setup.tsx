@@ -112,6 +112,7 @@ export function SetupChecklist() {
       className="ov-setup"
       aria-label="Workspace setup"
       data-all={all || undefined}
+      data-compact={done === steps.length - 1 || undefined}
     >
       <header className="ov-setup-head">
         <div>
@@ -173,8 +174,6 @@ export function SetupChecklist() {
           );
         })}
       </ol>
-      {/* On a phone only the next step shows, so that setup does not fill
-          the first screen; this shows the others. */}
       <button
         type="button"
         className="ov-setup-all"

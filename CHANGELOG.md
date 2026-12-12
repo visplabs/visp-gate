@@ -7,6 +7,41 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
+### Fixed
+
+- A confirmed database commit keeps its successful result when a History
+  update fails. The gateway retries metadata writes without replaying SQL.
+  If the database stops responding during commit, the result can be
+  `outcome_unknown`. Check the target before requesting the change again.
+- Overview counts now match History visibility and the rolling 24-hour
+  window. Cancelled, running and unknown attempts no longer count as
+  completed. Unchecked databases no longer receive an all-clear.
+- Review queues rank eligible requests by risk and expiry before paging.
+  Approval searches and UTC date filters in History and Audit cover all
+  matching records. Filtered empty states offer a way to clear filters.
+- Editing SQL labels the previous result and its export. Cancelling a read
+  no longer prompts a SQL correction.
+
+### Added
+
+- History, recent activity and CSV distinguish rolled-back previews from
+  execution attempts and link related attempts by approval ID.
+- Overview links directly to urgent work. The setup checklist collapses
+  near completion. History and Audit reflow on narrow screens.
+- The Helm chart defaults to ClientIP affinity and adds credential-based
+  routing for ingress-nginx when enabled. Review the routing settings in
+  [Deployment](docs/DEPLOYMENT.md) before upgrading. Cancellation and
+  held results still depend on the original process being available.
+
+### Upgrade
+
+- The server applies migration `0014_execution_metadata.sql` at startup.
+  Earlier History rows keep null execution metadata. The new
+  `pending_history_completions` table holds deferred History updates.
+  A full metadata outage can still prevent durable recording.
+
 ## [0.2.4] - 2026-12-06
 
 ### Security
@@ -282,7 +317,8 @@ First public release.
 - A single Rust binary with the React console embedded, a PostgreSQL metadata
   store, a distroless Docker image and a Helm chart.
 
-[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/visplabs/visp-gate/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/visplabs/visp-gate/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/visplabs/visp-gate/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/visplabs/visp-gate/compare/v0.2.1...v0.2.2

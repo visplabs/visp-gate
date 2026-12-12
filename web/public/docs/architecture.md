@@ -135,7 +135,9 @@ Built to `web/dist`, embedded into the server binary with `rust-embed`.
   status pending|approved|rejected|executing|executed|failed|expired,
   reviewer_id, review_note,
   result jsonb, timestamps)
-- `query_history` (id, cluster_id, user_id, sql, verdict,
+- `pending_history_completions` (history_id, status, row_count, elapsed_ms, error)
+  — metadata updates to retry after a failed History write
+- `query_history` (id, cluster_id, user_id, sql, verdict, execution_kind, approval_id,
   status running|unknown|ok|blocked|error|cancelled,
   row_count, elapsed_ms, error, created_at)
 - `health_checks` (cluster_id, status, latency_ms, server_version, is_replica,

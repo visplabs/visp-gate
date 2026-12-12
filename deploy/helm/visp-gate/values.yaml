@@ -1,7 +1,7 @@
 replicaCount: 2
 image:
   repository: ghcr.io/visplabs/visp-gate
-  tag: '0.2.4'
+  tag: '0.3.0'
   pullPolicy: IfNotPresent
 existingSecret: visp-gate-secrets
 # Required keys: database-url, master-key. Optional bootstrap keys below.
@@ -38,9 +38,15 @@ resources:
   limits: {cpu: '2', memory: 512Mi}
 service:
   port: 8080
+  # Direct Service clients with stable source addresses. Use None to disable.
+  sessionAffinity: ClientIP
+  affinityTimeoutSeconds: 10800
 ingress:
   enabled: false
   className: nginx
+  # For ingress-nginx routing to pod endpoints. Disable for other controllers
+  # or when supplying your own affinity annotations.
+  hashByCredentials: true
   host: visp-gate.example.com
   annotations: {}
   tlsSecretName: visp-gate-tls

@@ -127,6 +127,7 @@ async fn open(
     if actor.agent.is_some() && dialect(&c) == vda_guard::Dialect::Postgres {
         check_agent_reads(state, actor, c.id, &sql, &reason, ip).await?;
     }
+    let id = Uuid::new_v4();
     // The dry run: the write runs and is rolled back. A write that fails here
     // would fail when it runs, so it is not stored. An agent's write is not
     // tried now: nothing an agent sends runs before a person looks at it. A
@@ -137,7 +138,7 @@ async fn open(
         None
     } else {
         Some(
-            vda_core::query::dry_run(
+            vda_core::query::dry_run_for_approval(
                 &state.core,
                 actor,
                 c.id,
@@ -147,12 +148,12 @@ async fn open(
                     task: None,
                 },
                 ip,
+                Some(id),
             )
             .await?,
         )
     };
     let binding = preview.as_ref().and_then(|preview| preview.binding.clone());
-    let id = Uuid::new_v4();
     let owner = db::user(&state.db, actor.user_id).await?;
     let agent = match &actor.agent {
         Some(scope) => {
@@ -293,6 +294,9 @@ pub struct ApprovalFilters {
     cluster_id: Option<Uuid>,
     #[serde(default)]
     mine: bool,
+    #[serde(default)]
+    reviewable: bool,
+    q: Option<String>,
     limit: Option<i64>,
     cursor: Option<String>,
 }
@@ -306,6 +310,11 @@ const STATUSES: [&str; 8] = [
     "expired",
     "withdrawn",
 ];
+pub(crate) const LIST_VISIBLE: &str = "(viewer.org_role='admin' OR a.requester_id=$1 OR EXISTS(
+            SELECT 1 FROM grants g WHERE g.user_id=$1 AND g.level='admin'
+            AND (g.expires_at IS NULL OR g.expires_at>now())
+            AND ((g.scope='cluster' AND g.scope_id=c.id) OR (g.scope='project' AND g.scope_id=c.project_id))))";
+
 /// List accessible approval requests; expiration is also enforced without a scheduler.
 pub async fn list(
     State(state): State<AppState>,
@@ -324,10 +333,28 @@ pub async fn list(
     if !(1..=100).contains(&limit) {
         return Err(ApiError::validation("Limit must be 1..=100"));
     }
+    // Review queues use (risk, expiry, id). Other lists retain their
+    // existing descending (creation, id) cursor.
+    let ranked = filters.reviewable;
+    let mut priority = 0_i32;
     let cursor = filters
         .cursor
         .as_deref()
-        .map(db::cursor::Cursor::decode)
+        .map(|value| {
+            let key = if ranked {
+                let (rank, key) = value
+                    .split_once('.')
+                    .ok_or_else(|| ApiError::validation("Invalid cursor"))?;
+                priority = match rank.as_bytes() {
+                    [digit @ b'0'..=b'3'] => i32::from(digit - b'0'),
+                    _ => return Err(ApiError::validation("Invalid cursor")),
+                };
+                key
+            } else {
+                value
+            };
+            db::cursor::Cursor::decode(key)
+        })
         .transpose()?;
     // The list is light: rows of a preview and the receipt are on the request.
     let projection = APPROVAL_SQL
@@ -338,16 +365,41 @@ pub async fn list(
         .replace("'result',a.result", "'result',NULL")
         .replace("'preview',a.preview", "'preview',NULL")
         .replace("'receipt',a.receipt", "'receipt',NULL");
-    let sql = format!("{projection} JOIN users viewer ON viewer.id=$1
-        WHERE (viewer.org_role='admin' OR a.requester_id=$1 OR EXISTS(
-            SELECT 1 FROM grants g WHERE g.user_id=$1 AND g.level='admin'
-            AND (g.expires_at IS NULL OR g.expires_at>now())
-            AND ((g.scope='cluster' AND g.scope_id=c.id) OR (g.scope='project' AND g.scope_id=c.project_id))))
-        AND ($2::text IS NULL OR a.status=$2) AND ($3::uuid IS NULL OR a.cluster_id=$3)
-        AND (NOT $4 OR a.requester_id=$1)
-        AND ($5::timestamptz IS NULL OR (a.created_at,a.id)<($5,$6))
-        ORDER BY a.created_at DESC,a.id DESC LIMIT $7");
-    let mut items: Vec<Value> = sqlx::query_scalar(&sql)
+    // Materialize only keys for counts and ordering. Fetch the light projection
+    // for the selected page, even when the filtered set spans many pages.
+    let (time, direction, op) = if ranked {
+        ("expires_at", "ASC", ">")
+    } else {
+        ("created_at", "DESC", "<")
+    };
+    let sql = format!("WITH visible AS (
+        SELECT a.id,a.status,a.requester_id,a.created_at,a.expires_at,
+            CASE WHEN $8 THEN CASE a.analysis->>'risk'
+                WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END
+                ELSE 0 END AS priority
+        FROM approvals a JOIN clusters c ON c.id=a.cluster_id
+        JOIN users viewer ON viewer.id=$1 JOIN users u ON u.id=a.requester_id
+        WHERE {LIST_VISIBLE}
+        AND ($3::uuid IS NULL OR a.cluster_id=$3)
+        AND (a.status <> 'pending' OR a.expires_at>now())
+        AND ($9::text IS NULL OR strpos(lower(concat_ws(' ',a.reason,a.sql,u.name,a.agent_name)),lower($9))>0)
+    ), totals AS (
+        SELECT jsonb_build_object('all',count(*),'mine',count(*) FILTER(WHERE requester_id=$1),
+            'pending',count(*) FILTER(WHERE status='pending'),
+            'approved',count(*) FILTER(WHERE status='approved'),
+            'reviewable',count(*) FILTER(WHERE status='pending' AND requester_id<>$1)) AS counts
+        FROM visible
+    ), batch AS (
+        SELECT id,priority,{time} AS sort_time FROM visible
+        WHERE ($2::text IS NULL OR status=$2) AND (NOT $4 OR requester_id=$1)
+        AND (NOT $8 OR (status='pending' AND requester_id<>$1))
+        AND ($5::timestamptz IS NULL OR (priority,{time},id) {op} ($10,$5,$6))
+        ORDER BY priority {direction},{time} {direction},id {direction} LIMIT $7
+    )
+    SELECT counts,rows.item,b.priority FROM totals LEFT JOIN batch b ON true
+    LEFT JOIN LATERAL ({projection} WHERE a.id=b.id) AS rows(item) ON true
+    ORDER BY b.priority {direction},b.sort_time {direction},b.id {direction}");
+    let rows: Vec<(Value, Option<Value>, Option<i32>)> = sqlx::query_as(&sql)
         .bind(user.id)
         .bind(filters.status)
         .bind(filters.cluster_id)
@@ -355,8 +407,14 @@ pub async fn list(
         .bind(cursor.as_ref().map(|c| c.created_at))
         .bind(cursor.as_ref().map(|c| c.id))
         .bind(limit + 1)
+        .bind(ranked)
+        .bind(filters.q)
+        .bind(priority)
         .fetch_all(&state.db)
         .await?;
+    let counts = rows.first().ok_or_else(ApiError::internal)?.0.clone();
+    let last_rank = rows.get(limit as usize - 1).and_then(|r| r.2);
+    let mut items: Vec<Value> = rows.into_iter().filter_map(|r| r.1).collect();
     // Bound SQL transfer to 8 KiB (2,000 maximum-width UTF-8 characters),
     // then truncate by Unicode characters independent of metadata DB encoding.
     use base64::Engine;
@@ -371,7 +429,28 @@ pub async fn list(
         item["sql"] = Value::String(sql.chars().take(2000).collect());
         item["sql_truncated"] = Value::Bool(truncated);
     }
-    Ok(Json(db::page(items, limit)?))
+    let next = if ranked && items.len() > limit as usize {
+        items.truncate(limit as usize);
+        let last = items.last().ok_or_else(ApiError::internal)?;
+        let key = db::cursor::Cursor {
+            created_at: serde_json::from_value(last["expires_at"].clone())
+                .map_err(|_| ApiError::internal())?,
+            id: serde_json::from_value(last["id"].clone()).map_err(|_| ApiError::internal())?,
+        };
+        Some(format!(
+            "{}.{}",
+            last_rank.ok_or_else(ApiError::internal)?,
+            key.encode()
+        ))
+    } else {
+        None
+    };
+    let mut page = db::page(items, limit)?;
+    if ranked {
+        page["next_cursor"] = json!(next);
+    }
+    page["counts"] = counts;
+    Ok(Json(page))
 }
 async fn visible(state: &AppState, user: &User, id: Uuid) -> Result<(Uuid, Uuid), ApiError> {
     let (cluster_id, requester): (Uuid, Uuid) =
@@ -447,6 +526,7 @@ pub async fn expire_due(state: &AppState, due: Due) -> Result<(), ApiError> {
 /// `outcome_unknown`: nobody knows whether the write ran. Like
 /// [`expire_due`], each request gets one audit row and one notice.
 pub async fn fail_abandoned(state: &AppState) -> Result<(), ApiError> {
+    vda_core::query::reconcile_history(&state.db).await;
     // The claim's own timeout plus five minutes, so a change of the policy
     // cannot retire a write that is still running.
     const ABANDONED: &str = "status='executing' AND
@@ -575,7 +655,7 @@ pub async fn preview(
             )));
         }
     }
-    let preview = vda_core::query::dry_run(
+    let preview = vda_core::query::dry_run_for_approval(
         &state.core,
         &user.actor(),
         cluster,
@@ -585,6 +665,7 @@ pub async fn preview(
             task: None,
         },
         ip.0,
+        Some(id),
     )
     .await?;
     let mut tx = state.db.begin().await?;
@@ -904,7 +985,7 @@ impl Execution {
                 "count"
             }
         });
-        let result = vda_core::query::run_approved_bound(
+        let result = vda_core::query::run_approved_for_request(
             &state.core,
             &requester.actor(),
             cluster,
@@ -916,75 +997,109 @@ impl Execution {
             ip,
             timeout_ms,
             expected,
+            Some(id),
         )
         .await;
-        let mut tx = state.db.begin().await?;
-        match result {
-            Ok(result) => {
-                let recorded = sqlx::query(
-                    "UPDATE approvals SET status='executed',result=$2,executed_at=now() WHERE id=$1 AND status='executing'",
-                )
-                .bind(id)
-                .bind(json!(result))
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-                    == 1;
-                let receipt = receipt(&state, &mut tx, id, &executor, bound_to).await?;
-                sqlx::query("UPDATE approvals SET receipt=$2 WHERE id=$1")
-                    .bind(id)
-                    .bind(&receipt)
-                    .execute(&mut *tx)
-                    .await?;
-                state
-                    .audit_details(
-                        &mut tx,
-                        &requester,
-                        "approval.executed",
-                        Some(id),
-                        ip,
-                        json!({
-                            "affected_rows": result.affected_rows,
-                            "receipt_digest": receipt.get("digest"),
-                        }),
+        // Retry only the metadata transaction. The executing -> terminal
+        // transition gates the receipt, audit and outbox even if the metadata
+        // database committed but its acknowledgement was lost.
+        let persist = async || {
+            let mut tx = state.db.begin().await?;
+            match &result {
+                Ok(result) => {
+                    let recorded = sqlx::query(
+                        "UPDATE approvals SET status='executed',result=$2,executed_at=now() WHERE id=$1 AND status='executing'",
                     )
-                    .await?;
-                // A request that recovery already gave up on has had its notice.
-                if recorded {
+                    .bind(id)
+                    .bind(json!(result))
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+                        == 1;
+                    if !recorded {
+                        // Recovery or a previous metadata COMMIT already won.
+                        return Ok::<_, ApiError>(());
+                    }
+                    let receipt = receipt(&state, &mut tx, id, &executor, bound_to).await?;
+                    sqlx::query("UPDATE approvals SET receipt=$2 WHERE id=$1")
+                        .bind(id)
+                        .bind(&receipt)
+                        .execute(&mut *tx)
+                        .await?;
+                    state
+                        .audit_details(
+                            &mut tx,
+                            &requester,
+                            "approval.executed",
+                            Some(id),
+                            ip,
+                            json!({
+                                "affected_rows": result.affected_rows,
+                                "receipt_digest": receipt.get("digest"),
+                            }),
+                        )
+                        .await?;
                     notices::enqueue(&state, &mut tx, id, Event::Executed).await?;
                 }
-                tx.commit().await?;
-                view(&state, id).await
-            }
-            Err(error) => {
-                let recorded = sqlx::query(
-                    "UPDATE approvals SET status='failed',error=$2,error_code=$3,executed_at=now()
-                     WHERE id=$1 AND status='executing'",
-                )
-                .bind(id)
-                .bind(&error.message)
-                .bind(error.code)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-                    == 1;
-                state
-                    .audit_details(
-                        &mut tx,
-                        &requester,
-                        "approval.failed",
-                        Some(id),
-                        ip,
-                        json!({"code": error.code}),
+                Err(error) => {
+                    let recorded = sqlx::query(
+                        "UPDATE approvals SET status='failed',error=$2,error_code=$3,executed_at=now()
+                         WHERE id=$1 AND status='executing'",
                     )
-                    .await?;
-                if recorded {
+                    .bind(id)
+                    .bind(&error.message)
+                    .bind(error.code)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+                        == 1;
+                    if !recorded {
+                        return Ok(());
+                    }
+                    state
+                        .audit_details(
+                            &mut tx,
+                            &requester,
+                            "approval.failed",
+                            Some(id),
+                            ip,
+                            json!({"code": error.code}),
+                        )
+                        .await?;
                     notices::enqueue(&state, &mut tx, id, Event::Failed).await?;
                 }
-                tx.commit().await?;
-                Err(error)
+            }
+            tx.commit().await?;
+            Ok(())
+        };
+        for delay in [0, 50, 250] {
+            if delay != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            match persist().await {
+                Ok(()) => {
+                    if let Err(error) = result {
+                        return Err(error);
+                    }
+                    if let Ok(saved) = view(&state, id).await {
+                        if saved.get("status").and_then(Value::as_str) == Some("executed") {
+                            return Ok(saved);
+                        }
+                    }
+                    break;
+                }
+                Err(error) => tracing::warn!(%id, %error, "approval finalization unconfirmed"),
             }
         }
+        // The claim stays consumed. Never invite a replay or issue an
+        // unsigned receipt if metadata remains unavailable.
+        tracing::error!(%id, "approval metadata unavailable after execution");
+        result.map(|result| {
+            json!({
+                "id":id, "status":"executed", "result":result,
+                "receipt":null, "metadata_pending":true
+            })
+        })
     }
 }
 

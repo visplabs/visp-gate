@@ -3,6 +3,12 @@ kind: Service
 metadata:
   name: {{ include "visp-gate.name" . }}
 spec:
+  sessionAffinity: {{ .Values.service.sessionAffinity }}
+  {{- if eq .Values.service.sessionAffinity "ClientIP" }}
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: {{ .Values.service.affinityTimeoutSeconds }}
+  {{- end }}
   selector:
     {{- include "visp-gate.labels" . | nindent 4 }}
   ports:

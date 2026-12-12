@@ -50,10 +50,20 @@ pub struct Page {
     pub status: Option<String>,
     pub action: Option<String>,
     pub actor_id: Option<Uuid>,
+    pub from: Option<chrono::NaiveDate>,
+    pub to: Option<chrono::NaiveDate>,
+    pub window: Option<String>,
 }
 impl Page {
     /// Validated page size.
     pub fn limit(&self) -> Result<i64, ApiError> {
+        if self
+            .from
+            .zip(self.to)
+            .is_some_and(|(start, end)| start > end)
+        {
+            return Err(ApiError::validation("Invalid date range"));
+        }
         let limit = self.limit.unwrap_or(50);
         if !(1..=200).contains(&limit) {
             return Err(ApiError::validation("Limit must be 1..=200"));

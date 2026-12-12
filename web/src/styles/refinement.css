@@ -1781,3 +1781,138 @@ body {
   padding-left: 12px;
   font-size: 12px;
 }
+
+/* Leave room for the submission even when the export label wraps. */
+.results > .section-toolbar,
+.results > .section-toolbar > .inline {
+  height: auto;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.result-source {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 0 12px 6px;
+  font-size: var(--text-xs);
+  color: var(--label-secondary);
+}
+.result-source button {
+  color: var(--action);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  min-height: 24px;
+}
+.result-source code {
+  flex-basis: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--label-primary);
+}
+.console-results .results {
+  overflow: auto;
+}
+.console-results .result-scroll {
+  min-height: 110px;
+}
+.query-error-hint {
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.query-error-hint .button {
+  margin-top: 8px;
+}
+
+/* Reflow activity in source order. Keep column headers in the accessibility
+   tree and retain cells even when the actor column is omitted for members. */
+@media (max-width: 900px) {
+  .table-wrap:has(> .history-table),
+  .audit-integrity ~ .table-wrap {
+    background: none;
+  }
+  :is(.history-table, :where(.audit-integrity ~ .table-wrap) > table) {
+    display: block;
+
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    tbody {
+      display: block;
+    }
+    tbody tr {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: center;
+      padding: 10px 8px;
+      gap: 6px 12px;
+      border-bottom: var(--stroke) solid var(--rule);
+    }
+    tbody :is(td, th) {
+      min-height: 0;
+      grid-column: 1 / -1;
+      padding: 0;
+      min-width: 0;
+      max-width: none;
+      height: auto;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      border: none;
+      text-align: left;
+    }
+    td small {
+      display: inline;
+      margin-left: 6px;
+    }
+    pre {
+      max-width: 100%;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+  }
+  .history-table {
+    .sql-preview > button > span {
+      min-width: 0;
+    }
+    .sql-preview code {
+      max-width: 100%;
+    }
+    tbody td:nth-last-child(-n + 4) {
+      grid-column: auto;
+    }
+    td.numeric::before {
+      content: 'Rows ';
+    }
+    td.numeric + td.numeric::before {
+      content: 'Duration ';
+    }
+    td:last-child a {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      min-height: 32px;
+      gap: 4px;
+    }
+    td:last-child a::before {
+      content: 'Open in console';
+    }
+  }
+  .audit-integrity ~ .table-wrap {
+    .audit-summary {
+      min-width: 0;
+    }
+    tbody td:nth-child(5),
+    tbody td:nth-child(6) {
+      grid-column: auto;
+    }
+    td:nth-child(4)::before {
+      content: 'IP ';
+    }
+  }
+}

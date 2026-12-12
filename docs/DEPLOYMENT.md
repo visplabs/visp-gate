@@ -1,8 +1,9 @@
 # Deployment and operations
 
 visp-gate ships as one binary (`visp-gate`) with the web console
-embedded. Nodes are stateless; all state lives in a PostgreSQL metadata
-database. Run as many replicas as you need behind any HTTP load balancer.
+embedded. Replicas share the PostgreSQL metadata database and master key.
+Active query handles and agent result pages live only on the serving node.
+Configure [request routing](#request-routing) before running several replicas.
 
 ## Configuration
 
@@ -77,7 +78,7 @@ builds the console and the Rust binary in separate stages and runs as a
 non-root user on a distroless base.
 
 ```sh
-docker pull ghcr.io/visplabs/visp-gate:0.2.4
+docker pull ghcr.io/visplabs/visp-gate:0.3.0
 docker build -t visp-gate .     # or build from source
 docker compose up --build            # gateway + metadata Postgres
 docker compose --profile demo up     # plus demo PostgreSQL and MySQL targets
@@ -115,6 +116,68 @@ and `image.tag` to run your own build.
 
 For AWS discovery on EKS, see [IRSA setup](DISCOVERY.md#eks-irsa).
 
+### Request routing
+
+Use one stable backend for the life of a query and for subsequent agent pages.
+The chart covers two different paths.
+
+- **Direct Service traffic.** The default two replicas use
+  `service.sessionAffinity: ClientIP` with `service.affinityTimeoutSeconds: 10800`
+  (Kubernetes range 1–86400). Set `service.sessionAffinity: None` to turn it
+  off. Source affinity depends on the IP seen by the Service and the local
+  forwarding implementation. NAT or a proxy can concentrate traffic on one pod.
+  A changing source address or a different forwarding node can break affinity.
+- **Ingress to pod endpoints.** Ingress stays disabled by default. With
+  `ingress.enabled: true`, `ingress.className: nginx` and the default
+  `ingress.hashByCredentials: true`, the chart sets the ingress-nginx
+  annotation `nginx.ingress.kubernetes.io/upstream-hash-by` to
+  `$cookie_vda_session$http_authorization`. A signed-in browser supplies the
+  session cookie. An agent supplies the bearer header without needing a cookie jar.
+  Both values contribute if present, so keep them stable. Anonymous requests
+  have no useful key. Never log the key, cookies or authorization headers.
+
+Existing annotations take precedence. Check for conflicting cookie affinity,
+a custom upstream hash or `service-upstream: "true"` (one Service backend).
+For another controller or class, configure equivalent consistent hashing on
+its endpoint pool. Disable the generated annotation with
+`--set ingress.hashByCredentials=false` if a different controller uses the
+class name `nginx`. Check the admitted configuration and backend selection
+on your controller. A proxy that bypasses the Service cannot use its affinity.
+
+Keep TLS, CIDR restrictions, proxy trust, authentication and metrics protection
+on the same route. Affinity grants no access. Do not open another path for
+agents or trust forwarded headers to make routing work.
+
+Rollouts, scaling, changing credentials and pod loss can remap a client.
+A cancel that misses its owner returns HTTP 404. This does not establish
+whether the statement stopped or committed. Check History, receipts and
+the target before retrying a write. A lost cursor returns `result_expired`.
+Run a fresh, narrower read if needed. The snapshot can differ. During failure
+detection a request can also fail at the proxy. Do not enable automatic
+replay of writes. If the balancer cannot pin requests, use one replica
+(disable autoscaling and review the disruption budget) or accept these limits.
+
+### Local replica check
+
+CI runs the live Playwright config separately from the mock suite. On Linux
+use Rust stable, Node 22, Helm, nginx, jq, curl, OpenSSL and PostgreSQL 14+
+server and client tools. Run as a regular user with loopback ports 18190–18192
+and 55432 free.
+
+```sh
+(cd web && npm ci && npm run build && ./node_modules/.bin/playwright install chromium)
+cargo build --locked -p vda-server
+export PATH="$(pg_config --bindir):$PATH"
+bash scripts/replica-smoke.sh
+```
+
+The script creates a temporary PostgreSQL cluster with separate metadata
+and demo target databases. It starts two processes and uses the Helm-rendered
+hash expression in stock nginx. It checks the browser write through CSV,
+cross-node misses, routed cancellation, masked paging and abrupt loss of the
+page owner. A connection refusal in nginx during that last check is expected.
+This does not exercise Kubernetes networking, admission, TLS or pod draining.
+
 ## Health and metrics
 
 - `/healthz` reports process liveness; `/readyz` checks the metadata database
@@ -150,8 +213,7 @@ For AWS discovery on EKS, see [IRSA setup](DISCOVERY.md#eks-irsa).
 
 ## Agents on several nodes
 
-The agent door keeps no session, so any node can answer any call. Two things
-are kept per node:
+Agent identity is shared across replicas. Two things are kept per node:
 
 - **Rows held for `fetch_rows`.** When a query fetched more rows than one
   answer holds, the rest stays in the memory of the node that ran it, for

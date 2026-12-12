@@ -4396,6 +4396,14 @@ async fn an_agent_proposes_a_write_sees_no_rows_and_a_person_decides() {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    let kinds: Vec<String> = sqlx::query_scalar(
+        "SELECT execution_kind FROM query_history WHERE approval_id=$1 ORDER BY created_at,id",
+    )
+    .bind(id.parse::<Uuid>().unwrap())
+    .fetch_all(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(kinds, ["preview", "execution"]);
     assert_eq!(v["receipt"]["agent"]["name"], "Fixer");
     assert_eq!(note_and_n(&target, &table, 2).await.0, "agent fix");
     let (failed, v) = tool(
@@ -7577,5 +7585,364 @@ async fn mysql_explain_analyze_of_a_write_is_refused() {
         .await
         .unwrap();
     leftovers.disarm();
+    f.close().await;
+}
+
+#[tokio::test]
+async fn execution_outcomes_survive_metadata_faults_and_commit_disconnects() {
+    let Ok(url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let target = sqlx::PgPool::connect(&url).await.unwrap();
+    let table = safe_table(&f, &target).await;
+    let _cleanup = Cleanup::new(
+        &url,
+        vec![
+            format!("DROP TABLE IF EXISTS {table}"),
+            format!("DROP FUNCTION IF EXISTS {table}_fault()"),
+        ],
+    );
+    let receiver = Receiver::start().await;
+    new_secret(&f).await;
+    put_notices(
+        &f,
+        notice_body(
+            Some(&receiver.url("outcomes")),
+            true,
+            "webhook",
+            &["approval.executed", "approval.failed"],
+        ),
+    )
+    .await;
+
+    // A caller-controlled task cannot label a normal run as a preview.
+    let (s, v) = console(
+        &f,
+        &f.grantor_cookie,
+        "SELECT 1",
+        Some("Dry run, rolled back"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, history) = f.request("GET", "/history", &f.grantor_cookie, None).await;
+    let row = &history["items"][0];
+    assert_eq!(row["execution_kind"], "execution");
+    assert_eq!(row.get("approval_id"), Some(&Value::Null));
+    assert_eq!(row["task"], "Dry run, rolled back");
+
+    // Sequences advance even when a transaction aborts. Reject two History
+    // updates and the first receipt, including its enclosing transaction.
+    sqlx::raw_sql("
+        CREATE SEQUENCE history_attempt;
+        CREATE SEQUENCE receipt_attempt;
+        CREATE FUNCTION fail_metadata() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF nextval(TG_ARGV[0]::regclass) <= TG_ARGV[1]::int THEN
+                RAISE EXCEPTION 'injected metadata failure';
+            END IF;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER history_fault BEFORE UPDATE ON query_history FOR EACH ROW
+          WHEN (NEW.execution_kind='execution') EXECUTE FUNCTION fail_metadata('history_attempt','2');
+        CREATE TRIGGER receipt_fault BEFORE UPDATE OF receipt ON approvals FOR EACH ROW
+          EXECUTE FUNCTION fail_metadata('receipt_attempt','1');
+    ").execute(&f.db).await.unwrap();
+    let sql = format!("UPDATE {table} SET n=n+1 WHERE id=1");
+    for (case, code) in [
+        ("confirmed", None),
+        ("disconnect", Some("outcome_unknown")),
+        ("rejected", Some("upstream")),
+    ] {
+        if case != "confirmed" {
+            // Only COMMIT fires this trigger. The preview still rolls back normally.
+            let fault = if case == "disconnect" {
+                "PERFORM pg_terminate_backend(pg_backend_pid());"
+            } else {
+                "RAISE EXCEPTION 'constraint rejected' USING ERRCODE='23514';"
+            };
+            sqlx::raw_sql(&format!("CREATE OR REPLACE FUNCTION {table}_fault() RETURNS trigger LANGUAGE plpgsql AS $$
+              BEGIN {fault} RETURN NEW; END $$;
+              DROP TRIGGER IF EXISTS commit_fault ON {table};
+              CREATE CONSTRAINT TRIGGER commit_fault AFTER UPDATE ON {table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {table}_fault();")).execute(&target).await.unwrap();
+        }
+        let (s, v) = request_write(&f, &sql).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let id: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+        let (s, v) = f
+            .request(
+                "POST",
+                &format!("/approvals/{id}/approve"),
+                &f.admin_cookie,
+                Some(json!({"run":true})),
+            )
+            .await;
+        let (event, status) = if let Some(code) = code {
+            assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+            assert_eq!(v["error"]["code"], code, "{v}");
+            let (_, saved) = f
+                .request("GET", &format!("/approvals/{id}"), &f.admin_cookie, None)
+                .await;
+            assert_eq!(saved["status"], "failed");
+            assert_eq!(saved["error_code"], code);
+            assert_eq!(saved["receipt"], Value::Null);
+            (
+                "approval.failed",
+                if case == "disconnect" {
+                    "unknown"
+                } else {
+                    "error"
+                },
+            )
+        } else {
+            assert_eq!(s, StatusCode::OK, "{v}");
+            assert_eq!(v["status"], "executed");
+            assert_eq!(v["receipt"]["affected_rows"], 1);
+            let (_, receipt) = f
+                .request(
+                    "GET",
+                    &format!("/approvals/{id}/receipt"),
+                    &f.admin_cookie,
+                    None,
+                )
+                .await;
+            assert_eq!(receipt["valid"], true);
+            ("approval.executed", "ok")
+        };
+        let (s, _) = f
+            .request(
+                "POST",
+                &format!("/approvals/{id}/execute"),
+                &f.admin_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(note_and_n(&target, &table, 1).await.1, 1);
+        let notices = notices_of(&f, id).await;
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, event);
+        let audit: Vec<(String, Value)> = sqlx::query_as(
+            "SELECT action,details FROM audit_log WHERE target_id=$1
+             AND action IN ('approval.failed','approval.executed')",
+        )
+        .bind(id)
+        .fetch_all(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].0, event);
+        if let Some(code) = code {
+            assert_eq!(audit[0].1["code"], code);
+            assert_eq!(notices[0].3["error_code"], code);
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let (_, history) = f.request("GET", "/history", &f.grantor_cookie, None).await;
+                let rows: Vec<_> = history["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r["approval_id"] == json!(id))
+                    .collect();
+                assert_eq!(rows.len(), 2, "{history}");
+                assert_eq!(rows[1]["execution_kind"], "preview");
+                assert_eq!(rows[1]["status"], "ok");
+                assert_eq!(rows[0]["execution_kind"], "execution");
+                assert!(rows[0].get("cluster_ref").is_none());
+                if rows[0]["status"] != "running" {
+                    assert_eq!(rows[0]["status"], status, "{history}");
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    // Simulate a process that died after queueing completion. Repair only
+    // the exact attempt, even when the same SQL ran for several approvals.
+    let confirmed:Uuid = sqlx::query_scalar(
+        "SELECT id FROM query_history WHERE execution_kind='execution' AND approval_id IS NOT NULL AND status='ok'"
+    ).fetch_one(&f.db).await.unwrap();
+    sqlx::query("INSERT INTO pending_history_completions SELECT id,status,row_count,elapsed_ms,error FROM query_history WHERE id=$1")
+        .bind(confirmed).execute(&f.db).await.unwrap();
+    sqlx::query(
+        "UPDATE query_history SET status='unknown',error='abandoned',elapsed_ms=NULL WHERE id=$1",
+    )
+    .bind(confirmed)
+    .execute(&f.db)
+    .await
+    .unwrap();
+    vda_server::health::recover_executions(&f.state)
+        .await
+        .unwrap();
+    let statuses: Vec<String> = sqlx::query_scalar(
+        "SELECT status FROM query_history WHERE execution_kind='execution' AND sql=$1 ORDER BY created_at,id"
+    ).bind(&sql).fetch_all(&f.db).await.unwrap();
+    assert_eq!(statuses, ["ok", "unknown", "error"]);
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM pending_history_completions")
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert_eq!(pending, 0);
+    assert_eq!(note_and_n(&target, &table, 1).await.1, 1);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn reporting_visibility_windows_and_paging() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    sqlx::query("INSERT INTO query_history(id,cluster_id,user_id,cluster_name,user_email,sql,verdict,status)
+        SELECT gen_random_uuid(),$1,$2,'cluster','a','select 1','allow',s
+        FROM unnest(ARRAY['ok','blocked','error','running','unknown','cancelled']) s")
+        .bind(f.cluster).bind(f.grantor).execute(&f.db).await.unwrap();
+    sqlx::query("INSERT INTO query_history(id,cluster_id,user_id,cluster_name,user_email,sql,verdict,status,created_at)
+        SELECT gen_random_uuid(),$1,$2,'cluster','b','select 2','allow','ok',now() FROM generate_series(1,51)
+        UNION ALL SELECT gen_random_uuid(),$1,$3,'cluster','a','old','allow','ok','2020-01-01 23:59:59.999999+00'")
+        .bind(f.cluster).bind(f.admin).bind(f.grantor).execute(&f.db).await.unwrap();
+    let (_, overview) = f.request("GET", "/overview", &f.grantor_cookie, None).await;
+    assert_eq!(overview["queries_24h"], 6, "{overview}");
+    for key in ["ok", "blocked", "errors", "running", "unknown", "cancelled"] {
+        assert_eq!(overview[format!("{key}_24h")], 1);
+    }
+    let (_, overview) = f.request("GET", "/overview", &f.admin_cookie, None).await;
+    assert_eq!(overview["ok_24h"], 52);
+    let (_, h) = f
+        .request(
+            "GET",
+            "/history?window=24h&status=ok",
+            &f.grantor_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(h["items"].as_array().unwrap().len(), 1);
+    assert_eq!(h["items"][0]["user_id"], json!(f.grantor));
+    sqlx::query(
+        "INSERT INTO audit_log(id,action,created_at)
+        SELECT gen_random_uuid(),'example',now() FROM generate_series(1,51)
+        UNION ALL SELECT gen_random_uuid(),'old','2020-01-01 00:00:00+00'",
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    for list in ["audit", "history"] {
+        let (_, page) = f
+            .request(
+                "GET",
+                &format!("/{list}?from=2020-01-01&to=2020-01-01"),
+                &f.admin_cookie,
+                None,
+            )
+            .await;
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert!(page["next_cursor"].is_null());
+        assert_eq!(
+            f.request(
+                "GET",
+                &format!("/{list}?from=2021-01-01&to=2020-01-01"),
+                &f.admin_cookie,
+                None
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        f.request("GET", "/audit", &f.grantor_cookie, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let first = f.approval("old needle%", "pending").await;
+    sqlx::query("UPDATE approvals SET analysis=jsonb_build_object('risk','critical') WHERE id=$1")
+        .bind(first)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO approvals(id,cluster_id,requester_id,sql,reason,analysis,status)
+        SELECT gen_random_uuid(),$1,$2,'new','test','{}','pending' FROM generate_series(1,51)",
+    )
+    .bind(f.cluster)
+    .bind(f.grantor)
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let (_, page) = f
+        .request("GET", "/approvals?reviewable=true", &f.admin_cookie, None)
+        .await;
+    assert_eq!(page["counts"]["reviewable"], 52, "{}", page["error"]);
+    assert_eq!(page["items"][0]["id"], json!(first));
+    let (_, more) = f
+        .request(
+            "GET",
+            &format!(
+                "/approvals?reviewable=true&cursor={}",
+                page["next_cursor"].as_str().unwrap()
+            ),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(more["items"].as_array().unwrap().len(), 2);
+    assert!(more["next_cursor"].is_null());
+    assert_eq!(more["counts"]["all"], 52);
+    let (_, own) = f
+        .request("GET", "/approvals?reviewable=true", &f.grantor_cookie, None)
+        .await;
+    assert_eq!(own["counts"]["mine"], 52);
+    assert_eq!(own["items"], json!([]));
+    let (_, found) = f
+        .request("GET", "/approvals?q=NEEDLE%25", &f.admin_cookie, None)
+        .await;
+    assert_eq!(found["counts"]["pending"], 1);
+    assert_eq!(found["items"][0]["id"], json!(first));
+    // Read access alone cannot reveal another user's requests or counts.
+    sqlx::query("UPDATE grants SET level='read' WHERE user_id=$1")
+        .bind(f.grantor)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE approvals SET requester_id=$1 WHERE id=$2")
+        .bind(f.admin)
+        .bind(first)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let (_, hidden) = f
+        .request("GET", "/approvals?q=needle", &f.grantor_cookie, None)
+        .await;
+    assert_eq!(hidden["counts"]["all"], 0);
+    let (_, scoped) = f.request("GET", "/overview", &f.grantor_cookie, None).await;
+    assert_eq!(scoped["pending_approvals"], 51);
+    let (_, filtered) = f
+        .request("GET", "/approvals?status=pending", &f.grantor_cookie, None)
+        .await;
+    assert_eq!(filtered["counts"]["pending"], scoped["pending_approvals"]);
+    let (_, page) = f
+        .request(
+            "GET",
+            "/history?window=24h&status=ok",
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    let (_, remaining) = f
+        .request(
+            "GET",
+            &format!(
+                "/history?window=24h&status=ok&cursor={}",
+                page["next_cursor"].as_str().unwrap()
+            ),
+            &f.admin_cookie,
+            None,
+        )
+        .await;
+    assert_eq!(remaining["items"].as_array().unwrap().len(), 2);
+    assert!(remaining["next_cursor"].is_null());
     f.close().await;
 }

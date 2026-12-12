@@ -283,9 +283,16 @@ const ResultRow = memo(function ResultRow({
 /** Virtualized, keyboard-accessible interaction with the fetched result snapshot. */
 export const Results = memo(function Results({
   result,
+  submittedSql,
+  submittedAt,
+  previous,
 }: {
   result: QueryResult;
+  submittedSql: string;
+  submittedAt: Date;
+  previous: boolean;
 }) {
+  const [showSql, setShowSql] = useState(false);
   const scroll = useRef<HTMLDivElement>(null),
     toast = useToast();
   const popoverLayer = usePopoverLayer();
@@ -365,11 +372,11 @@ export const Results = memo(function Results({
   });
   const exportResult = (format: 'csv' | 'json') => {
     download(
-      `query-result.${format}`,
+      `${previous ? 'previous-query-result' : 'query-result'}.${format}`,
       resultText(snapshot(), format),
       format === 'json' ? 'application/json' : 'text/csv;charset=utf-8',
     );
-    toast('Exported fetched rows');
+    toast(previous ? 'Exported previous results' : 'Exported fetched rows');
   };
   const onCopyRow = useCallback(
     (index: number) => {
@@ -479,8 +486,10 @@ export const Results = memo(function Results({
     <section className="results" aria-label="Result snapshot">
       <div className="section-toolbar">
         <div className="inline wrap">
-          <strong>Results</strong>
-          <Badge variant="status">Completed</Badge>
+          <strong role="status">
+            {previous ? 'Previous results' : 'Results'}
+          </strong>
+          {!previous && <Badge variant="status">Completed</Badge>}
           {result.simulated && (
             <Tip text="The demo makes up these rows. They do not come from a database.">
               <Badge tone="warning">Sample data</Badge>
@@ -492,11 +501,12 @@ export const Results = memo(function Results({
             <Dropdown.Trigger asChild>
               <Button>
                 <Download size={14} />
-                Export
+                {previous ? 'Export previous results' : 'Export'}
               </Button>
             </Dropdown.Trigger>
             <Dropdown.Portal container={popoverLayer}>
               <Dropdown.Content className="dropdown">
+                {previous && <Dropdown.Label>Previous results</Dropdown.Label>}
                 <Dropdown.Item onSelect={() => exportResult('csv')}>
                   Download CSV
                 </Dropdown.Item>
@@ -522,6 +532,33 @@ export const Results = memo(function Results({
           </Dropdown.Root>
         </div>
       </div>
+      <div className="result-source">
+        <button type="button" onClick={() => setShowSql(true)}>
+          View executed SQL
+        </button>
+        <time
+          dateTime={submittedAt.toISOString()}
+          title={submittedAt.toLocaleString()}
+        >
+          Submitted {submittedAt.toLocaleTimeString()}
+        </time>
+        {previous && <code>{submittedSql}</code>}
+      </div>
+      <Modal open={showSql} onOpenChange={setShowSql} title="Executed SQL">
+        <p>Submitted {submittedAt.toLocaleString()}</p>
+        {submittedSql !== result.executed_sql && (
+          <>
+            <h3>Submitted SQL</h3>
+            <pre className="sql-preview-block" tabIndex={0}>
+              {submittedSql}
+            </pre>
+            <h3>Executed by the gateway</h3>
+          </>
+        )}
+        <pre className="sql-preview-block" tabIndex={0}>
+          {result.executed_sql}
+        </pre>
+      </Modal>
       {result.affected_rows !== null && (
         <div className="callout success">
           {result.affected_rows.toLocaleString()} row
@@ -554,7 +591,7 @@ export const Results = memo(function Results({
             ref={scroll}
             className="result-scroll"
             role="grid"
-            aria-label="Query results"
+            aria-label={previous ? 'Previous query results' : 'Query results'}
             aria-rowcount={rows.length + 1}
             aria-colcount={visible.length + 1}
             tabIndex={rows.length && visible.length ? undefined : 0}

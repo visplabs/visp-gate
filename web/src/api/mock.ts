@@ -168,8 +168,12 @@ export function createMockTransport({
     analysis: ReturnType<typeof analyzeDemo>,
     result?: QueryResult,
     error: string | null = null,
+    approvalId?: string,
+    kind: 'execution' | 'preview' = 'execution',
   ) {
     state.history.unshift({
+      execution_kind: kind,
+      approval_id: approvalId ?? null,
       id: crypto.randomUUID(),
       cluster_id: cluster.id,
       cluster_name: cluster.name,
@@ -272,18 +276,22 @@ export function createMockTransport({
     items: T[],
     query: URLSearchParams,
     maxLimit = 200,
+    rank?: (item: T) => string,
   ) {
     const limit = Number(query.get('limit') ?? 50);
     if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit)
       fail('validation', `Limit must be 1..=${maxLimit}`);
     const sorted = [...items].sort(
-      (a, b) =>
-        b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id),
+      rank
+        ? (a, b) => rank(a).localeCompare(rank(b))
+        : (a, b) =>
+            b.created_at.localeCompare(a.created_at) ||
+            b.id.localeCompare(a.id),
     );
     const cursor = query.get('cursor');
     let remaining = sorted;
     if (cursor) {
-      let boundary: { created_at: string; id: string };
+      let boundary: { rank?: string; created_at: string; id: string };
       try {
         boundary = JSON.parse(
           atob(cursor.replaceAll('-', '+').replaceAll('_', '/')),
@@ -293,11 +301,15 @@ export function createMockTransport({
       }
       if (!boundary.created_at || !boundary.id)
         fail('validation', 'Invalid cursor');
-      remaining = sorted.filter(
-        (item) =>
-          item.created_at < boundary.created_at ||
-          (item.created_at === boundary.created_at && item.id < boundary.id),
-      );
+      if (rank && !boundary.rank) fail('validation', 'Invalid cursor');
+      remaining = rank
+        ? sorted.filter((item) => rank(item).localeCompare(boundary.rank!) > 0)
+        : sorted.filter(
+            (item) =>
+              item.created_at < boundary.created_at ||
+              (item.created_at === boundary.created_at &&
+                item.id < boundary.id),
+          );
     }
     const batch = remaining.slice(0, limit),
       last = batch.at(-1);
@@ -305,7 +317,13 @@ export function createMockTransport({
       items: batch,
       next_cursor:
         remaining.length > limit && last
-          ? btoa(JSON.stringify({ created_at: last.created_at, id: last.id }))
+          ? btoa(
+              JSON.stringify({
+                rank: rank?.(last),
+                created_at: last.created_at,
+                id: last.id,
+              }),
+            )
               .replaceAll('+', '-')
               .replaceAll('/', '_')
               .replace(/=+$/, '')
@@ -421,17 +439,21 @@ export function createMockTransport({
         return undefined;
       }
     }
+    const inRange = (date: string) => {
+      const from = url.searchParams.get('from'),
+        to = url.searchParams.get('to');
+      const day = new Date(date).toISOString().slice(0, 10);
+      return (!from || day >= from) && (!to || day <= to);
+    };
     if (resource === 'overview') {
       const accessible = state.clusters.filter((cluster) =>
         clusterAccess(cluster),
       );
-      // As the server counts: every row of the last 24 hours on a cluster
-      // the caller can reach, whoever ran it.
       const since = Date.now() - 86_400_000;
       const entries = state.history.filter(
         (row) =>
           Date.parse(row.created_at) > since &&
-          accessible.some((cluster) => cluster.id === row.cluster_id),
+          (actor.org_role === 'admin' || row.user_id === actor.id),
       );
       return {
         discovery: actor.org_role === 'admin' ? discovery.summary() : null,
@@ -440,15 +462,18 @@ export function createMockTransport({
         degraded: accessible.filter((c) => c.health.status === 'degraded')
           .length,
         down: accessible.filter((c) => c.health.status === 'down').length,
-        unknown: 0,
+        unknown: accessible.filter((c) => c.health.status === 'unknown').length,
+        ok_24h: entries.filter((row) => row.status === 'ok').length,
+        unknown_24h: entries.filter((row) => row.status === 'unknown').length,
+        running_24h: entries.filter((row) => row.status === 'running').length,
+        cancelled_24h: entries.filter((row) => row.status === 'cancelled')
+          .length,
+
         queries_24h: entries.length,
         blocked_24h: entries.filter((row) => row.status === 'blocked').length,
         errors_24h: entries.filter((row) => row.status === 'error').length,
-        pending_approvals: state.approvals.filter(
-          (a) =>
-            a.status === 'pending' &&
-            accessible.some((c) => c.id === a.cluster_id),
-        ).length,
+        pending_approvals: (await approvals.list(actor, new URLSearchParams()))
+          .counts.pending,
         // The history list's first page, as `GET /history` gives it.
         recent_queries: state.history
           .filter(
@@ -814,6 +839,9 @@ export function createMockTransport({
       return page(
         state.history.filter(
           (row) =>
+            inRange(row.created_at) &&
+            (url.searchParams.get('window') !== '24h' ||
+              Date.parse(row.created_at) > Date.now() - 86400000) &&
             (session?.org_role === 'admin' || row.user_id === session?.id) &&
             (!url.searchParams.get('cluster_id') ||
               row.cluster_id === url.searchParams.get('cluster_id')) &&
@@ -889,14 +917,24 @@ export function createMockTransport({
     }
     if (resource === 'approvals') {
       if (!id && method === 'GET') {
+        const { items, counts } = await approvals.list(actor, url.searchParams);
         const listed = page(
-          await approvals.list(actor, url.searchParams),
+          items,
           url.searchParams,
           100,
+          url.searchParams.get('reviewable') === 'true'
+            ? (a) =>
+                [
+                  { critical: 0, high: 1, medium: 2, low: 3 }[a.analysis.risk],
+                  a.expires_at,
+                  a.id,
+                ].join('|')
+            : undefined,
         );
         // Lists are light: the preview, the receipt and the result stay on the request.
         return {
           ...listed,
+          counts,
           items: listed.items.map((approval) => ({
             ...approval,
             sql: [...approval.sql].slice(0, 2000).join(''),
@@ -925,6 +963,7 @@ export function createMockTransport({
       return page(
         state.audit.filter(
           (event) =>
+            inRange(event.created_at) &&
             (!url.searchParams.get('action') ||
               event.action === url.searchParams.get('action')) &&
             (!url.searchParams.get('actor_id') ||

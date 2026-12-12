@@ -87,11 +87,11 @@ test('production console runs, masks, exports, blocks and requests approval', as
     .click();
   await expect(
     page
-      .getByRole('button', { name: 'Review', exact: true })
+      .getByRole('button', { name: /^Review / })
       .filter({ hasText: 'Verified support correction' }),
   ).toBeVisible();
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: 'Verified support correction' })
     .click();
   await expect(
@@ -110,7 +110,7 @@ test('approval review executes once and exposes results and timeline', async ({
     .first()
     .click();
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .first()
     .click();
   await page.getByLabel('Review note').fill('Verified WHERE target');
@@ -464,7 +464,7 @@ test('approved requests survive account switches and the requester can execute',
     .first()
     .click();
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: reason })
     .click();
   await page.getByRole('button', { name: 'Approve', exact: true }).click();
@@ -485,12 +485,10 @@ test('approved requests survive account switches and the requester can execute',
     .click();
   await page.getByRole('tab', { name: /^Approved/ }).click();
   await expect(
-    page
-      .getByRole('button', { name: 'Review', exact: true })
-      .filter({ hasText: reason }),
+    page.getByRole('button', { name: /^Review / }).filter({ hasText: reason }),
   ).toBeVisible();
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: reason })
     .click();
   await page.getByRole('button', { name: 'Run approved write' }).click();
@@ -527,7 +525,7 @@ test('hardened history and approval states show their badges and execution error
   await expect(failures).toHaveCount(3);
   const failed = failures.filter({ hasText: 'Target database unavailable' });
   await expect(failed).toHaveCount(1);
-  await failed.getByRole('button', { name: 'Review', exact: true }).click();
+  await failed.getByRole('button', { name: /^Review / }).click();
   await expect(
     page.getByRole('region', { name: 'Query approval' }).getByRole('alert'),
   ).toHaveText('Target database unavailable');
@@ -576,6 +574,7 @@ test('console suggests optimizations and applies fixes without flicker', async (
   page,
 }) => {
   // Navigate in-app: a full page load resets the mock session.
+  await page.getByRole('button', { name: 'Show all 5 steps' }).click();
   await page.getByRole('link', { name: 'Run a first query' }).click();
   const editor = page.getByRole('textbox', { name: 'SQL editor' });
   const panel = page.getByRole('region', { name: 'SQL safety analysis' });

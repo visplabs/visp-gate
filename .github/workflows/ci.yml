@@ -91,6 +91,29 @@ jobs:
             VISP_GATE_DEMO_TARGET_PASSWORD=demo-local-only VISP_GATE_DEMO_TOKEN_FILE=/tmp/vda-demo-agent-token \
             bash scripts/demo-seed.sh
           VISP_GATE_AGENT_TOKEN_FILE=/tmp/vda-demo-agent-token bash scripts/demo-agent.sh
+  replica-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: npm, cache-dependency-path: web/package-lock.json}
+      - name: Build real console and install Chromium
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - run: cargo build --locked -p vda-server
+      - name: Live write and replica routing with disposable PostgreSQL
+        run: |
+          if ! command -v nginx; then sudo apt-get update && sudo apt-get install -y nginx; fi
+          export PATH="$(pg_config --bindir):$PATH"
+          bash scripts/replica-smoke.sh
   docker:
     runs-on: ubuntu-latest
     steps:
