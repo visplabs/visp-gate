@@ -56,7 +56,7 @@ test('desktop approval inbox becomes a phone view and retains the review note', 
 }) => {
   await go(page, '/approvals');
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .first()
     .click();
   await expect(

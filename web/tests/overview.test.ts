@@ -16,6 +16,10 @@ const overview = (fields: Partial<Overview> = {}): Overview => ({
   down: 0,
   unknown: 0,
   queries_24h: 0,
+  ok_24h: 0,
+  running_24h: 0,
+  cancelled_24h: 0,
+  unknown_24h: 0,
   blocked_24h: 0,
   errors_24h: 0,
   pending_approvals: 0,
@@ -28,22 +32,38 @@ const overview = (fields: Partial<Overview> = {}): Overview => ({
 describe('gate tiles', () => {
   it('has one tile per verdict the API can count, and no Masked tile', () => {
     const tiles = gateTiles(
-      overview({ queries_24h: 36, blocked_24h: 6, pending_approvals: 7 }),
+      overview({
+        queries_24h: 36,
+        ok_24h: 30,
+        blocked_24h: 6,
+        pending_approvals: 7,
+      }),
     );
     expect(tiles.map((tile) => [tile.verdict, tile.count, tile.to])).toEqual([
-      ['allowed', 30, '/history?status=ok'],
+      ['allowed', 30, '/history?status=ok&window=24h'],
       ['held', 7, '/approvals'],
-      ['blocked', 6, '/history?status=blocked'],
+      ['blocked', 6, '/history?status=blocked&window=24h'],
     ]);
   });
   it('counts as Allowed only what did not fail, as the list it opens', () => {
     // The History list of status ok holds no failed run: neither does the
     // number on the tile.
     const [allowed] = gateTiles(
-      overview({ queries_24h: 36, blocked_24h: 6, errors_24h: 2 }),
+      overview({
+        queries_24h: 39,
+        ok_24h: 28,
+        running_24h: 1,
+        unknown_24h: 1,
+        cancelled_24h: 1,
+        blocked_24h: 6,
+        errors_24h: 2,
+      }),
     );
-    expect(allowed).toMatchObject({ count: 28, to: '/history?status=ok' });
-    expect(allowed?.meaning).toBe('let through, and did not fail');
+    expect(allowed).toMatchObject({
+      count: 28,
+      to: '/history?status=ok&window=24h',
+    });
+    expect(allowed?.meaning).toBe('completed successfully');
   });
   it('says the time each tile covers, and claims no tile holds another', () => {
     const tiles = gateTiles(
@@ -55,7 +75,7 @@ describe('gate tiles', () => {
   });
   it('words zeros as results, and one request as one', () => {
     expect(gateTiles(overview()).map((tile) => tile.meaning)).toEqual([
-      'Nothing ran in 24 hours',
+      'Nothing completed in 24 hours',
       'Nobody is waiting for a review',
       'Nothing blocked in 24 hours',
     ]);

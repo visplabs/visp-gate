@@ -550,12 +550,16 @@ pub(crate) async fn audit(
          FROM audit_log a LEFT JOIN users u ON u.id=a.actor_id WHERE ($1::text IS NULL OR a.action=$1) AND
          ($2::uuid IS NULL OR a.actor_id=$2) AND ($3::uuid IS NULL OR
           (a.created_at,a.id)<((SELECT b.created_at FROM audit_log b WHERE b.id=$3),$3))
+         AND ($5::date IS NULL OR a.created_at >= ($5::date::timestamp AT TIME ZONE 'UTC'))
+         AND ($6::date IS NULL OR a.created_at < (($6::date + 1)::timestamp AT TIME ZONE 'UTC'))
          ORDER BY a.created_at DESC,a.id DESC LIMIT $4",
     )
     .bind(page.action)
     .bind(page.actor_id)
     .bind(after)
     .bind(limit + 1)
+    .bind(page.from)
+    .bind(page.to)
     .fetch_all(&state.db)
     .await?;
     let more = rows.len() > limit as usize;
@@ -628,32 +632,33 @@ pub(crate) async fn overview(
     Extension(user): Extension<User>,
 ) -> Result<Json<Value>, ApiError> {
     let filters = crate::clusters::Filters::default();
-    let history_sql = format!(
-"SELECT count(*),count(*) FILTER(WHERE h.status='blocked'),count(*) FILTER(WHERE h.status='error')
-         FROM query_history h JOIN clusters c ON c.id=h.cluster_id JOIN users u ON u.id=$1 WHERE
-         h.created_at>now()-interval '24 hours' AND {}",
-rbac::ACCESS_SQL,
-    );
+    // Match History, including the caller's own rows on formerly accessible clusters.
+    let history_sql = "SELECT jsonb_build_object(
+        'queries_24h',count(*),
+        'ok_24h',count(*) FILTER(WHERE status='ok'),
+        'blocked_24h',count(*) FILTER(WHERE status='blocked'),
+        'errors_24h',count(*) FILTER(WHERE status='error'),
+        'running_24h',count(*) FILTER(WHERE status='running'),
+        'unknown_24h',count(*) FILTER(WHERE status='unknown'),
+        'cancelled_24h',count(*) FILTER(WHERE status='cancelled'))
+        FROM query_history WHERE ($1 OR user_id=$2) AND created_at>now()-interval '24 hours'";
     let pending_sql = format!(
-"SELECT count(*) FROM approvals a JOIN clusters c ON c.id=a.cluster_id JOIN users u ON u.id=$1 WHERE a.status='pending' AND a.expires_at>now() AND {}",
-rbac::ACCESS_SQL,
+        "SELECT count(*) FROM approvals a JOIN clusters c ON c.id=a.cluster_id
+        JOIN users viewer ON viewer.id=$1 WHERE a.status='pending' AND a.expires_at>now()
+        AND {}",
+        crate::approvals::LIST_VISIBLE
     );
     let page = db::Page {
         limit: Some(10),
         ..Default::default()
     };
     // The queries are independent, so run them concurrently.
-    let (clusters, (queries, blocked, errors), pending, recent, discovery): (
-        Vec<Value>,
-        (i64, i64, i64),
-        i64,
-        Value,
-        Value,
-    ) = futures::try_join!(
+    let (clusters, counts, pending, recent, discovery): (Vec<Value>, Value, i64, Value, Value) = futures::try_join!(
         crate::clusters::accessible(&state, &user, &filters),
         async {
             Ok::<_, ApiError>(
-                sqlx::query_as(&history_sql)
+                sqlx::query_scalar(history_sql)
+                    .bind(user.org_role == "admin")
                     .bind(user.id)
                     .fetch_one(&state.db)
                     .await?,
@@ -707,9 +712,13 @@ rbac::ACCESS_SQL,
         "degraded": degraded,
         "down": down,
         "unknown": unknown,
-        "queries_24h": queries,
-        "blocked_24h": blocked,
-        "errors_24h": errors,
+        "queries_24h": counts.get("queries_24h"),
+        "blocked_24h": counts.get("blocked_24h"),
+        "errors_24h": counts.get("errors_24h"),
+        "ok_24h": counts.get("ok_24h"),
+        "running_24h": counts.get("running_24h"),
+        "unknown_24h": counts.get("unknown_24h"),
+        "cancelled_24h": counts.get("cancelled_24h"),
         "pending_approvals": pending,
         "recent_queries": recent.get("items"),
         "unhealthy_clusters": unhealthy,

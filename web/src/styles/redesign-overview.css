@@ -657,7 +657,27 @@ li[data-state='done'] > .ov-setup-mark {
   background: var(--verdict-allowed-bg);
   color: var(--verdict-allowed-fg);
 }
-/* The toggle that shows every step; only phones hide any. */
+/* With one step left, keep the action and progress visible at every width. */
+.ov-setup[data-compact]:not([data-all]) .ov-setup-steps {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ov-setup[data-compact]:not([data-all]) li:not([data-state='next']) {
+  display: none;
+}
+.ov-setup[data-compact] .ov-setup-all {
+  display: inline-block;
+}
+@container (min-width: 760px) {
+  .ov-setup[data-compact]:not([data-all]) li > div {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 16px;
+  }
+  .ov-setup[data-compact]:not([data-all]) .button {
+    grid-area: 1 / 2 / 3;
+    align-self: center;
+    margin: 0;
+  }
+}
 .ov-setup-all {
   display: none;
   margin-top: 10px;

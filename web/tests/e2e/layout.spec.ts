@@ -37,7 +37,7 @@ test('mobile approval view keeps decisions visible while the request scrolls', a
   await signIn(page);
   await go(page, '/approvals');
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .first()
     .click();
   await page.getByRole('button', { name: 'Approve', exact: true }).waitFor();

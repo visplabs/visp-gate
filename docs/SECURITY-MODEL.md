@@ -270,7 +270,10 @@ fetched and one answer could not hold. It gives no new access:
 ## Audit
 
 Security-relevant changes and their audit records share a metadata transaction.
-Query intent and final status are written synchronously. Auxiliary events go
+Query intent is committed before execution. The gateway attempts to write
+the final status synchronously. On failure it queues a metadata update by
+History ID and retries without replaying SQL. If both writes fail throughout
+the retry period, the recorded outcome may remain unknown. Auxiliary events go
 through a bounded 4,096-event queue that waits at most 250 ms per event and may
 lose events in a crash; permanent failures log structured `audit_dead_letter`
 records. The queue is written in batches of up to 256 events, one statement

@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { createMockTransport } from '../src/api/mock';
 import type {
   Analysis,
+  HistoryEntry,
+  Page,
   Approval,
   Cluster,
   QueryResult,
@@ -63,7 +65,9 @@ describe('demo API safety and lifecycle', () => {
     ).rejects.toMatchObject({ status: 403 });
   });
   it('allows another admin to approve, executes once, and retains the result', async () => {
-    const { api, cluster } = await setup();
+    const { api } = await setup();
+    const clusters = await api<{ items: Cluster[] }>('/clusters');
+    const cluster = clusters.items.find((c) => c.name === 'checkout-staging')!;
     const approval = await api<Approval>(
       '/approvals',
       post({
@@ -80,12 +84,20 @@ describe('demo API safety and lifecycle', () => {
     expect(
       await api<Approval>(`/approvals/${approval.id}/execute`, post({})),
     ).toMatchObject({ status: 'executed', result: { affected_rows: 1 } });
+    const history = await api<Page<HistoryEntry>>('/history');
+    expect(
+      history.items
+        .filter((row) => row.approval_id === approval.id)
+        .map((row) => row.execution_kind)
+        .sort(),
+    ).toEqual(['execution', 'preview']);
     await expect(
       api(`/approvals/${approval.id}/execute`, post({})),
     ).rejects.toMatchObject({ status: 409 });
   });
   it('cancels by client-generated query id and records blocked history', async () => {
     const { api, cluster } = await setup();
+    const before = await api<{ ok_24h: number }>('/overview');
     const query_id = crypto.randomUUID();
     const pending = api<QueryResult>(
       `/clusters/${cluster.id}/query`,
@@ -93,6 +105,10 @@ describe('demo API safety and lifecycle', () => {
     );
     await api(`/queries/${query_id}/cancel`, post({}));
     await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+    expect(await api('/overview')).toMatchObject({
+      ok_24h: before.ok_24h,
+      cancelled_24h: 1,
+    });
     await expect(
       api(`/clusters/${cluster.id}/query`, post({ sql: 'DELETE FROM users' })),
     ).rejects.toMatchObject({ code: 'query_denied' });
@@ -100,6 +116,25 @@ describe('demo API safety and lifecycle', () => {
       '/history?status=blocked',
     );
     expect(history.items.some((row) => row.status === 'blocked')).toBe(true);
+  });
+  it('scopes member totals and review queues to the corresponding lists', async () => {
+    const { api } = await setup();
+    const { user } = await api<{ user: User }>(
+      '/auth/login',
+      post({ email: 'member@visp.dev', password: 'demo-password' }),
+    );
+    const rows = await api<Page<HistoryEntry>>('/history?window=24h&limit=200');
+    expect(rows.items.every((row) => row.user_id === user.id)).toBe(true);
+    const pending = await api<Page<Approval>>('/approvals?status=pending');
+    expect(await api('/overview')).toMatchObject({
+      queries_24h: rows.items.length,
+      ok_24h: rows.items.filter((row) => row.status === 'ok').length,
+      pending_approvals: pending.items.length,
+    });
+    expect(await api('/approvals?reviewable=true')).toMatchObject({
+      items: [],
+      counts: { reviewable: 0 },
+    });
   });
   it('does not expose connection passwords and prevents deleting a populated project', async () => {
     const { api, cluster } = await setup();

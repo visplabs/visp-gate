@@ -10,11 +10,7 @@ import type {
 } from '../../api/types';
 import type { GateVerdict } from '../../lib/verdict';
 
-/** `GET /overview`. The 24-hour counts cover the clusters the caller can
- * reach, people's and agents' queries alike. `blocked_24h` counts the
- * history rows with status `blocked`: statements the guard refused, and
- * writes it stopped because they need a person. `errors_24h` counts status
- * `error`. `pending_approvals` is a count of right now, not of 24 h. */
+/** Counts use History and Approvals visibility for the signed-in user. */
 export type Overview = {
   clusters_total: number;
   healthy: number;
@@ -22,6 +18,10 @@ export type Overview = {
   down: number;
   unknown: number;
   queries_24h: number;
+  ok_24h: number;
+  running_24h: number;
+  unknown_24h: number;
+  cancelled_24h: number;
   blocked_24h: number;
   errors_24h: number;
   pending_approvals: number;
@@ -43,13 +43,7 @@ export type GateTile = {
   note?: string;
 };
 
-/** Statements of the last 24 hours that the guard let through and that did
- * not fail: `queries_24h` less `blocked_24h` (status `blocked`) and
- * `errors_24h` (status `error`). That is the History list of status `ok`,
- * except runs still going, cancelled or of unknown outcome: the API does
- * not count those apart. */
-export const allowedCount = (data: Overview) =>
-  Math.max(0, data.queries_24h - data.blocked_24h - data.errors_24h);
+export const allowedCount = (data: Overview) => data.ok_24h;
 
 /** One tile per verdict the API can back, each saying the time it covers.
  * There is no masked count, so Masked has no tile. Held counts the requests
@@ -62,9 +56,9 @@ export function gateTiles(data: Overview): GateTile[] {
       count: allowed,
       window: '24 h',
       meaning: allowed
-        ? 'let through, and did not fail'
-        : 'Nothing ran in 24 hours',
-      to: '/history?status=ok',
+        ? 'completed successfully'
+        : 'Nothing completed in 24 hours',
+      to: '/history?status=ok&window=24h',
       note: data.errors_24h
         ? `${data.errors_24h.toLocaleString('en')} more let through, then failed on the database`
         : undefined,
@@ -88,7 +82,7 @@ export function gateTiles(data: Overview): GateTile[] {
       meaning: data.blocked_24h
         ? 'stopped by the guard'
         : 'Nothing blocked in 24 hours',
-      to: '/history?status=blocked',
+      to: '/history?status=blocked&window=24h',
     },
   ];
 }

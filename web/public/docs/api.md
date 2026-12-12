@@ -205,6 +205,8 @@ interface QueryResult {
 
 interface HistoryEntry {
   id: string;
+  execution_kind: 'preview' | 'execution' | null; // null for older entries
+  approval_id: string | null; // correlates a preview and its eventual execution
   cluster_id: string;
   cluster_name: string;
   user_id: string;
@@ -403,9 +405,11 @@ interface SchemaTree {
 ### Overview
 
 - `GET /overview` → `{clusters_total, healthy, degraded, down, unknown,
-queries_24h, blocked_24h, errors_24h, pending_approvals,
+queries_24h, ok_24h, blocked_24h, errors_24h, running_24h, cancelled_24h,
+unknown_24h, pending_approvals,
 recent_queries: HistoryEntry[] (≤10), unhealthy_clusters: Cluster[]}`
-  (scoped to clusters the caller can access).
+  Health covers accessible clusters. Query counts and recent attempts use
+  History visibility. The pending count uses Approvals visibility.
 
 ### Users
 
@@ -578,8 +582,14 @@ changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes every
   Errors: `query_denied` 422 (`details: Analysis`), `approval_required` 409 (`details: Analysis`),
   `cost_exceeded` 422 (`details: {cost, max_cost}`), `busy` 429, `upstream` 502 (`message` = DB error).
 - `POST /queries/:query_id/cancel` → `204` (own queries; admins any).
-- `GET /history?cluster_id=&user_id=&status=&limit=&cursor=` → `{items: HistoryEntry[], next_cursor}`.
+- `GET /history?cluster_id=&user_id=&status=&from=&to=&window=24h&limit=&cursor=` → `{items: HistoryEntry[], next_cursor}`.
   Members see only their own; org admins see all. `limit` must be 1–200.
+  Optional `from` and `to` are inclusive UTC dates (`YYYY-MM-DD`).
+  The optional `window=24h` applies a rolling cutoff. All filters precede pagination.
+  A successful preview rolls back. Its approval ID can precede request creation,
+  so a failed preview may have an ID without a stored approval.
+  A lost commit acknowledgement returns HTTP 502 `outcome_unknown` and
+  records `unknown`. Verify the target data before submitting another write.
   `running` is durably recorded before target execution. Abandoned executions become
   `unknown` after recovery; this does not imply success or rollback. History `id` is a
   fresh identity for each attempt and is distinct from the cancellation `query_id`.
@@ -591,10 +601,17 @@ changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes every
   reads, which cannot be previewed or bound). The
   write is first tried in a dry run (see below); a write that fails in the dry run is
   refused with the same error and is not stored.
-- `GET /approvals?status=&cluster_id=&mine=true&limit=50&cursor=` → `{items: Approval[], next_cursor: string | null}`.
+- `GET /approvals?status=&cluster_id=&mine=true&reviewable=true&q=&limit=50&cursor=` → `{items: Approval[], next_cursor: string | null, counts}`.
   Org admins see all, scoped admins see requests on administered clusters, and other
   members see their own requests. Detail/review/execution also check current access.
   Keyset pagination orders by creation time and ID descending; `limit` must be 1–100.
+  Optional `q` searches the reason, full SQL, requester and agent names
+  case-insensitively. `counts` contains `all`, `mine`, `pending`, `approved` and
+  `reviewable` for the visible cluster and search selection before tab filters.
+  `reviewable=true` restricts results to pending requests by other people that
+  the caller can review. It orders by highest risk, nearest expiry and ID.
+  Use a fresh cursor when changing filters. Combining `mine=true` with
+  `reviewable=true` yields no rows.
   List items set `result`, `preview` and `receipt` to null, truncate `sql` to 2,000 characters, and set
   `sql_truncated` to true when truncated. `GET /approvals/:id` returns full SQL
   and result, with `sql_truncated: false`. `executing` claims are never expired;
@@ -620,6 +637,10 @@ changes) counts 0, and its preview says 0 rows although `TRUNCATE` removes every
   `run: true` the request is approved and then run at once, as `execute` does.
 - `POST /approvals/:id/reject` `{note}` → `Approval` (`run: true` is 400)
 - `POST /approvals/:id/execute` → `Approval` with `result` (requester or approver; once; approval valid 24h)
+  If the target confirmed a commit but the gateway cannot confirm its metadata,
+  execution can return `{id, status: "executed", result, receipt: null, metadata_pending: true}`.
+  The same applies to approval with `run: true`. Recheck the request and
+  target before taking further action. Never replay the write automatically.
 - `POST /approvals/:id/withdraw` → `Approval` (requester only; `pending` or `approved` →
   `withdrawn`; else 409)
 - `GET /approvals/:id/receipt` → `{receipt, valid, digest_matches, signed_with_current_key}`
@@ -1033,7 +1054,7 @@ clusters: [{id, name, engine, provider, region, environment, level, enforced_by}
   | `outcome_unknown` | "Nobody knows whether the write ran. Your owner can see more."   | `stop`          |
   | `write_failed`    | "The write failed when it ran. Your owner can see why."          | `ask_owner`     |
 
-  `outcome_unknown` means the node that ran the write was lost. `write_failed` covers
+  `outcome_unknown` means the node was lost or the commit was unconfirmed. `write_failed` covers
   every other failure, also an old failed request with no stored code; the request is
   used up. A failed write is never told to retry later, to choose another database or to
   rewrite its SQL. People see the full text in `Approval.error`, which can hold counts
@@ -1192,7 +1213,8 @@ clusters: [{id, name, engine, provider, region, environment, level, enforced_by}
 
 ### Audit
 
-- `GET /audit?action=&actor_id=&limit=&cursor=` → `{items: AuditEvent[], next_cursor}` (org admin).
+- `GET /audit?action=&actor_id=&from=&to=&limit=&cursor=` → `{items: AuditEvent[], next_cursor}` (org admin).
+  Optional `from` and `to` are inclusive UTC dates (`YYYY-MM-DD`) applied before pagination.
   `action` is an exact match; `limit` must be 1–200. The list is ordered by `created_at`,
   then `id`, newest first. Its cursor names the last event of a page and nothing else; the
   time of that event is read in the database. So an event whose `created_at` is not a
@@ -1200,7 +1222,7 @@ clusters: [{id, name, engine, provider, region, environment, level, enforced_by}
   PostgreSQL prints it (`"infinity"`), and does not end the list. A cursor whose event no
   longer exists is 400 `validation`. `query.execute` durably records
   every authorized query attempt before target I/O, including blocked attempts;
-  details contain `{query_id, history_id, status}` with initial `running`/`blocked`
+  details contain `{query_id, history_id, status, agent_id, execution_kind, approval_id}` with initial `running`/`blocked`
   status. Final outcome is in history. Approval actions are `approval.create`,
   `approval.preview` (`{affected_rows, bound_to}`), `approval.approve`, `approval.reject`,
   `approval.withdraw` (`{agent_id}`), `approval.execute` (claim), `approval.executed`,

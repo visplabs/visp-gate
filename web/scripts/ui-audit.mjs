@@ -174,7 +174,7 @@ for (const width of [1440, 390])
       .click();
     await navigate(page, '/approvals');
     await page
-      .getByRole('button', { name: 'Review', exact: true })
+      .getByRole('button', { name: /^Review / })
       .first()
       .click();
     await page.waitForTimeout(500);
