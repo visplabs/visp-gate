@@ -784,6 +784,23 @@ test('closing a request gives focus back to its row; a link to a missing request
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 
+test('closing an approval preserves focus moved to the user menu during navigation', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/approvals?id=${MYSQL_PENDING}`);
+  const close = detail(page).getByRole('button', { name: 'Close approval' });
+  const menu = page.getByRole('button', { name: 'User menu' });
+  await close.focus();
+  // Move focus in the same event turn, before the router commits the change.
+  await close.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    document.querySelector<HTMLElement>('[aria-label="User menu"]')?.focus();
+  });
+  await expect(close).toHaveCount(0);
+  await expect(menu).toBeFocused();
+});
+
 test('approved and running requests have not run: they show their status, not Allowed', async ({
   page,
 }) => {

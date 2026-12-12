@@ -120,10 +120,16 @@ export function ApprovalsPage() {
   };
   useEffect(() => {
     if (selected || !returnTo.current) return;
-    const row = document.getElementById(`row-${returnTo.current}`);
+    const id = returnTo.current;
+    returnTo.current = null;
+    // The route change may finish after the user has opened another control.
+    // Moving focus out of an open menu would dismiss it.
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest('.ar-page'))
+      return;
+    const row = document.getElementById(`row-${id}`);
     const list = listPane.current?.querySelector<HTMLElement>('.ar-list');
     (row ?? list ?? listPane.current)?.focus();
-    returnTo.current = null;
   }, [selected, view]);
   return (
     <div className="ar-page" data-view={view}>

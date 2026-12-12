@@ -7,7 +7,7 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-12
+## [0.3.0] - 2026-12-13
 
 ### Security
 
@@ -28,6 +28,8 @@ change the API and storage schema; migrations run automatically at startup.
   matching records. Filtered empty states offer a way to clear filters.
 - Editing SQL labels the previous result and its export. Cancelling a read
   no longer prompts a SQL correction.
+- Closing an approval no longer pulls focus away from the user menu if
+  you open it before navigation finishes.
 
 ### Added
 
