@@ -112,7 +112,8 @@ jobs:
       - name: Live write and replica routing with disposable PostgreSQL
         run: |
           if ! command -v nginx; then sudo apt-get update && sudo apt-get install -y nginx; fi
-          export PATH="$(pg_config --bindir):$PATH"
+          pg_bin=$(pg_config --bindir)
+          export PATH="$pg_bin:$PATH"
           bash scripts/replica-smoke.sh
   docker:
     runs-on: ubuntu-latest

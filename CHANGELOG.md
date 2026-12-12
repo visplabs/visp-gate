@@ -9,6 +9,11 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [0.3.0] - 2026-12-12
 
+### Security
+
+- Updated `serde_json` to 1.0.157 to address RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+
 ### Fixed
 
 - A confirmed database commit keeps its successful result when a History

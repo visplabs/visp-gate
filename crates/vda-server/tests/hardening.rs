@@ -3397,17 +3397,22 @@ async fn the_database_is_the_judge_for_agents() {
         "only {refused_by_database} reached the database"
     );
     // The agent login cannot change anything either, whatever the guard thinks.
-    let attempt: Result<_, sqlx::Error> = async {
-        let login = target_url.replacen("vda:test-password", &format!("{role}:agent-login-pw"), 1);
-        let pool = sqlx::PgPool::connect(&login).await?;
-        let outcome = sqlx::query(&format!("UPDATE {schema}.users SET note='x'"))
-            .execute(&pool)
-            .await;
-        pool.close().await;
-        outcome
-    }
-    .await;
-    assert!(attempt.is_err(), "the agent login could write");
+    let login = target_url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .username(&role)
+        .password("agent-login-pw");
+    let pool = sqlx::PgPool::connect_with(login).await.unwrap();
+    let denied = sqlx::query(&format!("UPDATE {schema}.users SET note='x'"))
+        .execute(&pool)
+        .await
+        .expect_err("the agent login could write");
+    pool.close().await;
+    assert_eq!(
+        denied.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("42501"),
+        "expected insufficient privilege, got {denied}"
+    );
     // A person's query is not affected: it still uses the cluster's own login.
     let (s, v) = f
         .request(

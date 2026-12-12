@@ -446,10 +446,11 @@ pub async fn list(
         None
     };
     let mut page = db::page(items, limit)?;
+    let fields = page.as_object_mut().ok_or_else(ApiError::internal)?;
     if ranked {
-        page["next_cursor"] = json!(next);
+        fields.insert("next_cursor".into(), json!(next));
     }
-    page["counts"] = counts;
+    fields.insert("counts".into(), counts);
     Ok(Json(page))
 }
 async fn visible(state: &AppState, user: &User, id: Uuid) -> Result<(Uuid, Uuid), ApiError> {
