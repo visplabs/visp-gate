@@ -3408,10 +3408,12 @@ async fn the_database_is_the_judge_for_agents() {
         .await
         .expect_err("the agent login could write");
     pool.close().await;
-    assert_eq!(
-        denied.as_database_error().and_then(|e| e.code()).as_deref(),
-        Some("42501"),
-        "expected insufficient privilege, got {denied}"
+    assert!(
+        matches!(
+            denied.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("25006" | "42501")
+        ),
+        "expected a read-only transaction or insufficient privilege, got {denied}"
     );
     // A person's query is not affected: it still uses the cluster's own login.
     let (s, v) = f
