@@ -276,7 +276,7 @@ test('approval actions expire promptly in both themes and viewport sizes', async
       );
     }
 });
-test('date range filters loaded history and CSV export is explicit', async ({
+test('date range filters history before paging and CSV export is explicit', async ({
   page,
 }) => {
   await signIn(page);

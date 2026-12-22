@@ -615,7 +615,10 @@ test.describe('D02: a failed query says what failed and offers what can help', (
     await expect(failure(page).locator('[data-ending="cancelled"]')).toHaveText(
       'Cancelled',
     );
-    await expect(failure(page).getByRole('button')).toHaveText(['Run again']);
+    await expect(failure(page).getByRole('button')).toHaveText([
+      'Run again',
+      'Dismiss',
+    ]);
   });
 });
 
@@ -776,18 +779,24 @@ test('D05: finished requests have their own view with a count', async ({
   await expect(page.locator(`#row-${EXECUTED}`)).toBeVisible();
 });
 
-test('D17: approval search reads the SQL as it is shown', async ({ page }) => {
+test('D17: approval search reads the SQL, the reason and the names', async ({
+  page,
+}) => {
   await signIn(page);
   await go(page, '/approvals?tab=all');
-  const search = page.getByLabel('Search loaded approvals');
-  // Stored as status = 'paused' and shown so: spacing does not matter.
-  await search.fill("status='paused'");
-  await expect(page.locator('.ar-count')).toHaveText(
-    /^[1-9]\d* of \d+ match(?:es)? “status='paused'”$/,
+  const search = page.getByLabel('Search approvals');
+  const count = page.locator('.ar-count');
+  // The SQL as it is shown, in any case.
+  await search.fill("STATUS = 'paused'");
+  await expect(count).toHaveText(
+    /^[1-9]\d* requests? matching “STATUS = 'paused'”$/,
   );
-  // The requester's email is searched too.
-  await search.fill('member@visp.dev');
-  await expect(page.locator('.ar-count')).toHaveText(/^[1-9]\d* of \d+ match/);
+  await expect(page.locator('.ar-row').first()).toBeVisible();
+  // What the field says it searches: the person who asked, and the agent.
+  await search.fill('support-assistant');
+  await expect(count).toHaveText(/^[1-9]\d* requests? matching/);
+  for (const row of await page.locator('.ar-row').all())
+    await expect(row).toContainText('support-assistant');
 });
 
 test('D20: the note Reject asks for is an error, and it goes when the reviewer moves on', async ({
@@ -922,7 +931,7 @@ test('D17: a search with no match here says where it matches', async ({
 }) => {
   await signIn(page);
   await go(page, '/approvals');
-  const search = page.getByLabel('Search loaded approvals');
+  const search = page.getByLabel('Search approvals');
   // Only a finished request has these words; the view is Pending.
   await search.fill('Cancel subscription 5');
   await expect(
@@ -989,11 +998,11 @@ test('D17: with a cluster chosen, the matches in other views are that cluster’
   await signIn(page);
   await go(page, `/approvals?tab=pending&cluster_id=${PRODUCTION}`);
   await expect(viewTab(page, 'All')).toHaveText(/\d/);
-  const search = page.getByLabel('Search loaded approvals');
+  const search = page.getByLabel('Search approvals');
   // The one request with these words is on another cluster.
   await search.fill('Cancel subscription 5');
   await expect(page.locator('.ar-count')).toHaveText(
-    '0 of 1 match “Cancel subscription 5”',
+    '0 requests matching “Cancel subscription 5”',
   );
   await expect(otherViews(page)).toHaveCount(0);
   await expect(showInAll(page)).toHaveCount(0);
@@ -1002,7 +1011,7 @@ test('D17: with a cluster chosen, the matches in other views are that cluster’
   await expect(otherViews(page)).toHaveText('3 requests match in other views.');
   await showInAll(page).click();
   await expect(page.locator('.ar-count')).toHaveText(
-    '3 of 4 match “Repair an incorrect display name”',
+    '3 requests matching “Repair an incorrect display name”',
   );
   await expect(page.locator('.ar-row')).toHaveCount(3);
 });
@@ -1025,14 +1034,14 @@ test('D17: spaces alone are not a search', async ({ page }) => {
   const count = page.locator('.ar-count');
   await expect(count).toHaveText(/^\d+ requests$/);
   const all = await count.textContent();
-  const search = page.getByLabel('Search loaded approvals');
+  const search = page.getByLabel('Search approvals');
   await search.fill('   ');
   // The field shows what the address holds: the list has been drawn again.
   await expect(search).toHaveValue('   ');
   await expect(count).toHaveText(all!);
   // Spaces around the words are not part of them.
   await search.fill(' Cancel subscription 5 ');
-  await expect(count).toHaveText(/^1 of \d+ matches “Cancel subscription 5”$/);
+  await expect(count).toHaveText('1 request matching “Cancel subscription 5”');
 });
 
 /** Sixty newer requests, all waiting: every seeded one is past the first page. */
@@ -1053,32 +1062,34 @@ const sixtyNewer = (page: Page) =>
 const loadMore = (page: Page) =>
   page.getByRole('button', { name: 'Load more', exact: true });
 
-test('D17: beyond the first 50, a search with no match here offers to load more', async ({
+test('D17: beyond the first 50, a search finds every match', async ({
   page,
 }) => {
   await signIn(page);
   await sixtyNewer(page);
-  // Finished requests do hold these words, past the fifty that are loaded.
+  // The finished requests are older than the fifty newest: the server
+  // searches them all, so they are found without loading more.
   await go(page, '/approvals?tab=done&q=UPDATE');
-  await expect(viewTab(page, 'All')).toHaveText(/\d/);
-  await expect(loadMore(page)).toBeVisible();
-  await expect(
-    page.getByRole('heading', { name: 'None in the 50 loaded match “UPDATE”' }),
-  ).toBeVisible();
-  await expect(page.locator('.ar-count')).toHaveText(
-    '0 of 0 match “UPDATE” in the 50 loaded',
-  );
-  // The loaded ones that match, in other views, are still offered.
-  await expect(otherViews(page)).toContainText(
-    '50 loaded requests match in other views.',
-  );
-  await expect(showInAll(page)).toBeVisible();
-  await loadMore(page).click();
   await expect(page.locator(`#row-${EXECUTED}`)).toBeVisible();
+  const listed = await page.locator('.ar-row').count();
   await expect(page.locator('.ar-count')).toHaveText(
-    /^[1-9]\d* of \d+ match(?:es)? “UPDATE”$/,
+    `${listed} requests matching “UPDATE”`,
   );
-  // The button went with the empty state: the focus is on the list's pane.
+  await expect(viewTab(page, 'Done')).toHaveText(`Done ${listed}`);
+  await expect(loadMore(page)).toHaveCount(0);
+  // A search with no match here counts every match of the other views,
+  // loaded or not.
+  await page.getByLabel('Search approvals').fill('Bulk fix');
+  await expect(
+    page.getByRole('heading', { name: 'No requests in Done match “Bulk fix”' }),
+  ).toBeVisible();
+  await expect(otherViews(page)).toHaveText(
+    '60 requests match in other views.',
+  );
+  await showInAll(page).click();
+  await expect(page.locator('.ar-count')).toHaveText(
+    '50 of 60 requests matching “Bulk fix”',
+  );
   await expect(page.locator('.ar-list-pane')).toBeFocused();
 });
 
@@ -1092,62 +1103,73 @@ test('D05: beyond the first 50, Approved reads its own requests', async ({
   await expect(page.locator(`#row-${id(801)}`)).toBeVisible();
   await expect(page.locator(`#row-${id(802)}`)).toBeVisible();
   await expect(page.locator('.ar-count')).toHaveText('2 requests');
-  // This view is read to its end: its count is exact. Others are not.
+  // Every count is exact, whatever was read.
   await expect(viewTab(page, 'Approved')).toHaveText('Approved 2');
-  await expect(viewTab(page, 'All')).toHaveText('All 52+');
+  await expect(viewTab(page, 'All')).toHaveText('All 75');
 });
 
-test('D05: beyond the first 50, a view read to its end has an exact count', async ({
+test('D05: beyond the first 50, a view says how much of it is loaded', async ({
   page,
 }) => {
   await signIn(page);
   await sixtyNewer(page);
   await go(page, '/approvals');
-  await expect(page.locator('.ar-count')).toHaveText(
-    '50 requests in the 50 loaded',
-  );
-  await expect(viewTab(page, 'Pending')).toHaveText('Pending 50+');
+  await expect(page.locator('.ar-count')).toHaveText('50 of 67 requests');
+  await expect(viewTab(page, 'Pending')).toHaveText('Pending 67');
+  await expect(page.locator('.ar-row')).toHaveCount(50);
   await loadMore(page).click();
   await expect(page.locator('.ar-count')).toHaveText('67 requests');
+  await expect(page.locator('.ar-row')).toHaveCount(67);
   await expect(viewTab(page, 'Pending')).toHaveText('Pending 67');
-  // The other views are still counted from what was read.
-  await expect(viewTab(page, 'All')).toHaveText('All 67+');
+  await expect(viewTab(page, 'All')).toHaveText('All 75');
+  // The button went with the last page: the focus is on the list's pane.
+  await expect(loadMore(page)).toHaveCount(0);
+  await expect(page.locator('.ar-list-pane')).toBeFocused();
 });
 
-test('D05: beyond the first 50, a count does not fall when another view opens', async ({
+test('D05: beyond the first 50, the counts stay when another view opens', async ({
   page,
 }) => {
   await signIn(page);
   await sixtyNewer(page);
   await go(page, '/approvals?tab=done');
-  await loadMore(page).click();
   await expect(viewTab(page, 'Done')).toHaveText('Done 6');
-  // Mine is not read to its end: what was read before is still counted,
-  // and the count says that there may be more.
+  // Every text the tabs show from here on.
+  await page.evaluate(() => {
+    const seen = new Set<string>();
+    Object.assign(window, { seenCounts: seen });
+    const tabs = document.querySelector('.ar-tabs [role="tablist"]')!;
+    const read = () => {
+      for (const tab of tabs.querySelectorAll('[role="tab"]'))
+        seen.add(tab.textContent!);
+    };
+    read();
+    new MutationObserver(read).observe(tabs, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
   await viewTab(page, 'Mine').click();
-  await expect(page.locator('.ar-count')).toHaveText(
-    '50 requests in the 50 loaded',
-  );
-  await expect(viewTab(page, 'Done')).toHaveText('Done 6+');
+  await expect(page.locator('.ar-count')).toHaveText(/^50 of \d+ requests$/);
+  // No count went away or changed while the view was read.
+  expect(
+    await page.evaluate(
+      () => [...(Reflect.get(window, 'seenCounts') as Set<string>)].length,
+    ),
+  ).toBe(5);
 });
 
-test('D05: beyond the first 50, Done says what is loaded and the counts follow', async ({
+test('D05: beyond the first 50, Done lists its own and the counts follow', async ({
   page,
 }) => {
   await signIn(page);
   await sixtyNewer(page);
   await go(page, '/approvals?tab=done');
   const done = page.getByRole('tab', { name: /^Done/ });
-  await expect(
-    page.getByRole('heading', { name: /^None in the \d+ loaded$/ }),
-  ).toBeVisible();
-  await expect(page.locator('.ar-count')).toHaveText(
-    /^0 requests in the \d+ loaded$/,
-  );
-  await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await expect(page.locator(`#row-${EXECUTED}`)).toBeVisible();
   const listed = await page.locator('.ar-row').count();
-  // Everything is loaded now: the tab counts what the list shows.
+  // The tab counts what the list shows.
   await expect(done).toHaveText(`Done ${listed}`);
   await expect(page.locator('.ar-count')).toHaveText(`${listed} requests`);
   // On a phone the two rows of views each fill the width.
@@ -1323,7 +1345,7 @@ test('D06: a linked query that is not on screen says where it is', async ({
     await go(page, '/overview');
     await go(page, `/history?entry=${id(400)}&from=2099-01-01`);
     await expect(note, `${width}`).toHaveText(
-      'The linked query is hidden by the date range. Clear the dates to see it.',
+      'The linked query is not in this list. It may be hidden by the date range, older than the history kept, or belong to someone you cannot see.',
     );
     // The note's own way out keeps the link: the row opens, marked, in
     // view and focused.
@@ -1602,7 +1624,7 @@ test('D07: History shows the agent and its task, and exports them', async ({
   const { readFile } = await import('node:fs/promises');
   const csv = await readFile(file, 'utf8');
   expect(csv.split('\r\n')[0]).toBe(
-    '"id","cluster","user","agent_id","agent_name","task","sql","verdict","status","error","rows","duration_ms","created_at","kind","executed_by_email","approval_id"',
+    '"id","cluster","user","agent_id","agent_name","task","sql","verdict","status","error","rows","duration_ms","created_at","kind","executed_by_email","approval_id","execution_kind"',
   );
   expect(csv).toContain(`"${id(900)}","support-assistant"`);
   expect(csv).toContain('"Completed"');
@@ -3740,7 +3762,7 @@ for (const [width, height] of [
     expect(
       stops.filter((stop) => stop === 'All requests').length,
     ).toBeGreaterThan(1);
-    expect(stops).not.toContain('Search loaded approvals');
+    expect(stops).not.toContain('Search approvals');
     expect(stops).not.toContain('Approval cluster');
     expect(page.url()).toBe(address);
     // Back in the list, the filters are there again. (The walk may end on
@@ -3750,7 +3772,7 @@ for (const [width, height] of [
       await expect(page.getByRole('tooltip')).toHaveCount(0);
     }
     await page.keyboard.press('Escape');
-    await expect(page.getByLabel('Search loaded approvals')).toBeVisible();
+    await expect(page.getByLabel('Search approvals')).toBeVisible();
     await expect(page.getByLabel('Approval cluster')).toBeVisible();
   });
 
@@ -3961,7 +3983,7 @@ test('D13: an empty approvals search says so and can be cleared', async ({
 }) => {
   await signIn(page);
   await go(page, '/approvals?tab=all');
-  const search = page.getByLabel('Search loaded approvals');
+  const search = page.getByLabel('Search approvals');
   await search.fill('zzzz-no-such-request');
   await expect(
     page.getByRole('heading', { name: 'No requests match these filters' }),
@@ -4063,13 +4085,13 @@ for (const [path, rows] of [
       expect(await range.getAttribute('aria-describedby')).toBe(
         await why.getAttribute('id'),
       );
-      await expect(
-        page.getByRole('button', { name: 'All loaded dates' }),
-      ).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'All dates' })).toHaveCount(
+        0,
+      );
     }
     // Choosing the dates again puts the address right.
     await range.click();
-    await page.getByRole('button', { name: 'All loaded dates' }).click();
+    await page.getByRole('button', { name: 'All dates' }).click();
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(range).not.toHaveAttribute('aria-invalid', 'true');
     expect(new URL(page.url()).searchParams.get('from')).toBeNull();
@@ -4230,6 +4252,8 @@ test('D14: History offers to load more only when there is more', async ({
   );
   await page.clock.fastForward(20_000);
   await go(page, '/overview');
+  // History must be left before it is opened again, or it reads nothing.
+  await page.getByRole('heading', { name: 'Workspace overview' }).waitFor();
   await go(page, '/history');
   await expect(note).toContainText('50 matching of 50 loaded queries');
   await expect(note).toContainText('Load more');
@@ -4251,8 +4275,17 @@ test('D13: an audit filter that hides everything says so', async ({ page }) => {
   await page
     .getByRole('combobox', { name: 'Filter audit action' })
     .fill('nothing.like.this');
+  // Older events are still to be read, so it speaks of the loaded ones only.
   await expect(
-    page.getByRole('heading', { name: 'No audit events match these filters' }),
+    page.getByRole('heading', {
+      name: 'No matches in the loaded events yet',
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByText('Load more to look in older events'),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Load more events' }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
   const filter = page.getByRole('combobox', { name: 'Filter audit action' });
@@ -4265,7 +4298,7 @@ test('D13: an audit filter that hides everything says so', async ({ page }) => {
   await expect(page).toHaveURL(/action_start=nothing/);
 });
 
-test('D13: dates that hide every loaded audit event point to the older ones', async ({
+test('D13: dates that no audit event is in say so, with nothing more to load', async ({
   page,
 }) => {
   await signIn(page);
@@ -4273,13 +4306,14 @@ test('D13: dates that hide every loaded audit event point to the older ones', as
   await expect(
     page.getByRole('heading', { name: 'No audit events match these filters' }),
   ).toBeVisible();
-  // More events can be loaded, and the dates only look in the loaded ones.
+  // The server looked in the whole log: there is no older page to offer.
+  // (day-range.spec.ts has the page trimmed to empty while more exist.)
   await expect(
     page.getByRole('button', { name: 'Load more events' }),
-  ).toBeVisible();
-  await expect(
-    page.getByText('Load more to look in older events'),
-  ).toBeVisible();
+  ).toHaveCount(0);
+  await expect(page.getByText('Load more to look in older events')).toHaveCount(
+    0,
+  );
 });
 
 test('D13: Approvals, Access, Clusters and Users clear their filters the same way', async ({
@@ -4288,7 +4322,7 @@ test('D13: Approvals, Access, Clusters and Users clear their filters the same wa
   await signIn(page);
   // Approvals: a search, cleared, is a step back, and focus stays put.
   await go(page, '/approvals?tab=all');
-  const search = page.getByLabel('Search loaded approvals');
+  const search = page.getByLabel('Search approvals');
   await search.fill('zzzz-no-such-request');
   await expect(
     page.getByRole('heading', { name: 'No requests match these filters' }),
@@ -4810,7 +4844,7 @@ test('D24: the palette opens on Audit and stays open when the page writes its ow
   await expect(page).toHaveURL(/action_start=nothing/);
   // The page has answered the new address (behind the palette).
   await expect(
-    page.getByText('No audit events match these filters'),
+    page.getByText('No matches in the loaded events yet'),
   ).toBeAttached();
   await expect(search).toBeVisible();
   await expect(search).toBeFocused();
@@ -5033,7 +5067,7 @@ for (const [width, height] of [
       ['/clusters', 'Search clusters'],
       ['/access', 'Search grants'],
       ['/users', 'Search users'],
-      ['/approvals?tab=all', 'Search loaded approvals'],
+      ['/approvals?tab=all', 'Search approvals'],
     ] as const) {
       await go(page, path);
       const field = page.getByLabel(label);

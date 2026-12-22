@@ -7,6 +7,7 @@
 //! affected-row caps, and server-side cancellation.
 
 mod cancel;
+pub use cancel::CommitState;
 mod decode;
 mod limits;
 mod mysql;
@@ -250,6 +251,9 @@ impl From<&str> for DatabaseError {
 /// Stable connector failures consumed by the server query pipeline.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectorError {
+    /// COMMIT was attempted but the target did not confirm its outcome.
+    #[error("write outcome unknown")]
+    OutcomeUnknown,
     /// Transport, authentication or invalid pool configuration.
     #[error("connection failed: {0}")]
     Connect(String),
@@ -488,9 +492,39 @@ impl TargetPool {
         max_affected_rows: u64,
         cancel: CancellationToken,
     ) -> Result<QueryResult, ConnectorError> {
+        self.execute_bound_write_tracked(
+            sql,
+            expected,
+            limits,
+            max_affected_rows,
+            cancel,
+            &CommitState::default(),
+        )
+        .await
+    }
+
+    /// Like [`Self::execute_bound_write`], with a fresh per-operation marker for an outer deadline.
+    pub async fn execute_bound_write_tracked(
+        &self,
+        sql: WriteSql<'_>,
+        expected: &Expected,
+        limits: &ExecLimits,
+        max_affected_rows: u64,
+        cancel: CancellationToken,
+        commit: &CommitState,
+    ) -> Result<QueryResult, ConnectorError> {
         match self {
             Self::Postgres(pool) => {
-                postgres::bound_write(pool, sql, expected, limits, max_affected_rows, cancel).await
+                postgres::bound_write(
+                    pool,
+                    sql,
+                    expected,
+                    limits,
+                    max_affected_rows,
+                    cancel,
+                    commit,
+                )
+                .await
             }
             Self::Mysql(_) => Err(ConnectorError::Unsupported("bound writes on MySQL")),
         }
@@ -507,12 +541,32 @@ impl TargetPool {
         max_affected_rows: u64,
         cancel: CancellationToken,
     ) -> Result<QueryResult, ConnectorError> {
+        self.execute_write_tracked(
+            sql,
+            limits,
+            max_affected_rows,
+            cancel,
+            &CommitState::default(),
+        )
+        .await
+    }
+
+    /// Like [`Self::execute_write`], with a fresh per-operation marker for an outer deadline.
+    pub async fn execute_write_tracked(
+        &self,
+        sql: &str,
+        limits: &ExecLimits,
+        max_affected_rows: u64,
+        cancel: CancellationToken,
+        commit: &CommitState,
+    ) -> Result<QueryResult, ConnectorError> {
         match self {
             Self::Postgres(pool) => {
-                postgres::execute(pool, sql, limits, Some(max_affected_rows), cancel).await
+                postgres::execute(pool, sql, limits, Some((max_affected_rows, commit)), cancel)
+                    .await
             }
             Self::Mysql(pool) => {
-                mysql::execute(pool, sql, limits, Some(max_affected_rows), cancel).await
+                mysql::execute(pool, sql, limits, Some((max_affected_rows, commit)), cancel).await
             }
         }
     }

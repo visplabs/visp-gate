@@ -41,20 +41,26 @@ export function createMockTransport(options) {
 }`,
     });
   });
+/** An empty answer to `GET /approvals`, which always counts. */
+const NO_REQUESTS = `{
+    items: [], next_cursor: null,
+    counts: { all: 0, mine: 0, pending: 0, approved: 0, executing: 0, done: 0, reviewable: 0 },
+  }`;
 /** A workspace where nothing has run and nobody asked for a write. */
 const NO_ACTIVITY = `
-  if (path.startsWith('/history') || path.startsWith('/approvals?'))
+  if (path.startsWith('/approvals?')) value = ${NO_REQUESTS};
+  if (path.startsWith('/history'))
     value = { items: [], next_cursor: null };
   if (path === '/overview')
     value = { ...value, recent_queries: [], pending_approvals: 0, queries_24h: 0, blocked_24h: 0, errors_24h: 0 };
 `;
 /** Nothing in Needs you either. */
 const NOTHING_PENDING = `
-  if (path.startsWith('/approvals?')) value = { items: [], next_cursor: null };
+  if (path.startsWith('/approvals?')) value = ${NO_REQUESTS};
 `;
 /** Queries have run, but nobody asked for a write. */
 const HISTORY_ONLY = `
-  if (path.startsWith('/approvals?')) value = { items: [], next_cursor: null };
+  if (path.startsWith('/approvals?')) value = ${NO_REQUESTS};
 `;
 /** Nobody ran a query, but someone asked for a write. */
 const APPROVALS_ONLY = `
@@ -66,7 +72,8 @@ const NO_AGENTS = `
 `;
 /** A workspace just made: no database, no agent, nothing run. */
 const NEW_WORKSPACE = `
-  if (path.startsWith('/history') || path.startsWith('/approvals?') || path.startsWith('/agents'))
+  if (path.startsWith('/approvals?')) value = ${NO_REQUESTS};
+  if (path.startsWith('/history') || path.startsWith('/agents'))
     value = { items: [], next_cursor: null };
   if (path === '/clusters') value = { ...value, items: [] };
   if (path === '/overview')

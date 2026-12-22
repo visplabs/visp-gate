@@ -184,6 +184,10 @@ impl From<vda_connectors::ConnectorError> for ApiError {
             ),
             other => tracing::warn!(error = %other, "target operation failed"),
         }
+        if matches!(error, vda_connectors::ConnectorError::OutcomeUnknown) {
+            return Self::new(StatusCode::BAD_GATEWAY, "outcome_unknown",
+                "The database did not confirm COMMIT. The write may have taken effect. Check the target before retrying.");
+        }
         // The gateway refused an approved write before it ran: the policy's
         // row limit is now below the approved count. Nothing reached the
         // database, so this is not an upstream failure.

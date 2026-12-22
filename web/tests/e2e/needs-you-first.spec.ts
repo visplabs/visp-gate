@@ -74,11 +74,17 @@ export function createMockTransport(options) {
 }`,
     });
   });
+/** An empty answer to `GET /approvals`, which always counts. */
+const NO_REQUESTS = `{
+    items: [], next_cursor: null,
+    counts: { all: 0, mine: 0, pending: 0, approved: 0, executing: 0, done: 0, reviewable: 0 },
+  }`;
 const NOTHING_PENDING = `
-  if (path.startsWith('/approvals?')) value = { items: [], next_cursor: null };
+  if (path.startsWith('/approvals?')) value = ${NO_REQUESTS};
 `;
 const NEW_WORKSPACE = `
-  if (path.startsWith('/history') || path.startsWith('/approvals?') || path.startsWith('/agents'))
+  if (path.startsWith('/approvals?')) value = ${NO_REQUESTS};
+  if (path.startsWith('/history') || path.startsWith('/agents'))
     value = { items: [], next_cursor: null };
   if (path === '/clusters') value = { ...value, items: [] };
   if (path === '/overview')
@@ -178,7 +184,13 @@ test.describe('Needs you first when a review waits', () => {
   // agents), which can be after "Nothing needs you." shows: the order is
   // read until it settles.
   test('nothing waiting: the order is as it was', async ({ page }) => {
-    await answerWith(page, NOTHING_PENDING);
+    // Every database healthy: no line about their health above setup.
+    await answerWith(
+      page,
+      `${NOTHING_PENDING}
+  if (path === '/overview')
+    value = { ...value, down: 0, degraded: 0, unknown: 0 };`,
+    );
     await signIn(page);
     await expect(page.getByText('Nothing needs you.')).toBeVisible();
     await expect.poll(() => order(page)).toEqual(USUAL);
@@ -268,12 +280,12 @@ test.describe('Needs you first when a review waits', () => {
 /** The two reads of what waits for review, as the page asks them. */
 const REVIEW_READS = [
   '/approvals?mine=true&status=pending&limit=5',
-  '/approvals?status=pending&limit=50',
+  '/approvals?reviewable=true&limit=50',
 ];
 /** Every read of what waits for review. */
 const REVIEWS = [
   '/approvals?mine=true&status=pending',
-  '/approvals?status=pending',
+  '/approvals?reviewable=true',
 ];
 /** The demo server, with the switches of `Needs` (set them with `before`
  * or `set`). */
@@ -301,7 +313,7 @@ export function createMockTransport(options) {
   const answer = async (path, init) => {
     if ((needs.hold ?? []).some((prefix) => path.startsWith(prefix)))
       await new Promise((go) => (needs.held ??= []).push({ path, go }));
-    const reviews = path.startsWith('/approvals?') && path.includes('status=pending');
+    const reviews = path.startsWith('/approvals?') && /status=pending|reviewable=true/.test(path);
     if (reviews && needs.failReviews)
       throw new ApiError('internal', 'The server could not answer.', 500);
     if (reviews && needs.refuseReviews)
@@ -542,7 +554,9 @@ test.describe('Needs you: the page does not wait for it', () => {
       .poll(async () => (await records(page)).answered)
       .toContain('/overview');
     expect((await records(page)).started).not.toEqual(
-      expect.arrayContaining([expect.stringMatching(/status=pending/)]),
+      expect.arrayContaining([
+        expect.stringMatching(/status=pending|reviewable=true/),
+      ]),
     );
     await page
       .getByRole('navigation')
@@ -704,6 +718,23 @@ const focusOn = (page: Page, selector: string | null) =>
     control.dataset.testFocus = '';
     control.focus({ preventScroll: true });
   }, selector);
+/** The rest of the page has loaded: the section is in the same place for
+ * half a second. (What the agents did last comes late and moves it; the
+ * rule is about where it was just before its own move.) */
+const atRest = async (page: Page) => {
+  let last = NaN,
+    since = 0;
+  await expect
+    .poll(
+      async () => {
+        const { top } = (await where(page)).needs;
+        if (top !== last) [last, since] = [top, Date.now()];
+        return Date.now() - since;
+      },
+      { intervals: [100] },
+    )
+    .toBeGreaterThanOrEqual(500);
+};
 const fullyIn = (r: { top: number; bottom: number }, w: Where) => {
   expect(r.top).toBeGreaterThanOrEqual(w.view.top - 0.5);
   expect(r.bottom).toBeLessThanOrEqual(w.view.bottom + 0.5);
@@ -762,6 +793,7 @@ test.describe('Needs you: where the page is after a move', () => {
         await before(page, { hold: REVIEWS });
         await signIn(page);
         await expect.poll(() => order(page)).toEqual(USUAL);
+        await atRest(page);
         await scrollTo(page, offset);
         const then = await where(page);
         for (const prefix of REVIEWS) await release(page, prefix);

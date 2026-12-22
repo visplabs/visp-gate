@@ -283,6 +283,7 @@ describe('D02: why a query from the console failed', () => {
       <MemoryRouter>
         <QueryFailed
           error={error}
+          readOnly
           clusterId="c1"
           onRun={() => undefined}
           onEdit={() => undefined}
@@ -329,6 +330,7 @@ describe('D02: why a query from the console failed', () => {
         <MemoryRouter>
           <QueryFailed
             error={timedOut}
+            readOnly
             clusterId="c1"
             onRun={() => undefined}
             onEdit={() => undefined}
@@ -351,73 +353,66 @@ describe('D02: why a query from the console failed', () => {
 });
 
 import {
-  inView,
-  matchesSearch,
+  VIEW_STATUS,
+  viewCount,
   viewOf,
 } from '../src/lib/approval-presentation';
-import type { Approval } from '../src/api/types';
-
-const me = 'u1';
-const request = (status: Approval['status'], requester = me) => ({
-  status,
-  requester: { id: requester, email: 'a@visp.dev', name: 'Alex' },
-});
 
 describe('D05: the approvals inbox views', () => {
+  const lists = (view: keyof typeof VIEW_STATUS) =>
+    VIEW_STATUS[view]?.split(',');
   it('Done holds every request that will not run again', () => {
-    for (const status of [
+    expect(lists('done')).toEqual([
       'executed',
       'failed',
       'rejected',
       'withdrawn',
       'expired',
-    ] as const)
-      expect(inView('done', request(status), me), status).toBe(true);
-    for (const status of ['pending', 'approved', 'executing'] as const)
-      expect(inView('done', request(status), me), status).toBe(false);
+    ]);
   });
   it('a request that ran leaves Approved and is found in Done', () => {
-    expect(inView('approved', request('executed'), me)).toBe(false);
-    expect(inView('done', request('executed'), me)).toBe(true);
-    expect(inView('mine', request('executed', 'u2'), me)).toBe(false);
-    expect(inView('all', request('executed', 'u2'), me)).toBe(true);
+    expect(lists('approved')).not.toContain('executed');
+    expect(viewOf('executed')).toBe('done');
+    // Mine and All hold every status.
+    expect(lists('mine')).toBeUndefined();
+    expect(lists('all')).toBeUndefined();
   });
-});
-
-describe('D17: searching approvals', () => {
-  const approval = {
-    reason: 'Cancel test order',
-    sql: "UPDATE orders SET status='cancelled' WHERE id=4242",
-    requester: { id: 'u1', email: 'member@visp.dev', name: 'Jordan Lee' },
-    agent: { id: 'g1', name: 'support-assistant' },
-    cluster_name: 'shop-production',
-  };
-  it('finds the SQL as it is shown, whatever the spacing', () => {
-    expect(matchesSearch(approval, "status = 'cancelled'")).toBe(true);
-    expect(matchesSearch(approval, 'UPDATE   orders')).toBe(true);
-    expect(matchesSearch(approval, 'WHERE id = 4242')).toBe(true);
-  });
-  it('finds the agent, the email and the cluster', () => {
-    expect(matchesSearch(approval, 'support-assistant')).toBe(true);
-    expect(matchesSearch(approval, 'member@visp')).toBe(true);
-    expect(matchesSearch(approval, 'shop-production')).toBe(true);
-    expect(matchesSearch(approval, 'zzzz')).toBe(false);
-  });
-  it('never matches across two fields', () => {
-    // The SQL ends in 4242 and the name starts with Jordan.
-    expect(matchesSearch(approval, '4242 jordan')).toBe(false);
-    expect(matchesSearch(approval, 'leemember')).toBe(false);
+  it('a view counts what it lists', () => {
+    const counts = {
+      all: 20,
+      mine: 9,
+      pending: 4,
+      approved: 3,
+      executing: 2,
+      done: 11,
+      reviewable: 1,
+    };
+    expect(viewCount('pending', counts)).toBe(4);
+    expect(viewCount('approved', counts)).toBe(5);
+    expect(viewCount('done', counts)).toBe(11);
+    expect(viewCount('mine', counts)).toBe(9);
+    expect(viewCount('all', counts)).toBe(20);
+    expect(viewCount('approved', undefined)).toBeUndefined();
+    // An earlier server counts neither: unknown is never said to be none.
+    const earlier = { all: 20, mine: 9, pending: 4, approved: 3 };
+    expect(viewCount('done', earlier)).toBeUndefined();
+    expect(viewCount('approved', earlier)).toBe(3);
   });
 });
 
 describe('D05: the view a request belongs to', () => {
   it('a running write stays with the approved ones', () => {
-    expect(inView('approved', request('executing'), me)).toBe(true);
+    expect(lists('approved')).toContain('executing');
     expect(viewOf('executing')).toBe('approved');
+    expect(viewOf('approved')).toBe('approved');
     expect(viewOf('pending')).toBe('pending');
+    for (const status of ['failed', 'expired'] as const)
+      expect(viewOf(status), status).toBe('done');
     for (const status of ['executed', 'rejected', 'withdrawn'] as const)
       expect(viewOf(status), status).toBe('done');
   });
+  const lists = (view: keyof typeof VIEW_STATUS) =>
+    VIEW_STATUS[view]?.split(',');
 });
 
 import { historyCsv } from '../src/lib/history';
@@ -438,7 +433,7 @@ describe('D07 and D16: the History export', () => {
       { g1: 'support-assistant' },
     );
     expect(csv[0]).toBe(
-      '"id","cluster","user","agent_id","agent_name","task","sql","verdict","status","error","rows","duration_ms","created_at","kind","executed_by_email","approval_id"',
+      '"id","cluster","user","agent_id","agent_name","task","sql","verdict","status","error","rows","duration_ms","created_at","kind","executed_by_email","approval_id","execution_kind"',
     );
     expect(csv[1]).toContain(
       '"g1","support-assistant","Find late orders","SELECT 1","Allowed","Failed","column ""x"" does not exist"',

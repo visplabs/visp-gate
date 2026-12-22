@@ -11,6 +11,7 @@ const held = (stale: boolean) =>
       <QueryFailed
         error={new ApiError('approval_required', 'Needs approval', 409)}
         stale={stale}
+        readOnly
         clusterId="c1"
         onRun={() => undefined}
         onEdit={() => undefined}

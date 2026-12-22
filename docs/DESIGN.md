@@ -258,8 +258,9 @@ view.
   title takes the focus. Phones open the request as a full-screen sheet
   with sticky actions. With no request at all and no filter, the views give
   way to one centred card: what waits here, the demo agent's command with
-  a Copy button, _Open console_ and the demo guide. Counts
-  cover loaded requests, and the page says so. A request an agent asked for
+  a Copy button, _Open console_ and the demo guide. Each
+  view is one list of the server, and the counts are the server's, of every
+  request that matches the search and the cluster. A request an agent asked for
   shows a robot outline instead of initials and says "Asked by agent _name_ for
   _owner_". _What changes_ shows the dry run: the count, how the approval is
   bound in plain words, the notes, and before/after rows (see below). A
@@ -281,13 +282,13 @@ view.
   _Outcome unknown_ amber, _Cancelled_ slate. The date-range popover
   offers Today, Last 7 days, Last 30 days and Custom. Day headings, the
   presets and the filter use the time zone the rows are shown in (the
-  Preferences choice), and the page says which. At 600px and narrower each
+  Preferences choice), and the page says which. At 900px and narrower each
   History and Audit row is a card: its main fact (the query, or the action)
   first, then each value under the name of its column; nothing scrolls
   sideways, and a screen reader still reads a table with its headers. A
   value said above the SQL (a status, who ran it) keeps its cell, out of
   sight, so every cell stays under its own header. A long cluster name
-  wraps inside its half of the card, and a linked query tints its whole
+  wraps inside its part of the card, and a linked query tints its whole
   card.
 - **Audit integrity.** Above the filters, one quiet line states the hash
   chain: "Chain intact up to _time_ · _N_ rows sealed · _M_ waiting". It is
@@ -562,8 +563,10 @@ These need API support before the console can show them exactly:
    last-query timestamp would make it exact.
 3. Connected clusters report `postgres` or `mysql` only, so MariaDB clusters
    can't show their own engine marker once imported.
-4. Approval counts and the History/Audit date range cover loaded records only
-   (the UI says so). Server-side counts and `from`/`to` filters would fix that.
+4. The server reads the History/Audit date range as UTC days. The console asks
+   for a day more on each side and trims the rows to the person's time zone,
+   so its counts there are of loaded rows (the UI says so). A `from`/`to` with
+   a time would fix that.
 
 Discovery and inventory tables scroll horizontally on phones to keep their
 columns rather than collapsing into cards (History and Audit are cards).

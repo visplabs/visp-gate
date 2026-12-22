@@ -226,7 +226,7 @@ async function steadyStrip(page: Page, strip: string) {
   return last;
 }
 
-test.describe('W22.5 fix 2: an Approvals count with a "+"', () => {
+test.describe('W22.5 fix 2: the Approvals counts are whole numbers', () => {
   const STRIP = '.ar-tabs > [role="tablist"]';
   const NAMES = ['Pending', 'Approved', 'Done', 'Mine', 'All'];
   /** Chooses each view in turn; every tab's box must stay as it was. */
@@ -278,51 +278,34 @@ test.describe('W22.5 fix 2: an Approvals count with a "+"', () => {
     );
 
   for (const size of SIZES)
-    test(`a count losing its "+" below fifty moves no tab (${size.width})`, async ({
+    test(`with sixty withdrawn requests, choosing a view moves no tab (${size.width})`, async ({
       page,
     }) => {
       await page.setViewportSize(size);
       await signIn(page);
       // Sixty newer requests, all withdrawn: the newest fifty hold none
-      // pending or approved, so those counts read "7+" and "0+" until
-      // their view is read to its end, as a chosen view is.
+      // pending or approved. The server counts every request, so each view
+      // reads its whole number from the start, whichever is chosen.
       await sixtyMore(page, true);
       await go(page, '/approvals');
-      await expect(page.locator(STRIP).first()).toContainText('50+');
       const seen = await chooseEach(page);
-      // "Approved", the longest word, lost its "+" when it was chosen,
-      // with a count below fifty.
-      expect(seen.get('Pending (words)')).toMatch(/Approved \d\+/);
-      expect(seen.get('Approved (words)')).toMatch(/Approved \d /);
+      const words = seen.get('Pending (words)')!;
+      expect(words).toMatch(/Done \d{2} /);
+      expect(words).toMatch(/Approved [1-9] /);
+      expect(words).not.toContain('+');
+      for (const name of NAMES)
+        expect(seen.get(`${name} (words)`), name).toBe(words);
       // Its name is what it shows, said once.
-      await expect(
-        page.getByRole('tab', { name: /^Approved \d\+$/ }),
-      ).toBeVisible();
-      // Chosen, its count stands next to its words: the room for the "+"
-      // it lost stays at the right, not on both sides.
-      const approved = page
-        .locator(`${STRIP} > [role="tab"]`)
-        .filter({ hasText: /^Approved/ });
-      await approved.click();
+      const approved = page.getByRole('tab', { name: /^Approved \d$/ });
       await expect(approved).toHaveText(/^Approved \d$/);
-      await settled(page);
-      const offset = await approved
-        .locator('.muted .steady-label')
-        .evaluate((count) => {
-          const range = document.createRange();
-          range.selectNodeContents(count.firstChild!);
-          return (
-            range.getBoundingClientRect().left -
-            count.getBoundingClientRect().left
-          );
-        });
-      expect(Math.abs(offset)).toBeLessThan(0.5);
+      await approved.click();
+      await expect(
+        page.getByRole('tab', { name: /^Approved \d$/, selected: true }),
+      ).toBeVisible();
     });
 
   for (const size of [...SIZES, { width: 412, height: 915 }])
-    test(`with exact counts no room is kept for a "+" (${size.width})`, async ({
-      page,
-    }) => {
+    test(`no room is kept beside a count (${size.width})`, async ({ page }) => {
       await page.setViewportSize(size);
       await signIn(page);
       await go(page, '/approvals');
@@ -373,9 +356,13 @@ test.describe('W22.5 fix 2: an Approvals count with a "+"', () => {
       await signIn(page);
       await sixtyMore(page, false);
       await go(page, '/approvals');
-      await expect(page.locator(STRIP).first()).toContainText('50+');
       const seen = await chooseEach(page);
-      expect(seen.get('Approved (words)')).toMatch(/Approved \d+ /);
+      const words = seen.get('Pending (words)')!;
+      // More than a page of them, each counted.
+      expect(words).toMatch(/Pending 6\d /);
+      expect(words).not.toContain('+');
+      for (const name of NAMES)
+        expect(seen.get(`${name} (words)`), name).toBe(words);
       await page
         .locator(`${STRIP} > [role="tab"]`)
         .filter({ hasText: /^Approved/ })

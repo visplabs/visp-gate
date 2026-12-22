@@ -1,96 +1,66 @@
-import { useMemo, useState } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
-import type { Approval, Page } from '../../api/types';
+import { useMemo } from 'react';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import type { ApprovalPage } from '../../api/types';
 import { params, request } from '../../api/client';
+import { VIEW_STATUS, type View } from '../../lib/approval-presentation';
 
-type Filter = {
-  cluster_id?: string;
-  status?: Approval['status'];
-  mine?: 'true';
-};
-const usePages = (filter: Filter, enabled = true) =>
-  useInfiniteQuery({
-    queryKey: ['api', 'approvals', filter],
+/** What narrows every view alike: the counts of all views are of the same
+ * selection. */
+type Selection = { q?: string; cluster_id?: string };
+type Data = { pages: ApprovalPage[] };
+const KEY = ['api', 'approvals'] as const;
+
+/**
+ * The requests of one view, read a page at a time: one list of the server,
+ * which filters, searches and orders it, and counts every view of the same
+ * selection in the same answer. `reviewable` keeps, of the pending ones,
+ * those this person may decide, the most urgent first.
+ */
+export function useRequestList(
+  view: View,
+  selection: Selection,
+  reviewable: boolean,
+) {
+  const cache = useQueryClient();
+  const filter = {
+    ...selection,
+    // The server's own list of what is reviewable; it is pending.
+    status: reviewable ? undefined : VIEW_STATUS[view],
+    mine: view === 'mine' ? 'true' : undefined,
+    reviewable: reviewable ? 'true' : undefined,
+  };
+  const query = useInfiniteQuery({
+    queryKey: [...KEY, filter],
     queryFn: ({ pageParam, signal }) =>
-      request<Page<Approval>>(
+      request<ApprovalPage>(
         `/approvals${params({ ...filter, limit: 50, cursor: pageParam })}`,
         { signal },
       ),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     refetchInterval: 5000,
-    enabled,
   });
-/** The order the server lists requests in. */
-const newestFirst = (a: Approval, b: Approval) =>
-  b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id);
-
-/**
- * The requests of one view, read a page at a time. The server filters one
- * status at a time. Pending is one status. Approved holds two (approved,
- * and running now), so it reads a filtered list for each and shows them as
- * one: neither view then opens on "none in the loaded" while its requests
- * lie past newer ones of other views. Done holds five statuses: it reads
- * every request, as All does, and keeps its own.
- */
-export function useRequestList(tab: string, cluster_id: string | undefined) {
-  const first = usePages({
-    cluster_id,
-    status: tab === 'pending' || tab === 'approved' ? tab : undefined,
-    mine: tab === 'mine' ? 'true' : undefined,
-  });
-  const two = tab === 'approved';
-  const running = usePages({ cluster_id, status: 'executing' }, two);
-  const lists = two ? [first, running] : [first];
-  const firstData = first.data,
-    runningData = two ? running.data : undefined;
-  const data = useMemo(() => {
-    if (!firstData || (two && !runningData)) return undefined;
-    const items = firstData.pages.flatMap((page) => page.items);
-    if (!runningData) return items;
-    // A write may start between the two reads and be in both: once.
-    const byId = new Map(
-      [...items, ...runningData.pages.flatMap((page) => page.items)].map(
-        (item) => [item.id, item],
-      ),
-    );
-    return [...byId.values()].sort(newestFirst);
-  }, [firstData, runningData, two]);
-  return {
-    /** The requests loaded so far, newest first. */
-    data,
-    isPending: lists.some((list) => list.isPending),
-    error: lists.find((list) => list.error)?.error ?? null,
-    hasNextPage: lists.some((list) => list.hasNextPage),
-    isFetchingNextPage: lists.some((list) => list.isFetchingNextPage),
-    isFetchNextPageError: lists.some((list) => list.isFetchNextPageError),
-    fetchNextPage: () =>
-      Promise.all(
-        lists
-          .filter((list) => list.hasNextPage)
-          .map((list) => list.fetchNextPage()),
-      ),
-    refetch: () => Promise.all(lists.map((list) => list.refetch())),
-  };
-}
-
-/**
- * Every request read since the page opened, each as it was last read. The
- * count of a view that is not read to its end is made from these, so it
- * does not fall when another view is opened.
- */
-export function useRemembered(read: readonly Approval[]) {
-  const [known, setKnown] = useState<ReadonlyMap<string, Approval>>(
-    () => new Map(),
+  const pages = query.data?.pages;
+  const items = useMemo(
+    () => pages?.flatMap((page) => page.items) ?? [],
+    [pages],
   );
-  const [seen, setSeen] = useState<readonly Approval[] | null>(null);
-  if (read !== seen) {
-    setSeen(read);
-    setKnown((before) => {
-      const next = new Map(before);
-      for (const item of read) next.set(item.id, item);
-      return next;
-    });
-  }
-  return known;
+  /** The counts as last read. While a view opens, those of the view it was
+   * opened from stay, so the numbers do not blink. */
+  const counts = pages
+    ? pages.at(-1)?.counts
+    : cache
+        .getQueryCache()
+        .findAll({ queryKey: KEY })
+        .filter(({ queryKey: [, , other], state }) => {
+          const read = other as Selection;
+          return (
+            !!state.data &&
+            read.q === selection.q &&
+            read.cluster_id === selection.cluster_id
+          );
+        })
+        .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)
+        .map(({ state }) => (state.data as Data).pages.at(-1)?.counts)[0];
+  return { query, items, counts };
 }

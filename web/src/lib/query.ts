@@ -29,11 +29,12 @@ export function usePrefetch(paths: readonly string[], when: boolean) {
   }, [cache, paths, when]);
 }
 /** What waits for review, as the Overview reads it: the person's own
- * waiting requests and the requests they may review. The Overview waits a
- * moment for them, so the shell starts them on the Overview. */
+ * waiting requests and the requests they may review (the server ranks
+ * these by risk and expiry). The Overview waits a moment for them, so the
+ * shell starts them on the Overview. */
 export const REVIEW_READS = {
   mine: '/approvals?mine=true&status=pending&limit=5',
-  inbox: '/approvals?status=pending&limit=50',
+  inbox: '/approvals?reviewable=true&limit=50',
 } as const;
 /** A read of REVIEW_READS. The shell has asked it already: if that failed
  * before the page arrived, the page shows the failure rather than asking
@@ -43,6 +44,7 @@ export const useReviewRead = <T>(path: string) =>
     queryKey: ['api', path],
     queryFn: ({ signal }) => request<T>(path, { signal }),
     retryOnMount: false,
+    refetchInterval: 5000,
   });
 /** A keyset-paged list, read to its end. For lists that a person must see
  * whole, such as the agents an administrator can stop. */

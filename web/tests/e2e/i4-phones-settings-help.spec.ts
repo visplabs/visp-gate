@@ -478,7 +478,7 @@ test.describe('I4 fix round 1: cards on a phone', () => {
     });
 
   for (const { name, path, table } of PAGES)
-    test(`${name}: cards up to 600 px, the table from 601`, async ({
+    test(`${name}: cards up to 900 px, the table from 901`, async ({
       page,
     }) => {
       await signIn(page);
@@ -487,7 +487,9 @@ test.describe('I4 fix round 1: cards on a phone', () => {
       await row.waitFor();
       for (const [width, display] of [
         [600, 'grid'],
-        [601, 'table-row'],
+        [601, 'grid'],
+        [900, 'grid'],
+        [901, 'table-row'],
         [1024, 'table-row'],
       ] as const) {
         await page.setViewportSize({ width, height: 900 });

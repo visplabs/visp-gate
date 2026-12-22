@@ -7,8 +7,8 @@ import {
   useSearchParams,
 } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Approval, Cluster, Page } from '../../api/types';
-import { params, request } from '../../api/client';
+import type { Approval, Cluster } from '../../api/types';
+import { request } from '../../api/client';
 import { useAction, useResource } from '../../lib/query';
 import {
   ActorBadge,
@@ -35,14 +35,14 @@ import {
   RelativeTime,
   useNow,
 } from '../../components/ui/time';
-import { message } from '../../lib/utils';
+import { counted, message } from '../../lib/utils';
 import { useMedia, useWidth } from '../../lib/media';
 import { RequestState } from './request-state';
 import {
   awaitsAction,
-  inView,
+  viewCount,
   viewOf,
-  matchesSearch,
+  type View,
   boundText,
   endedAt,
   expiryNews,
@@ -55,7 +55,7 @@ import { ReceiptSection } from './receipt';
 import { ApprovalResult } from './result';
 import { ChecksSection, StatementSection } from './statement';
 import { nextStep, timelineOf, type Step } from './decision';
-import { useRemembered, useRequestList } from './request-list';
+import { useRequestList } from './request-list';
 import { useAddressText, useClearFilters } from '../../lib/filters';
 import { isMissing } from '../../lib/missing';
 import { usePageTitle } from '../../lib/page-title';
@@ -75,7 +75,7 @@ const openedFromList = (state: unknown) =>
  * status, and the decision bar is one row with the note behind a button. */
 const COMPACT_DECISION = '(max-width: 760px), (max-height: 760px)';
 
-const TABS = ['pending', 'approved', 'done', 'mine', 'all'] as const;
+const TABS: readonly View[] = ['pending', 'approved', 'done', 'mine', 'all'];
 const EMPTY_TITLE: Record<string, string> = {
   pending: 'Nothing waiting for review',
   approved: 'Nothing approved and waiting to run',
@@ -88,6 +88,12 @@ const EMPTY_DESCRIPTION: Record<string, string> = {
   mine: 'A write you ask for in the console waits here for a second person.',
 };
 const tabLabel = (tab: string) => tab.charAt(0).toUpperCase() + tab.slice(1);
+/** "search", "search and cluster filter", "a, b and c". */
+const listed = (words: (string | false | undefined)[]) =>
+  words
+    .filter(Boolean)
+    .join(', ')
+    .replace(/, ([^,]*)$/, ' and $1');
 
 /** No request at all, and no filter: what lands here, and how to see one
  * arrive. It replaces the views, which would all be empty. */
@@ -126,23 +132,23 @@ export function ApprovalsPage() {
   const pageWidth = useWidth(page),
     narrowWindow = useMedia(NARROW),
     narrow = pageWidth === null ? narrowWindow : pageWidth < TWO_PANES,
-    user = useUser(),
     navigate = useNavigate(),
     location = useLocation();
   const selected = searchParams.get('id');
+  // A view the address names and there is; any other name is no view.
+  const named = TABS.find((view) => view === searchParams.get('tab'));
   // A link that names a request but no view (the Permalink) opens the view
   // that holds it, so its row shows and is selected.
   const linked = useQuery({
     queryKey: ['api', `/approvals/${selected}`],
     queryFn: ({ signal }) =>
       request<Approval>(`/approvals/${selected}`, { signal }),
-    enabled: !!selected && !searchParams.has('tab'),
+    enabled: !!selected && !named,
   });
-  const tab = searchParams.get('tab') ?? 'pending';
+  const tab = named ?? 'pending';
   // Chosen once, on arrival: the view then stays put while the request
   // changes (a reject does not carry the screen off to Done).
-  const arrivedIn =
-    !searchParams.has('tab') && linked.data ? viewOf(linked.data.status) : null;
+  const arrivedIn = !named && linked.data ? viewOf(linked.data.status) : null;
   useEffect(() => {
     if (!arrivedIn) return;
     const next = new URLSearchParams(searchParams);
@@ -154,6 +160,10 @@ export function ApprovalsPage() {
     // Spaces alone are not a search, and spaces around one are not part
     // of it.
     search = typed.trim();
+  // The requests this person may decide (a link from the Overview): a
+  // narrowing of Pending, by the server.
+  const reviewable =
+    tab === 'pending' && searchParams.get('reviewable') === 'true';
   const update = (
     key: string,
     value: string | null,
@@ -164,6 +174,7 @@ export function ApprovalsPage() {
     if (!value || (value === 'all' && key !== 'tab' && key !== 'q'))
       next.delete(key);
     else next.set(key, value);
+    if (key === 'tab') next.delete('reviewable');
     // The step that opens a request from the list says so, and keeps
     // saying so while that step is rewritten in place.
     setSearchParams(next, {
@@ -178,79 +189,24 @@ export function ApprovalsPage() {
       update('id', value, { push: !!value && narrow });
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
   const clusterId = clusterFilter === 'all' ? undefined : clusterFilter;
-  // The newest fifty of every view, of the chosen cluster, read again as
-  // the lists are: a decision made elsewhere moves the counts too.
-  const counts = useResource<Page<Approval>>(
-    `/approvals${params({ cluster_id: clusterId, limit: 50 })}`,
-    true,
-    5000,
+  const { query, items, counts } = useRequestList(
+    tab,
+    { q: search || undefined, cluster_id: clusterId },
+    reviewable,
   );
-  // The open request as last read: a decision made here counts at once,
-  // also for a request older than the newest fifty.
-  const opened = useQuery({
-    queryKey: ['api', `/approvals/${selected}`],
-    queryFn: ({ signal }) =>
-      request<Approval>(`/approvals/${selected}`, { signal }),
-    enabled: false,
-  }).data;
-  const query = useRequestList(tab, clusterId);
-  const loaded = useMemo(() => query.data ?? [], [query.data]);
-  const inTab = useMemo(
-    () => loaded.filter((item) => inView(tab, item, user?.id)),
-    [loaded, tab, user?.id],
-  );
-  const items = useMemo(
-    () => inTab.filter((item) => matchesSearch(item, search)),
-    [inTab, search],
-  );
-  const filtered = !!search || clusterFilter !== 'all';
+  const filtered = !!search || !!clusterId || reviewable;
   // Nothing to list in any view: one card says what comes here. A filter,
   // or a request named in the address, keeps the views.
-  const noneAtAll =
-    !filtered &&
-    !selected &&
-    !!counts.data &&
-    counts.data.items.length === 0 &&
-    !counts.data.next_cursor;
-  // What is read now: the newest fifty of every view, and this view as far
-  // as it is loaded.
-  const fresh = useMemo(() => {
-    const byId = new Map<string, Approval>();
-    for (const item of [...(counts.data?.items ?? []), ...loaded])
-      byId.set(item.id, item);
-    if (opened && opened.id === selected) byId.set(opened.id, opened);
-    return [...byId.values()];
-  }, [counts.data, loaded, opened, selected]);
-  const known = useRemembered(fresh);
-  // With a cluster chosen, the counts and the matches are that cluster's.
-  const inCluster = (item: Approval) =>
-    !clusterId || item.cluster_id === clusterId;
-  // The count of a view is exact when all of its requests are read now:
-  // there are no more than the newest fifty, or this view is read to its
-  // end and is that view, or reads every status (Done, All). Otherwise it
-  // counts what has been read since the page opened, and says "+".
-  const allRead = !!counts.data && !counts.data.next_cursor;
-  const viewRead = !!query.data && !query.hasNextPage;
-  const countOf = (view: string) => {
-    const here = viewRead && (view === tab || tab === 'done' || tab === 'all');
-    const read = here ? loaded : allRead ? fresh : [...known.values()];
-    return {
-      count: read.filter(
-        (item) => inCluster(item) && inView(view, item, user?.id),
-      ).length,
-      exact: here || allRead,
-    };
-  };
-  // A search with no match here may match in another view. Only requests
-  // that All shows as it opens are counted, so "Show them in All" does.
-  const elsewhere = search
-    ? fresh.filter(
-        (item) =>
-          inCluster(item) &&
-          !inView(tab, item, user?.id) &&
-          matchesSearch(item, search),
-      ).length
-    : 0;
+  const noneAtAll = !filtered && !selected && counts?.all === 0;
+  const countOf = (view: View) =>
+    reviewable && view === 'pending'
+      ? counts?.reviewable
+      : viewCount(view, counts);
+  const total = countOf(tab);
+  // A search with no match here may match in another view: the server
+  // counts them all.
+  const elsewhere =
+    search && counts && total !== undefined ? counts.all - total : 0;
   const showInAll = elsewhere > 0 && (
     <Button
       onClick={(event) => {
@@ -265,7 +221,7 @@ export function ApprovalsPage() {
   const searchField = useRef<HTMLInputElement>(null);
   const searchText = useAddressText(typed, (text) => update('q', text));
   const clearFilters = useClearFilters(
-    ['q', 'cluster_id'],
+    ['q', 'cluster_id', 'reviewable'],
     () => searchField.current,
   );
   const clusterById = useMemo(
@@ -336,10 +292,16 @@ export function ApprovalsPage() {
   }, [selected]);
   useEffect(() => {
     if (selected || !returnTo.current) return;
-    const row = document.getElementById(`row-${returnTo.current}`);
+    const id = returnTo.current;
+    returnTo.current = null;
+    // The route change may finish after the user has opened another control.
+    // Moving focus out of an open menu would dismiss it.
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest('.ar-page'))
+      return;
+    const row = document.getElementById(`row-${id}`);
     const list = listPane.current?.querySelector<HTMLElement>('.ar-list');
     (row ?? list ?? listPane.current)?.focus();
-    returnTo.current = null;
   }, [selected, view]);
   return (
     <div className="ar-page" data-view={view} ref={page}>
@@ -354,8 +316,8 @@ export function ApprovalsPage() {
         <div className="ar-filters">
           <input
             ref={searchField}
-            aria-label="Search loaded approvals"
-            placeholder="Search requests"
+            aria-label="Search approvals"
+            placeholder="Search reason, SQL or name"
             type="search"
             {...searchText}
           />
@@ -380,30 +342,19 @@ export function ApprovalsPage() {
           className="ar-tabs"
           value={tab}
           onChange={setTab}
-          items={TABS.map((value) => {
-            const { count, exact } = countOf(value);
-            return {
-              value,
-              label: (
-                <span>
-                  {/* Words and count each keep room for their bold. With
-                    more requests than the newest fifty, any view's count
-                    may read "N+" until its view is read to its end, as a
-                    chosen view is: then it keeps room for the "+" it may
-                    lose, so choosing moves no tab. With all read, every
-                    count is exact and keeps none. */}
-                  <SteadyLabel>{tabLabel(value)}</SteadyLabel>{' '}
-                  <span className="muted">
-                    <SteadyLabel
-                      room={counts.data?.next_cursor ? `${count}+` : undefined}
-                    >
-                      {`${counts.data || exact ? count : '—'}${counts.data && !exact ? '+' : ''}`}
-                    </SteadyLabel>
-                  </span>
+          items={TABS.map((value) => ({
+            value,
+            label: (
+              <span>
+                {/* Words and count each keep room for their bold, so
+                    choosing moves no tab. */}
+                <SteadyLabel>{tabLabel(value)}</SteadyLabel>{' '}
+                <span className="muted">
+                  <SteadyLabel>{`${countOf(value) ?? '—'}`}</SteadyLabel>
                 </span>
-              ),
-            };
-          })}
+              </span>
+            ),
+          }))}
         >
           <div className="ar-split">
             <div
@@ -412,59 +363,38 @@ export function ApprovalsPage() {
               tabIndex={-1}
               data-focus-return
             >
-              <p className="ar-count" role="status">
-                {query.isPending
-                  ? 'Loading requests…'
-                  : !query.data
-                    ? 'Requests are unavailable.'
-                    : `${
-                        search
-                          ? `${items.length} of ${inTab.length} ${items.length === 1 ? 'matches' : 'match'} “${search}”`
-                          : `${inTab.length} ${inTab.length === 1 ? 'request' : 'requests'}`
-                      }${query.hasNextPage ? ` in the ${loaded.length} loaded` : ''}`}
-              </p>
+              <div className="ar-count-bar">
+                <p className="ar-count" role="status">
+                  {query.isPending
+                    ? 'Loading requests…'
+                    : !query.data
+                      ? 'Requests are unavailable.'
+                      : [
+                          query.hasNextPage && `${items.length} of`,
+                          counted(total ?? items.length, 'request'),
+                          reviewable && 'for your review',
+                          search && `matching “${search}”`,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                </p>
+                {/* An empty list has its own. */}
+                {filtered && items.length > 0 && (
+                  <Button variant="ghost" size="small" onClick={clearFilters}>
+                    Clear filters
+                  </Button>
+                )}
+              </div>
               {query.isPending ? (
                 <Skeleton />
-              ) : query.error ? (
+              ) : query.error && !query.isFetchNextPageError ? (
                 <ErrorPanel
                   error={query.error}
-                  retry={() => {
-                    void query.refetch();
-                    if (counts.isError) void counts.refetch();
-                  }}
-                />
-              ) : items.length === 0 && query.hasNextPage ? (
-                // More can load: that comes first, whatever else is known.
-                <Empty
-                  title={`None in the ${loaded.length} loaded${search ? ` match “${search}”` : ''}`}
-                  description={`Older requests are not loaded yet. Load more to look further back.${
-                    elsewhere
-                      ? ` ${elsewhere} loaded ${elsewhere === 1 ? 'request matches' : 'requests match'} in other views.`
-                      : ''
-                  }`}
-                  action={
-                    <>
-                      <Button
-                        disabled={query.isFetchingNextPage}
-                        onClick={(event) => {
-                          // It goes when requests come: the focus stays in
-                          // the pane.
-                          keepFocus(event.currentTarget);
-                          void query.fetchNextPage();
-                        }}
-                      >
-                        {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
-                      </Button>
-                      {showInAll}
-                      {filtered && (
-                        <Button onClick={clearFilters}>Clear filters</Button>
-                      )}
-                    </>
-                  }
+                  retry={() => void query.refetch()}
                 />
               ) : items.length === 0 && elsewhere > 0 ? (
                 <Empty
-                  title={`No requests in ${tabLabel(tab)} match “${search}”`}
+                  title={`No requests ${reviewable ? 'for your review' : `in ${tabLabel(tab)}`} match “${search}”`}
                   description={`${elsewhere} ${elsewhere === 1 ? 'request matches' : 'requests match'} in other views.`}
                   action={
                     <>
@@ -476,13 +406,11 @@ export function ApprovalsPage() {
               ) : items.length === 0 && filtered ? (
                 <Empty
                   title="No requests match these filters"
-                  description={`Clear the ${
-                    search && clusterFilter !== 'all'
-                      ? 'search and the cluster filter'
-                      : search
-                        ? 'search'
-                        : 'cluster filter'
-                  } to see every request in this view.`}
+                  description={`Clear the ${listed([
+                    search && 'search',
+                    clusterId && 'cluster filter',
+                    reviewable && 'review filter',
+                  ])} to see every request in this view.`}
                   action={<Button onClick={clearFilters}>Clear filters</Button>}
                 />
               ) : items.length === 0 ? (
@@ -525,7 +453,7 @@ export function ApprovalsPage() {
                   retry={() => void query.fetchNextPage()}
                 />
               )}
-              {query.hasNextPage && items.length > 0 && (
+              {query.hasNextPage && !query.isFetchNextPageError && (
                 <Button
                   className="ar-more"
                   disabled={query.isFetchingNextPage}
@@ -609,6 +537,7 @@ function RequestRow({
       // stands for its label, "Review".
       aria-label="Review"
       aria-labelledby={`row-${approval.id} request-${approval.id} asked-${approval.id} end-${approval.id}`}
+      aria-describedby={`where-${approval.id}`}
       aria-pressed={selected}
       data-environment={cluster?.environment}
       onClick={onSelect}
@@ -628,7 +557,11 @@ function RequestRow({
       </span>
       <span className="ar-row-line ar-row-meta">
         {cluster && <EnvBadge environment={cluster.environment} />}
-        <span className="ar-row-cluster" title={approval.cluster_name}>
+        <span
+          className="ar-row-cluster"
+          id={`where-${approval.id}`}
+          title={approval.cluster_name}
+        >
           {approval.cluster_name}
         </span>
         <RiskMeter risk={approval.analysis.risk} compact />
@@ -805,7 +738,14 @@ function Decision({
   >(null);
   // No toasts: the header and the timeline already say what happened, and a
   // failure is explained in place, above the bar.
-  const action = useAction<Approval>('', { quietErrors: true });
+  const action = useAction<Approval | { id: string; metadata_pending: true }>(
+    '',
+    { quietErrors: true },
+  );
+  const receiptPending =
+    action.data?.id === id &&
+    'metadata_pending' in action.data &&
+    data.status !== 'executed';
   const cache = useQueryClient();
   const preview = usePreview(data);
   const compact = useMedia(COMPACT_DECISION);
@@ -913,7 +853,8 @@ function Decision({
     failure?.status === data.status && data.status !== 'failed'
       ? failure
       : null;
-  const hasBar = canReview || canExecute || canWithdraw || offerPreview;
+  const hasBar =
+    !receiptPending && (canReview || canExecute || canWithdraw || offerPreview);
   const readers = data.agent
     ? `The requester and the agent ${data.agent.name} can read this note.`
     : 'The requester can read this note.';
@@ -941,7 +882,10 @@ function Decision({
               <span className="ar-tool-word">All requests</span>
             </Button>
           )}
-          <RequestState status={data.status} size="md" />
+          <RequestState
+            status={receiptPending ? 'executed' : data.status}
+            size="md"
+          />
           <RiskMeter risk={data.analysis.risk} compact={compact} />
           <span className="ar-header-tools">
             <Link
@@ -961,9 +905,13 @@ function Decision({
         </div>
         {/* Focus lands here when the control that opened a dialog is gone. */}
         <h2 className="ar-title" tabIndex={-1} data-focus-target ref={title}>
-          {step.title}
+          {receiptPending ? 'Write completed' : step.title}
         </h2>
-        <p className="ar-next">{step.detail}</p>
+        <p className="ar-next" role={receiptPending ? 'status' : undefined}>
+          {receiptPending
+            ? 'The database confirmed the write. The receipt is unavailable. Do not run this write again.'
+            : step.detail}
+        </p>
       </header>
       <div className="ar-body approval-scroll">
         <section className="ar-who" aria-label="Who asked">
@@ -1288,7 +1236,6 @@ function StepDetail({ step, approval }: { step: Step; approval: Approval }) {
           <strong>Nobody knows whether the write ran.</strong>
           <p>{approval.error}</p>
           <p>
-            The server that ran it was lost before it could record the result.
             This request cannot run again. Check the data on the database before
             you ask again
             {approval.agent

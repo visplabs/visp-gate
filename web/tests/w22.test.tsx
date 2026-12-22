@@ -202,13 +202,18 @@ describe('W22.1 History says what kind of run a row is, and who ran it', () => {
     expect(dry).toContain('would change');
   });
   it('CSV has the kind, who ran it and the approval', () => {
-    const csv = historyCsv([write], () => undefined).split('\r\n');
+    const csv = historyCsv(
+      [{ ...write, execution_kind: 'execution' }],
+      () => undefined,
+    ).split('\r\n');
     expect(csv[0]).toContain('kind');
     expect(csv[0]).toContain('executed_by_email');
     expect(csv[0]).toContain('approval_id');
     expect(csv[1]).toContain('approved_write');
     expect(csv[1]).toContain('admin@visp.dev');
-    expect(csv[1]).toMatch(/,"a1"$/);
+    // The server's own word for the run, after the approval.
+    expect(csv[0]).toMatch(/,"approval_id","execution_kind"$/);
+    expect(csv[1]).toMatch(/,"a1","execution"$/);
   });
   it('the last query of a cluster is the viewer’s own, never a dry run', () => {
     const rows = [

@@ -4,6 +4,7 @@ import { ChevronRight } from 'lucide-react';
 import type {
   Agent,
   Approval,
+  ApprovalPage,
   Cluster,
   HistoryEntry,
   Page,
@@ -20,7 +21,7 @@ import {
 import { ActorBadge, VerdictChip } from '../../components/ui/verdict';
 import { RelativeTime, ExpiryTime } from '../../components/ui/time';
 import { verdictOfHistory } from '../../lib/verdict';
-import { notRun } from '../../lib/history';
+import { kindLabel, notRun } from '../../lib/history';
 import { RequestState } from '../approvals/request-state';
 import { statementSummary } from '../../lib/activity';
 import {
@@ -97,6 +98,7 @@ function ReviewRow({
       <Link
         className={`button ${primary ? 'primary' : 'secondary'} ov-review-go`}
         to={`/approvals?id=${approval.id}&tab=all`}
+        aria-label={`${mine ? 'Open' : 'Review'} ${approval.reason} · ${approval.cluster_name} · ${approval.id}`}
         aria-describedby={id}
       >
         {mine ? 'Open' : 'Review'}
@@ -110,7 +112,7 @@ function ReviewRow({
 export function useReviews() {
   const user = useUser();
   const mine = useReviewRead<Page<Approval>>(REVIEW_READS.mine),
-    inbox = useReviewRead<Page<Approval>>(REVIEW_READS.inbox),
+    inbox = useReviewRead<ApprovalPage>(REVIEW_READS.inbox),
     clusters = useResource<{ items: Cluster[] }>('/clusters');
   const now = useMinuteClock();
   const waiting = useMemo(() => {
@@ -155,17 +157,14 @@ export function NeedsYou({
     [clusters.data],
   );
   const error = mine.error ?? inbox.error ?? clusters.error;
-  const more = !!inbox.data?.next_cursor;
+  const total = inbox.data?.counts?.reviewable ?? waiting.length;
   const shown = waiting.slice(0, REVIEW_CAP);
   return (
     <section className="ov-needs" aria-labelledby="ov-needs-title">
       <div className="ov-section-head">
         <h2 id="ov-needs-title">Needs you</h2>
         {!!waiting.length && (
-          <span className="ov-count">
-            {waiting.length}
-            {more ? '+' : ''} to review
-          </span>
+          <span className="ov-count">{total} to review</span>
         )}
       </div>
       {mine.isPending || inbox.isPending || clusters.isPending ? (
@@ -199,10 +198,9 @@ export function NeedsYou({
                   />
                 ))}
               </ul>
-              {(waiting.length > shown.length || more) && (
-                <Link className="ov-more" to="/approvals">
-                  See all {waiting.length}
-                  {more ? '+' : ''} in Approvals
+              {total > shown.length && (
+                <Link className="ov-more" to="/approvals?reviewable=true">
+                  See all {total} in Approvals
                   <ChevronRight size={14} aria-hidden />
                 </Link>
               )}
@@ -245,7 +243,8 @@ function ActivityRow({
   agents: ReadonlyMap<string, Agent>;
 }) {
   const user = useUser();
-  const verdict = verdictOfHistory(entry);
+  const verdict =
+    entry.status === 'running' ? undefined : verdictOfHistory(entry);
   const actor = actorOfHistory(entry, { agents, me: user });
   return (
     <li>
@@ -262,7 +261,12 @@ function ActivityRow({
             </span>
           )}
         </span>
-        <code className="ov-activity-sql">{statementSummary(entry.sql)}</code>
+        <span className="ov-activity-sql">
+          {/* An approved write says so; a dry run is not in this list. */}
+          {entry.kind === 'approved_write' && `${kindLabel(entry.kind)} · `}
+          <code>{statementSummary(entry.sql)}</code>
+          {entry.approval_id && <small> · Approval {entry.approval_id}</small>}
+        </span>
         <span className="ov-activity-who">
           {actor.kind === 'agent' ? (
             <>
@@ -306,6 +310,7 @@ export function MyWork() {
     // Queries and approved writes: a dry run changed nothing.
     `/history?${everyone ? '' : `user_id=${user?.id}&`}kind=query,approved_write&limit=5`,
     everyone || !!user?.id,
+    5000,
   );
   const hasAgent = !!history.data?.items.some((entry) => entry.agent_id);
   // Names only: an agent the caller cannot list still shows as an agent.

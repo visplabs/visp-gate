@@ -27,6 +27,8 @@ import {
   DateRange,
   inDateRange,
   readDateRange,
+  serverDateRange,
+  startReached,
 } from '../../components/ui/date-range';
 import { DateTime, RelativeTime, useToday } from '../../components/ui/time';
 import { csvCell, download, matchingOf, message } from '../../lib/utils';
@@ -62,6 +64,7 @@ export function AuditPage() {
     actor = searchParams.get('actor_id') ?? 'all',
     // The dates the address asks for, when they are a range at all.
     { from, to, error: rangeError } = readDateRange(searchParams);
+  const filtered = !!(from || to || action || actor !== 'all');
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams);
     if (value === 'all' || !value) next.delete(key);
@@ -115,15 +118,27 @@ export function AuditPage() {
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
   const sentinel = useRef<HTMLDivElement>(null);
   const serverAction = actionFilter.server;
+  const range = serverDateRange(from, to);
   const query = useInfiniteQuery({
-    queryKey: ['api', 'audit', serverAction, actor, searchParams.get('cursor')],
+    queryKey: [
+      'api',
+      'audit',
+      serverAction,
+      actor,
+      range,
+      searchParams.get('cursor'),
+    ],
     queryFn: ({ pageParam, signal }) =>
       request<{ items: AuditEvent[]; next_cursor: string | null }>(
-        `/audit${params({ action: serverAction, actor_id: actor === 'all' ? undefined : actor, limit: 50, cursor: pageParam })}`,
+        `/audit${params({ ...range, action: serverAction, actor_id: actor === 'all' ? undefined : actor, limit: 50, cursor: pageParam })}`,
         { signal },
       ),
     initialPageParam: searchParams.get('cursor') as string | null,
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    // Older pages than the range's first day hold nothing to show.
+    getNextPageParam: (page) =>
+      startReached(page.items, from)
+        ? undefined
+        : (page.next_cursor ?? undefined),
   });
   const {
     hasNextPage,
@@ -308,6 +323,10 @@ export function AuditPage() {
           to={to}
           error={rangeError}
         />
+        {/* An empty list has its own. */}
+        {filtered && !(query.data && !items.length) && (
+          <Button onClick={clearFilters}>Clear filters</Button>
+        )}
       </div>
       <p className="loaded-note" role="status">
         {zoneDates(undefined, noonOf(from))} ·{' '}
@@ -321,6 +340,7 @@ export function AuditPage() {
             loaded: !!query.data,
             more: query.hasNextPage,
             linked: !!searchParams.get('cursor'),
+            dated: !!from || !!to,
             actor:
               actor === 'all'
                 ? null
@@ -331,15 +351,20 @@ export function AuditPage() {
       </p>
       {query.isPending ? (
         <Skeleton />
-      ) : query.error ? (
+      ) : query.error && !query.isFetchNextPageError ? (
         <ErrorPanel error={query.error} retry={() => void query.refetch()} />
-      ) : items.length === 0 && (action || actor !== 'all' || from || to) ? (
+      ) : items.length === 0 && filtered ? (
         <Empty
-          title="No audit events match these filters"
-          // Typed text and dates only look in the loaded events.
+          title={
+            query.hasNextPage
+              ? 'No matches in the loaded events yet'
+              : 'No audit events match these filters'
+          }
+          // Typed text looks only in the loaded events, and the server's
+          // days are UTC days: a page can hold no match with more to come.
           description={
-            query.hasNextPage && filteredHere
-              ? 'None of the loaded events match. Load more to look in older events, or clear the filters.'
+            query.hasNextPage
+              ? 'Load more to look in older events, or clear the filters.'
               : 'Clear the filters to see more activity.'
           }
           action={<Button onClick={clearFilters}>Clear filters</Button>}
@@ -351,7 +376,7 @@ export function AuditPage() {
         />
       ) : (
         <div className="table-wrap">
-          {/* On a phone each row is a card: its cells name themselves. */}
+          {/* Up to 900 px each row is a card: its cells name themselves. */}
           <table className="audit-table phone-cards" aria-label="Audit events">
             <thead>
               <tr>
@@ -433,7 +458,7 @@ export function AuditPage() {
         />
       )}
       <div ref={sentinel}>
-        {query.hasNextPage && (
+        {query.hasNextPage && !query.isFetchNextPageError && (
           <Button
             disabled={query.isFetchingNextPage}
             onClick={() => void query.fetchNextPage()}

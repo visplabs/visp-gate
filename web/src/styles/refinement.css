@@ -330,10 +330,6 @@ input::placeholder {
   justify-items: center;
   gap: 0;
 }
-/* A count kept room for its "+" stands next to its words, not centred. */
-.steady-label[data-room] {
-  justify-items: start;
-}
 .steady-label::after {
   content: attr(data-label);
   font-weight: 600;
@@ -962,6 +958,10 @@ td.numeric {
   flex: none;
   white-space: nowrap;
 }
+.results-sql {
+  flex: none;
+  font-size: inherit;
+}
 .results-completed {
   display: contents;
 }
@@ -972,14 +972,18 @@ td.numeric {
   .results > .section-toolbar {
     height: auto;
     padding-block: 4px;
+    flex-wrap: wrap;
+    row-gap: 0;
   }
   .results > .section-toolbar > .results-title {
-    flex-wrap: wrap;
-    row-gap: 2px;
-    overflow: hidden;
+    display: contents;
+  }
+  .results > .section-toolbar > :last-child {
+    margin-left: auto;
   }
   .results-source {
-    flex-basis: 100%;
+    order: 1;
+    flex: 1 0 100%;
     margin-left: 0;
   }
   .results-completed,
@@ -989,6 +993,17 @@ td.numeric {
 }
 .results-source-time::before {
   content: '· ';
+}
+/* On a phone the way to the executed SQL goes under the statement only
+   when the statement would have no room beside it. */
+@media (max-width: 600px) {
+  .results-source {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .results-source > code {
+    flex: 1 1 100px;
+  }
 }
 /* Empty, the live region stays in the page (so its sentence is said when
    it comes) but takes no room. */
@@ -1122,6 +1137,11 @@ td.numeric {
   border: 0;
   border-radius: 7px;
   padding: 12px;
+}
+textarea.sql-preview-block {
+  font-family: var(--font-mono);
+  field-sizing: content;
+  min-height: 4rem;
 }
 .day-heading th {
   padding-top: 24px;
@@ -2562,10 +2582,10 @@ body {
     flex-basis: 100%;
   }
 }
-/* History and Audit on a phone (E18): each row is a card of label and value
-   pairs with its main fact (the query, the action) first, and nothing
-   scrolls sideways. The header row stays for screen readers. */
-@media (max-width: 600px) {
+/* History and Audit on a phone or a tablet (E18): each row is a card of
+   label and value pairs with its main fact (the query, the action) first,
+   and nothing scrolls sideways. The header row stays for screen readers. */
+@media (max-width: 900px) {
   .table-wrap:has(> .phone-cards) {
     overflow: visible;
     border: 0;
@@ -2640,6 +2660,25 @@ body {
   .history-table.phone-cards td > .history-who {
     min-width: 0;
   }
+  /* A long cluster name wraps inside its part of the card. */
+  .history-table.phone-cards td > a[href^='/clusters/'] {
+    white-space: normal;
+  }
+  /* The query a link points at: the whole card takes the tint, once. */
+  .history-table.phone-cards tr[data-linked] {
+    background: var(--action-soft);
+  }
+  .history-table.phone-cards tr[data-linked] > td {
+    background: none;
+  }
+}
+/* A tablet's card has room for three pairs in a line. */
+@media (min-width: 601px) and (max-width: 900px) {
+  .phone-cards tbody tr:not(.day-heading) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
   /* A run that did not complete, or a row someone else ran, says so above
      its SQL: its Status or Who value is not shown twice. The cell stays
      in the row, out of sight, so a screen reader still finds each later
@@ -2652,17 +2691,6 @@ body {
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
-  }
-  /* A long cluster name wraps inside its half of the card. */
-  .history-table.phone-cards td > a[href^='/clusters/'] {
-    white-space: normal;
-  }
-  /* The query a link points at: the whole card takes the tint, once. */
-  .history-table.phone-cards tr[data-linked] {
-    background: var(--action-soft);
-  }
-  .history-table.phone-cards tr[data-linked] > td {
-    background: none;
   }
 }
 /* Settings (I4 E23): one h1 above the tabs. A tab's title (h2) reads

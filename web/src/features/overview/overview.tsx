@@ -57,6 +57,8 @@ function GateTiles({ data }: { data: Overview }) {
   const tiles = gateTiles(data);
   const allowed = allowedCount(data);
   const total = data.queries_24h;
+  const other = data.running_24h + data.unknown_24h + data.cancelled_24h;
+  const outcomes = `${data.running_24h} running, ${data.unknown_24h} unknown, ${data.cancelled_24h} cancelled`;
   return (
     <section className="ov-gate" aria-labelledby="ov-gate-title">
       <div className="ov-section-head">
@@ -92,16 +94,23 @@ function GateTiles({ data }: { data: Overview }) {
           </li>
         ))}
       </ul>
+      {other > 0 && <p className="ov-count">{outcomes}</p>}
       {total > 0 && (
         <div
           className="ov-split"
           role="img"
-          aria-label={`Of ${counted(total, 'statement')} in 24 hours: ${allowed} let through and did not fail, ${data.errors_24h} failed on the database, ${data.blocked_24h} stopped`}
+          aria-label={`Of ${counted(total, 'statement')} in 24 hours: ${allowed} completed successfully, ${data.errors_24h} failed on the database, ${data.blocked_24h} stopped, ${outcomes}`}
         >
           {allowed > 0 && (
             <i
               data-verdict="allowed"
               style={{ flexGrow: allowed }}
+              aria-hidden
+            />
+          )}
+          {other > 0 && (
+            <i
+              style={{ flexGrow: other, background: 'var(--label-tertiary)' }}
               aria-hidden
             />
           )}
@@ -184,6 +193,10 @@ function DatabaseHealth({ data }: { data: Overview }) {
             </li>
           ))}
         </ul>
+      ) : data.healthy !== data.clusters_total ? (
+        <p className="ov-calm">
+          Health unknown for {counted(data.unknown, 'database')}.
+        </p>
       ) : (
         <p className="ov-calm">
           {data.clusters_total === 1
@@ -402,7 +415,7 @@ function useLead(
 }
 
 export function OverviewPage() {
-  const query = useResource<Overview>('/overview'),
+  const query = useResource<Overview>('/overview', true, 5000),
     user = useUser();
   const admin = user?.org_role === 'admin';
   const setup = useSetup(admin);
@@ -427,6 +440,7 @@ export function OverviewPage() {
       </>
     );
   const data = query.data;
+  const health = data.down + data.degraded + data.unknown;
   return (
     <div className="ov">
       <Heading primary={lead === 'console'} />
@@ -435,10 +449,26 @@ export function OverviewPage() {
         needs.holder,
       )}
       <div ref={needs.top} className="ov-main ov-first" />
+      {/* The health section is at the end of the page; the reviews have
+          their own section, above. */}
+      {health > 0 && (
+        <nav aria-label="Needs attention" className="ov-section-head">
+          <a href="#ov-health-title">
+            Health · {data.down} down, {data.degraded} degraded, {data.unknown}{' '}
+            unknown
+          </a>
+        </nav>
+      )}
       {admin && <SetupChecklist setup={setup} primary={lead === 'setup'} />}
       {active === false && <DemoCard />}
       <AgentActivity primary={lead === 'agent'} />
-      <GateTiles data={data} />
+      {data.ok_24h == null ? (
+        <p role="status">
+          Statement totals are unavailable during the gateway upgrade.
+        </p>
+      ) : (
+        <GateTiles data={data} />
+      )}
       <div className="ov-columns">
         <div className="ov-main">
           <div ref={needs.below} className="ov-holder" />

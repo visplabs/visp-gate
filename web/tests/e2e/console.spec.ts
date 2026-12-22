@@ -592,6 +592,7 @@ test('console suggests optimizations and applies fixes without flicker', async (
   page,
 }) => {
   // Navigate in-app: a full page load resets the mock session.
+  await page.getByRole('button', { name: 'Show all 5 steps' }).click();
   await page.getByRole('link', { name: 'Run a first query' }).click();
   const editor = page.getByRole('textbox', { name: 'SQL editor' });
   const panel = page.getByRole('region', { name: 'SQL safety analysis' });

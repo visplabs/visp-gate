@@ -1,5 +1,11 @@
 // Plain words for approval requests, their previews and their receipts.
-import type { Approval, Preview, ReceiptCheck, RowSample } from '../api/types';
+import type {
+  Approval,
+  ApprovalPage,
+  Preview,
+  ReceiptCheck,
+  RowSample,
+} from '../api/types';
 import { instant } from './time';
 
 /** "Asked by agent support-assistant for Jordan Lee". A deleted agent keeps its name. */
@@ -280,53 +286,37 @@ export function whatHappened(
       return null;
   }
 }
-/** Requests that will not run (again): they ran, failed, or were rejected,
- * withdrawn or expired. The server filters one status at a time, so the
- * Done view reads all requests and keeps these. */
-const DONE: ReadonlySet<Approval['status']> = new Set([
-  'executed',
-  'failed',
-  'rejected',
-  'withdrawn',
-  'expired',
-]);
-/** Whether a request belongs in a view of the inbox. */
-export function inView(
-  tab: string,
-  approval: Pick<Approval, 'status' | 'requester'>,
-  userId: string | undefined,
-): boolean {
-  if (tab === 'all') return true;
-  if (tab === 'mine') return approval.requester.id === userId;
-  if (tab === 'done') return DONE.has(approval.status);
+/** The views of the inbox. Each is one list of the server. */
+export type View = 'pending' | 'approved' | 'done' | 'mine' | 'all';
+/** The requests of a view, as the `status` filter of `GET /approvals`;
+ * undefined for a view of every status. */
+export const VIEW_STATUS: Record<View, string | undefined> = {
+  pending: 'pending',
   // An approved write that is running now is still the approver's business:
   // it shows with the approved ones until it has an outcome.
-  if (tab === 'approved')
-    return approval.status === 'approved' || approval.status === 'executing';
-  return approval.status === tab;
-}
+  approved: 'approved,executing',
+  // Requests that will not run (again).
+  done: 'executed,failed,rejected,withdrawn,expired',
+  mine: undefined,
+  all: undefined,
+};
 /** The view a request is found in, for a link that names only the request. */
-export function viewOf(status: Approval['status']): string {
-  if (DONE.has(status)) return 'done';
-  return status === 'pending' ? 'pending' : 'approved';
+export function viewOf(status: Approval['status']): View {
+  return (
+    (['pending', 'approved'] as const).find((view) =>
+      VIEW_STATUS[view]!.split(',').includes(status),
+    ) ?? 'done'
+  );
 }
-/** Search text: case and spacing do not matter, so `status='x'` finds the
- * statement shown formatted as `status = 'x'`. */
-const searchable = (text: string) => text.toLowerCase().replace(/\s+/g, '');
-export function matchesSearch(
-  approval: Pick<Approval, 'reason' | 'sql' | 'requester' | 'agent'> & {
-    cluster_name?: string;
-  },
-  search: string,
-): boolean {
-  const needle = searchable(search);
-  // Each field on its own: a search never matches across two of them.
-  return [
-    approval.reason,
-    approval.sql,
-    approval.requester.name,
-    approval.requester.email,
-    approval.agent?.name ?? '',
-    approval.cluster_name ?? '',
-  ].some((field) => searchable(field).includes(needle));
+/** How many requests a view holds, from the counts that come with every
+ * list; undefined until one has come. (A server of an earlier version, during
+ * an upgrade, does not count the running and finished ones.) */
+export function viewCount(
+  view: View,
+  counts: Partial<ApprovalPage['counts']> | undefined,
+): number | undefined {
+  if (!counts || view !== 'approved') return counts?.[view];
+  return counts.approved === undefined
+    ? undefined
+    : counts.approved + (counts.executing ?? 0);
 }

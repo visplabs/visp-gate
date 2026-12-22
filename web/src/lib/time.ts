@@ -304,7 +304,7 @@ export function isDay(value: string) {
   );
 }
 /** A calendar day `days` after (or before) `day`, both `YYYY-MM-DD`. */
-const shiftDay = (day: string, days: number) => {
+export const shiftDay = (day: string, days: number) => {
   const date = new Date(`${day}T12:00:00Z`);
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);

@@ -23,6 +23,9 @@ pub struct History {
     pub agent_id: Option<Uuid>,
     /// What the caller said this query is for.
     pub task: Option<String>,
+    pub execution_kind: &'static str,
+    /// The approval request that this preview or approved write belongs to.
+    pub approval_id: Option<Uuid>,
     pub sql: String,
     pub verdict: String,
     pub status: String,
@@ -32,8 +35,7 @@ pub struct History {
     /// `query`, `dry_run` (a write run and rolled back, to preview it) or
     /// `approved_write` (a write that a person approved and ran).
     pub kind: &'static str,
-    /// For an approved write: the approval, and the person who ran it.
-    pub approval_id: Option<Uuid>,
+    /// For an approved write: the person who ran it.
     pub executed_by: Option<(Uuid, String)>,
 }
 /// An append-only audit event. Query SQL lives durably in history, never in the queue.
@@ -81,10 +83,10 @@ pub async fn record_query(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO query_history(id,cluster_id,cluster_ref,cluster_name,user_id,user_email,
-         sql,verdict,status,row_count,elapsed_ms,error,created_at,ip,agent_id,task,kind,approval_id,
-         executed_by,executed_by_email) VALUES ($1,$2,
+         sql,verdict,status,row_count,elapsed_ms,error,created_at,ip,agent_id,task,execution_kind,approval_id,
+         kind,executed_by,executed_by_email) VALUES ($1,$2,
          (SELECT id FROM clusters WHERE id=$2),$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::text::inet,
-         (SELECT id FROM agents WHERE id=$14),$15,$16,$17,$18,$19)",
+         (SELECT id FROM agents WHERE id=$14),$15,$16,$17,$18,$19,$20)",
     )
     .bind(history.id)
     .bind(history.cluster_id)
@@ -101,8 +103,9 @@ pub async fn record_query(
     .bind(event.ip.map(|ip| ip.to_string()))
     .bind(history.agent_id)
     .bind(&history.task)
-    .bind(history.kind)
+    .bind(history.execution_kind)
     .bind(history.approval_id)
+    .bind(history.kind)
     .bind(history.executed_by.as_ref().map(|(id, _)| *id))
     .bind(history.executed_by.as_ref().map(|(_, email)| email))
     .execute(&mut *connection)

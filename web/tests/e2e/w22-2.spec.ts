@@ -147,12 +147,12 @@ test.describe('W22.2 Approvals', () => {
     await expect(page.locator('.ar-list-pane')).toBeVisible();
   });
 
-  test('one match of several is "1 of N matches"', async ({ page }) => {
+  test('one match is "1 request"', async ({ page }) => {
     await signIn(page);
     await ask(page, 4);
     await go(page, '/approvals?tab=all&q=Bulk fix 3');
     await expect(page.locator('.ar-count')).toHaveText(
-      /^1 of \d+ matches “Bulk fix 3”$/,
+      '1 request matching “Bulk fix 3”',
     );
   });
 
@@ -174,7 +174,7 @@ test.describe('W22.2 Approvals', () => {
     await signIn(page);
     await go(page, '/approvals?tab=all');
     await expect(page.locator('.ar-row').first()).toBeVisible();
-    const field = page.getByLabel('Search loaded approvals');
+    const field = page.getByLabel('Search approvals');
     await field.pressSequentially('update users set name', { delay: 0 });
     await expect(field).toHaveValue('update users set name');
     await expect(page).toHaveURL(/q=update\+users\+set\+name/);
@@ -189,7 +189,7 @@ test.describe('W22.2 Approvals', () => {
     await signIn(page);
     await go(page, '/approvals?tab=all');
     await expect(page.locator('.ar-row').first()).toBeVisible();
-    const field = page.getByLabel('Search loaded approvals');
+    const field = page.getByLabel('Search approvals');
     await field.pressSequentially('allow', { delay: 150 });
     await expect(field).toHaveValue('allow');
     await expect(page).toHaveURL(/[?&]q=allow(&|$)/);
@@ -203,7 +203,7 @@ test.describe('W22.2 Approvals', () => {
     await signIn(page);
     await go(page, '/approvals?tab=all');
     await expect(page.locator('.ar-row').first()).toBeVisible();
-    const field = page.getByLabel('Search loaded approvals');
+    const field = page.getByLabel('Search approvals');
     await field.pressSequentially('all', { delay: 50 });
     await expect(field).toHaveValue('all');
     await expect(page).toHaveURL(/[?&]q=all(&|$)/);
@@ -221,7 +221,7 @@ test.describe('W22.2 Approvals', () => {
     await signIn(page);
     await go(page, '/approvals?tab=all');
     await expect(page.locator('.ar-row').first()).toBeVisible();
-    const field = page.getByLabel('Search loaded approvals');
+    const field = page.getByLabel('Search approvals');
     await field.pressSequentially('maya', { delay: 50 });
     await expect(page).toHaveURL(/[?&]q=maya(&|$)/);
     await expect(page.locator('.ar-count')).toContainText('“maya”');
@@ -231,18 +231,21 @@ test.describe('W22.2 Approvals', () => {
     await expect(page.locator('.ar-count')).not.toContainText('“');
   });
 
-  test('None in the loaded requests offers Clear filters', async ({ page }) => {
+  test('a search finds requests past the first 50 and can be cleared', async ({
+    page,
+  }) => {
     test.setTimeout(120_000);
     await signIn(page);
-    // 55 newer requests: the first 50 loaded hold none of the seeded ones.
+    // 55 newer requests: the newest 50 hold none of the seeded ones.
     await ask(page, 55);
     await go(page, '/approvals?tab=all&q=Repair an incorrect display name');
-    await expect(
-      page.getByRole('heading', { name: /^None in the 50 loaded match/ }),
-    ).toBeVisible();
+    await expect(page.locator('.ar-count')).toHaveText(
+      /^[1-9]\d* requests? matching “Repair an incorrect display name”$/,
+    );
+    await expect(page.locator('.ar-row').first()).toBeVisible();
     await page.getByRole('button', { name: 'Clear filters' }).click();
     await expect(page).not.toHaveURL(/[?&]q=/);
-    await expect(page.getByLabel('Search loaded approvals')).toHaveValue('');
+    await expect(page.getByLabel('Search approvals')).toHaveValue('');
     await expect(page.locator('.ar-row')).toHaveCount(50);
   });
 

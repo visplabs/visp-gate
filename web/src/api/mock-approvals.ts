@@ -23,6 +23,16 @@ type Fail = (
 ) => never;
 type State = { approvals: Approval[]; clusters: Cluster[]; users: User[] };
 
+/** Every status, and those of a request that will not run (again). */
+const DONE: string[] = [
+  'executed',
+  'failed',
+  'rejected',
+  'withdrawn',
+  'expired',
+];
+const STATUSES = ['pending', 'approved', 'executing', ...DONE];
+
 /** The server's texts, kept word for word. */
 export const TEXT = {
   denied: 'Access denied',
@@ -172,13 +182,10 @@ export function createApprovals(context: {
   });
   const activeAgent = (approval: Approval) =>
     !!approval.agent?.id && context.agentActive(approval.agent.id) === true;
-  /** A dry run is in history as the person's who started it. */
-  const dryRun = (
-    actor: User,
-    cluster: Cluster,
-    sql: string,
-    preview: Approval['preview'],
-  ) => {
+  /** A dry run is in history as the person's who started it, linked to
+   * its request. */
+  const dryRun = (actor: User, cluster: Cluster, approval: Approval) => {
+    const { sql, preview } = approval;
     if (!preview?.supported) return;
     context.history(
       actor,
@@ -192,7 +199,7 @@ export function createApprovals(context: {
       } as QueryResult,
       null,
       TEXT.dryRun,
-      { kind: 'dry_run' },
+      { kind: 'dry_run', execution_kind: 'preview', approval_id: approval.id },
     );
   };
 
@@ -611,14 +618,41 @@ export function createApprovals(context: {
   async function list(actor: User, query: URLSearchParams) {
     await ready;
     for (const approval of state.approvals) expire(approval);
-    return state.approvals.filter(
+    const needle = query.get('q')?.toLowerCase() ?? '';
+    const visibleRows = state.approvals.filter(
       (a) =>
         visible(a, actor) &&
-        (!query.get('status') || a.status === query.get('status')) &&
         (!query.get('cluster_id') ||
           a.cluster_id === query.get('cluster_id')) &&
-        (query.get('mine') !== 'true' || a.requester.id === actor.id),
+        [a.reason, a.sql, a.requester.name, a.agent?.name]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+          .includes(needle),
     );
+    // `status=approved,executing`: one status or several.
+    const statuses = query.get('status')?.split(',');
+    if (statuses?.some((status) => !STATUSES.includes(status)))
+      fail('validation', 'Invalid approval status');
+    const mine = (a: Approval) => a.requester.id === actor.id;
+    const reviewable = (a: Approval) => a.status === 'pending' && !mine(a);
+    return {
+      counts: {
+        all: visibleRows.length,
+        mine: visibleRows.filter(mine).length,
+        pending: visibleRows.filter((a) => a.status === 'pending').length,
+        approved: visibleRows.filter((a) => a.status === 'approved').length,
+        executing: visibleRows.filter((a) => a.status === 'executing').length,
+        done: visibleRows.filter((a) => DONE.includes(a.status)).length,
+        reviewable: visibleRows.filter(reviewable).length,
+      },
+      items: visibleRows.filter(
+        (a) =>
+          (!statuses || statuses.includes(a.status)) &&
+          (query.get('mine') !== 'true' || mine(a)) &&
+          (query.get('reviewable') !== 'true' || reviewable(a)),
+      ),
+    };
   }
   async function route(
     id: string | undefined,
@@ -679,7 +713,7 @@ export function createApprovals(context: {
         expires_at: new Date(Date.now() + 86400000).toISOString(),
       };
       state.approvals.unshift(approval);
-      dryRun(actor, cluster, approval.sql, approval.preview);
+      dryRun(actor, cluster, approval);
       audit('approval.create', 'approval', approval.id, {});
       return approval;
     }
@@ -718,7 +752,7 @@ export function createApprovals(context: {
       }
       await context.wait();
       approval.preview = previewWrite(approval.sql, cluster, policy(cluster));
-      dryRun(actor, cluster, approval.sql, approval.preview);
+      dryRun(actor, cluster, approval);
       audit('approval.preview', 'approval', approval.id, {
         affected_rows: approval.preview.affected_rows,
         bound_to: approval.preview.bound_to,

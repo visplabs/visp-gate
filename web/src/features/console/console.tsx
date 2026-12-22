@@ -22,8 +22,8 @@ import type {
   Approval,
   Policy,
 } from '../../api/types';
-import { request, json } from '../../api/client';
 import { ApiError } from '../../api/errors';
+import { request, json } from '../../api/client';
 import { useAction, useResource } from '../../lib/query';
 import {
   Button,
@@ -270,21 +270,9 @@ export function ConsoleWorkspace({
       const tab = newTab(tabs.length + 1, initialSql);
       setTabs((tabs) => [...tabs, tab]);
       setActive(tab.id);
-      setResult(undefined);
-      setExecutionError(undefined);
     }
   }, [initialSql, tabs.length]);
-  const [debounced, setDebounced] = useState(sql),
-    // The rows of the last run, the SQL that made them and when, and the
-    // tab it ran in: the panel is stale once that tab's text differs.
-    [result, setResult] = useState<
-      { data: QueryResult; sql: string; at: string; tabId: string } | undefined
-    >(),
-    // A run that gave no rows, and the SQL it ran: the answer belongs to
-    // that SQL, not to whatever the editor holds later.
-    [executionError, setExecutionError] = useState<
-      { error: unknown; sql: string } | undefined
-    >();
+  const [debounced, setDebounced] = useState(sql);
   const toast = useToast(),
     cache = useQueryClient(),
     queryId = useRef<string | undefined>(undefined);
@@ -388,18 +376,22 @@ export function ConsoleWorkspace({
       query?.queryKey[1] === cluster.id ? previous : undefined,
   });
   const running = useMutation({
-    mutationFn: ({ sql, id }: { sql: string; id: string; tabId: string }) =>
+    retry: false,
+    mutationFn: ({
+      sql,
+      id,
+    }: {
+      sql: string;
+      id: string;
+      tabId: string;
+      submittedAt: Date;
+      readOnly: boolean;
+    }) =>
       request<QueryResult>(
         `/clusters/${cluster.id}/query`,
         json('POST', { sql, query_id: id }),
       ),
-    onSuccess: (value, variables) => {
-      setResult({
-        data: value,
-        sql: variables.sql,
-        at: new Date().toISOString(),
-        tabId: variables.tabId,
-      });
+    onSuccess: (_, variables) => {
       setTabs((tabs) =>
         tabs.map((tab) =>
           tab.id === variables.tabId
@@ -409,7 +401,6 @@ export function ConsoleWorkspace({
       );
     },
     onError: (error, variables) => {
-      setExecutionError({ error, sql: variables.sql });
       // The gate decided otherwise when the query ran: the pre-flight bar
       // must not keep saying it can run.
       if (
@@ -424,6 +415,10 @@ export function ConsoleWorkspace({
       void cache.invalidateQueries({ queryKey: ['api'] });
     },
   });
+  // Keep one in-memory snapshot. A new run replaces it, and only the
+  // submitting tab can display its rows or error.
+  const submission =
+    running.variables?.tabId === current.id ? running.variables : undefined;
   const analysisFresh =
     sql.trim() === analyzed &&
     !analysis.isFetching &&
@@ -458,9 +453,18 @@ export function ConsoleWorkspace({
     if (!can.run) return;
     const id = crypto.randomUUID();
     queryId.current = id;
-    setExecutionError(undefined);
-    setResult(undefined);
-    running.mutate({ sql, id, tabId: current.id });
+    const statements = analysis.data?.statements ?? [];
+    running.mutate({
+      sql,
+      id,
+      tabId: current.id,
+      submittedAt: new Date(),
+      readOnly:
+        statements.length > 0 &&
+        statements.every(({ kind }) =>
+          ['select', 'show', 'explain'].includes(kind),
+        ),
+    });
   };
   const runRef = useRef(run),
     cancelRef = useRef(() => {
@@ -547,10 +551,10 @@ export function ConsoleWorkspace({
       : starterTab(tabs.length + 1, starter);
     setTabs((tabs) => [...tabs, tab]);
     setActive(tab.id);
-    setResult(undefined);
-    setExecutionError(undefined);
   };
   const finishClose = (kind: 'one' | 'others') => {
+    if (running.variables && (kind === 'others' ? !submission : submission))
+      running.reset();
     if (kind === 'others') setTabs([current]);
     else {
       const next = closeTab(tabs, index, current.id);
@@ -563,8 +567,6 @@ export function ConsoleWorkspace({
         setActive(tab.id);
       }
     }
-    setResult(undefined);
-    setExecutionError(undefined);
     setCloseConfirm(null);
   };
   const addTabRef = useRef(addTab);
@@ -628,8 +630,6 @@ export function ConsoleWorkspace({
       const tab = newTab(tabs.length + 1, fix.sql);
       setTabs((tabs) => [...tabs, tab]);
       setActive(tab.id);
-      setResult(undefined);
-      setExecutionError(undefined);
     },
     [updateSql, tabs.length],
   );
@@ -689,6 +689,12 @@ export function ConsoleWorkspace({
     resultsRef.current?.focus();
     runRef.current();
   }, []);
+  // Dismiss removes the panel that holds the button, so focus moves the same way.
+  const resetRun = running.reset;
+  const dismissFailure = useCallback(() => {
+    resultsRef.current?.focus();
+    resetRun();
+  }, [resetRun]);
   const showSafety = useCallback(
     (open: boolean) => {
       setSafetyOpen(open);
@@ -735,11 +741,7 @@ export function ConsoleWorkspace({
             tabs={tabs}
             active={current.id}
             busy={running.isPending}
-            onSelect={(id) => {
-              setActive(id);
-              setResult(undefined);
-              setExecutionError(undefined);
-            }}
+            onSelect={setActive}
             onNew={addTab}
             onClose={() =>
               current.sql !== current.savedSql
@@ -816,8 +818,6 @@ export function ConsoleWorkspace({
                   const tab = newTab(tabs.length + 1, value);
                   setTabs((tabs) => [...tabs, tab]);
                   setActive(tab.id);
-                  setResult(undefined);
-                  setExecutionError(undefined);
                 }}
                 onSaved={() =>
                   setTabs((tabs) =>
@@ -892,18 +892,19 @@ export function ConsoleWorkspace({
             role="region"
             aria-label="Query results"
           >
-            {result && result.tabId === current.id ? (
+            {submission && running.data ? (
               <Results
-                key={result.data.query_id}
-                result={result.data}
-                statement={result.sql}
-                ranAt={result.at}
-                stale={result.sql.trim() !== sql.trim()}
+                key={running.data.query_id}
+                result={running.data}
+                statement={submission.sql}
+                ranAt={submission.submittedAt}
+                stale={submission.sql.trim() !== sql.trim()}
               />
-            ) : executionError && !running.isPending ? (
+            ) : submission && running.isError ? (
               <QueryFailed
-                error={executionError.error}
-                stale={executionError.sql.trim() !== sql.trim()}
+                error={running.error}
+                readOnly={submission.readOnly}
+                stale={submission.sql.trim() !== sql.trim()}
                 emptied={!sql.trim()}
                 runBlocked={
                   can.run || can.request
@@ -918,6 +919,7 @@ export function ConsoleWorkspace({
                 onSchema={findInSchema}
                 onCheck={retryAnalysis}
                 onRequest={openReason}
+                onDismiss={dismissFailure}
               />
             ) : (
               <div className="results-placeholder">
@@ -1165,12 +1167,14 @@ export function QueryFailed({
   stale = false,
   emptied = false,
   runBlocked = null,
+  readOnly,
   clusterId,
   onRun,
   onEdit,
   onSchema,
   onCheck,
   onRequest,
+  onDismiss,
 }: {
   error: unknown;
   /** The SQL in the editor is no longer the SQL that failed. */
@@ -1179,19 +1183,33 @@ export function QueryFailed({
   emptied?: boolean;
   /** Why Run again cannot run the same SQL now, or null when it can. */
   runBlocked?: string | null;
+  /** The check before the run found only statements that read. When that is
+   * not known, it is false: the write may have taken effect. */
+  readOnly: boolean;
   clusterId: string;
   onRun: () => void;
   onEdit: () => void;
   onSchema: () => void;
   onCheck: () => void;
   onRequest: () => void;
+  onDismiss?: () => void;
 }) {
   const failure = queryFailure(error);
+  // The gateway says itself that a COMMIT was not confirmed; any other
+  // failure of a statement that is not known to only read gets the warning.
+  const unconfirmed =
+    error instanceof ApiError && error.code === 'outcome_unknown';
+  const mayHaveWritten = !readOnly && !unconfirmed;
+  // Neither is offered a one-press repeat: a second write could follow the
+  // first. The database must be looked at first.
+  const verifyFirst = mayHaveWritten || unconfirmed;
   // After an edit, "Run again" would run other SQL than the SQL that
   // failed, and "Request approval" would ask for that other SQL.
-  const actions = stale
-    ? failure.actions.filter((name) => name !== 'run' && name !== 'approval')
-    : failure.actions;
+  const actions = failure.actions.filter(
+    (name) =>
+      !(stale && (name === 'run' || name === 'approval')) &&
+      !(verifyFirst && name === 'run'),
+  );
   const [detailRef, detailScrolls] = useScrolls<HTMLDivElement>(failure.detail);
   const action = (name: FailureAction) => {
     switch (name) {
@@ -1283,6 +1301,12 @@ export function QueryFailed({
             : failure.hint
         }
       </p>
+      {mayHaveWritten && (
+        <p className="query-failed-effects">
+          The write may have taken effect. Verify the database state before
+          running it again.
+        </p>
+      )}
       {stale && (
         <p className="query-failed-stale">
           {emptied
@@ -1294,6 +1318,11 @@ export function QueryFailed({
         {actions.map((name) => (
           <Fragment key={name}>{action(name)}</Fragment>
         ))}
+        {/* A way out where a repeat is withheld or was not wanted; any other
+            failure goes when the SQL is run again. */}
+        {onDismiss && (verifyFirst || failure.kind === 'cancelled') && (
+          <Button onClick={onDismiss}>Dismiss</Button>
+        )}
       </div>
     </div>
   );

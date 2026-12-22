@@ -101,23 +101,11 @@ export function SwitchRow({
  * A segment's or tab's label that keeps room for its own bold, so the
  * chosen one, drawn bold, does not widen its column and move the others.
  * Plain words only; a label with a count gives each part its own (the
- * count's room changes only when its number of digits does). `room` is
- * the widest text the label may show, when that is not its own (a count
- * that may lose its "+"); the words then start at the left of that room.
+ * count's room changes only when its number of digits does).
  */
-export function SteadyLabel({
-  children,
-  room,
-}: {
-  children: ReactNode;
-  room?: string;
-}) {
+export function SteadyLabel({ children }: { children: ReactNode }) {
   return typeof children === 'string' ? (
-    <span
-      className="steady-label"
-      data-label={room ?? children}
-      data-room={room === undefined ? undefined : ''}
-    >
+    <span className="steady-label" data-label={children}>
       {children}
     </span>
   ) : (

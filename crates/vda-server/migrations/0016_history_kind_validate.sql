@@ -1,4 +1,4 @@
--- Check the existing rows against the constraints that 0014 added. This
+-- Check the existing rows against the constraints that 0015 added. This
 -- reads the whole table, under SHARE UPDATE EXCLUSIVE: reads and writes of
 -- history go on meanwhile, and new rows are checked as they are written.
 -- Its wait for the lock is not bounded, on purpose: it stalls no query, and

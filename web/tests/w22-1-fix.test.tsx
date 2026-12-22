@@ -131,6 +131,7 @@ describe('W22.1-r1 finding 3: tests that prove their claim', () => {
       executed_by: 'u2',
       executed_by_email: 'admin@visp.dev',
       approval_id: 'a1',
+      execution_kind: 'execution',
       row_count: 2,
       elapsed_ms: 7,
     });
@@ -154,6 +155,7 @@ describe('W22.1-r1 finding 3: tests that prove their claim', () => {
       kind: 'approved_write',
       executed_by_email: 'admin@visp.dev',
       approval_id: 'a1',
+      execution_kind: 'execution',
     });
   });
   it('an unknown reason is not read from the message', () => {

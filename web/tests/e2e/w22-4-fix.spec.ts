@@ -67,6 +67,10 @@ test.describe('W22.4 fix: a result’s time is whole', () => {
       await signIn(page);
       for (const size of SIZES) {
         await page.setViewportSize(size);
+        // A new console: the last size's rows stay until the run starts, and
+        // measuring them then would read a grid that is going away.
+        await go(page, '/overview');
+        await expect(page.getByRole('grid')).toHaveCount(0);
         await go(page, `/console?cluster_id=${POSTGRES}`);
         await expect(
           page.getByRole('textbox', { name: 'SQL editor' }),

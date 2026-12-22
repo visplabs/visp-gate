@@ -33,6 +33,8 @@ import {
   DateRange,
   inDateRange,
   readDateRange,
+  serverDateRange,
+  startReached,
 } from '../../components/ui/date-range';
 import { RelativeTime, useToday } from '../../components/ui/time';
 import { download, latencyText, matchingOf } from '../../lib/utils';
@@ -108,6 +110,7 @@ export function HistoryTable({
   agents = new Map(),
   settled = true,
   filtered = false,
+  more = false,
   onClearFilters,
 }: {
   items: HistoryEntry[];
@@ -120,6 +123,8 @@ export function HistoryTable({
   agents?: ReadonlyMap<string, Pick<Agent, 'name'>>;
   /** Filters are set: an empty table says so and offers to clear them. */
   filtered?: boolean;
+  /** Older rows are not loaded yet: an empty table is not the answer. */
+  more?: boolean;
   onClearFilters?: () => void;
   /** Everything that changes the rows' height has loaded (the agents'
    * names): a linked row is brought into view only then, so it does not
@@ -186,8 +191,16 @@ export function HistoryTable({
   if (!items.length)
     return filtered ? (
       <Empty
-        title="No queries match these filters"
-        description="Change or clear the filters to see more of the loaded queries."
+        title={
+          more
+            ? 'No matches in the loaded queries yet'
+            : 'No queries match these filters'
+        }
+        description={
+          more
+            ? 'Load more to look in older queries, or clear the filters.'
+            : 'Change or clear the filters to see more queries.'
+        }
         action={
           onClearFilters && (
             <Button onClick={onClearFilters}>Clear filters</Button>
@@ -207,7 +220,7 @@ export function HistoryTable({
     );
   return (
     <div className="table-wrap">
-      {/* On a phone each row is a card: its cells name themselves. */}
+      {/* Up to 900 px each row is a card: its cells name themselves. */}
       <table className="history-table phone-cards" aria-label="Queries">
         <thead>
           <tr>
@@ -441,6 +454,8 @@ export function HistoryPage() {
       'all',
     // The dates the address asks for, when they are a range at all.
     { from, to, error: rangeError } = readDateRange(searchParams),
+    // The one window the server knows; the Overview's counts link to it.
+    windowFilter = searchParams.get('window') === '24h' ? '24h' : undefined,
     entry = searchParams.get('entry'),
     cursor = searchParams.get('cursor');
   // The page the list starts on (`?cursor=`, for a linked query past the
@@ -450,6 +465,7 @@ export function HistoryPage() {
     const next = new URLSearchParams(searchParams);
     if (value === 'all' || !value) next.delete(key);
     else next.set(key, value);
+    if (key === 'from' || key === 'to') next.delete('window');
     next.delete('cursor');
     next.delete('entry');
     setStartCursor(null);
@@ -465,6 +481,8 @@ export function HistoryPage() {
       user?.org_role === 'admin',
     );
   const filter = {
+    ...serverDateRange(from, to),
+    window: windowFilter,
     cluster_id: cluster === 'all' ? undefined : cluster,
     status: status === 'all' ? undefined : status,
     user_id: actor === 'all' ? undefined : actor,
@@ -472,13 +490,18 @@ export function HistoryPage() {
   };
   const query = useInfiniteQuery({
     queryKey: ['api', 'history', filter, startCursor],
+    staleTime: 0,
     queryFn: ({ pageParam, signal }) =>
       request<{ items: HistoryEntry[]; next_cursor: string | null }>(
         `/history${params({ ...filter, limit: 50, cursor: pageParam })}`,
         { signal },
       ),
     initialPageParam: startCursor,
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    // Older pages than the range's first day hold nothing to show.
+    getNextPageParam: (page) =>
+      startReached(page.items, from)
+        ? undefined
+        : (page.next_cursor ?? undefined),
   });
   // The address changed: another link, Back, History in the sidebar. The
   // list starts where the address now says. Only a "Link to query" used
@@ -533,13 +556,14 @@ export function HistoryPage() {
       historyCsv(items, (id) => agentById.get(id)?.name),
       'text/csv;charset=utf-8',
     );
+  const dated = !!from || !!to;
   const filtered =
     cluster !== 'all' ||
     status !== 'all' ||
     actor !== 'all' ||
     kind !== 'all' ||
-    !!from ||
-    !!to;
+    !!windowFilter ||
+    dated;
   const filterBar = useRef<HTMLDivElement>(null);
   const clearFilters = useClearFilters(
     [
@@ -549,6 +573,7 @@ export function HistoryPage() {
       'kind',
       'from',
       'to',
+      'window',
       'cursor',
       'entry',
     ],
@@ -559,12 +584,29 @@ export function HistoryPage() {
   // way out when there is one. Why a query is not among the loaded rows,
   // the page cannot know: it says what may be, and blames the filters
   // only when some are set.
-  const narrowed =
-    cluster !== 'all' || status !== 'all' || actor !== 'all' || kind !== 'all';
-  const CLEAR_FILTERS = {
-    label: 'Clear filters',
-    keys: ['cluster_id', 'status', 'user_id', 'kind', 'from', 'to', 'cursor'],
-  };
+  const narrowed = filtered;
+  // The server applies the dates too, so a query outside them is not
+  // loaded: when only dates are set, only they are blamed and cleared.
+  const datesOnly =
+    dated &&
+    !windowFilter &&
+    [cluster, status, actor, kind].every((value) => value === 'all');
+  const hiddenBy = datesOnly ? 'the date range' : 'the filters';
+  const CLEAR_FILTERS = datesOnly
+    ? { label: 'Clear the dates', keys: ['from', 'to', 'cursor'] }
+    : {
+        label: 'Clear filters',
+        keys: [
+          'cluster_id',
+          'status',
+          'user_id',
+          'kind',
+          'from',
+          'to',
+          'window',
+          'cursor',
+        ],
+      };
   const linkedNote: {
     text: string;
     clear?: { label: string; keys: readonly string[] };
@@ -579,7 +621,7 @@ export function HistoryPage() {
         : query.hasNextPage
           ? narrowed
             ? {
-                text: 'The linked query is not among the loaded rows. It may be older (load more to look for it) or hidden by the filters.',
+                text: `The linked query is not among the loaded rows. It may be older (load more to look for it) or hidden by ${hiddenBy}.`,
                 clear: CLEAR_FILTERS,
               }
             : {
@@ -587,7 +629,7 @@ export function HistoryPage() {
               }
           : narrowed
             ? {
-                text: 'The linked query is not in this list. It may be hidden by the filters, older than the history kept, or belong to someone you cannot see.',
+                text: `The linked query is not in this list. It may be hidden by ${hiddenBy}, older than the history kept, or belong to someone you cannot see.`,
                 clear: CLEAR_FILTERS,
               }
             : {
@@ -657,7 +699,10 @@ export function HistoryPage() {
       <div className="page-heading">
         <div>
           <h1>Query history</h1>
-          <p>Every execution, including blocked and cancelled queries.</p>
+          <p>
+            Query attempts and dry runs, including blocked and cancelled
+            queries.
+          </p>
         </div>
         <Button disabled={!items.length} onClick={exportRows}>
           Export loaded rows as CSV
@@ -723,6 +768,7 @@ export function HistoryPage() {
               if (range[key]) next.set(key, range[key]);
               else next.delete(key);
             }
+            next.delete('window');
             next.delete('cursor');
             next.delete('entry');
             setStartCursor(null);
@@ -732,9 +778,14 @@ export function HistoryPage() {
           to={to}
           error={rangeError}
         />
+        {/* An empty list, or the note about a linked query, has its own. */}
+        {filtered && !(query.data && !items.length) && !linkedNote?.clear && (
+          <Button onClick={clearFilters}>Clear filters</Button>
+        )}
       </div>
       <p className="loaded-note" role="status" tabIndex={-1} ref={count}>
-        {zoneDates(undefined, noonOf(from))} ·{' '}
+        {windowFilter && 'Last 24 hours · '}
+        {(!windowFilter || dated) && `${zoneDates(undefined, noonOf(from))} · `}
         {query.isPending
           ? 'Loading queries…'
           : !query.data
@@ -777,6 +828,7 @@ export function HistoryPage() {
             agents={agentById}
             settled={!hasAgent || !agents.isPending}
             filtered={filtered}
+            more={query.hasNextPage}
             onClearFilters={clearFilters}
           />
         </>
@@ -784,7 +836,7 @@ export function HistoryPage() {
       {query.isFetchNextPageError && (
         <ErrorPanel error={query.error} retry={retryMore} />
       )}
-      {query.hasNextPage && (
+      {query.hasNextPage && !query.isFetchNextPageError && (
         // Not disabled while it loads: the focus stays on it.
         <Button
           aria-disabled={query.isFetchingNextPage || undefined}

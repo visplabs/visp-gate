@@ -246,7 +246,7 @@ async fn a_failed_migration_reaches_the_operator_whatever_rust_log_says() {
         before
             .migrations
             .iter()
-            .filter(|migration| migration.version < 14)
+            .filter(|migration| migration.version < 15)
             .cloned()
             .collect(),
     );
@@ -310,14 +310,14 @@ async fn a_failed_migration_reaches_the_operator_whatever_rust_log_says() {
         // Always on stderr, once.
         assert!(
             stderr.contains("metadata migration failed")
-                && stderr.contains("migration 14")
+                && stderr.contains("migration 15")
                 && stderr.contains("uses query_history, or writes to users")
-                && stderr.contains("Nothing of migration 14 was changed"),
+                && stderr.contains("Nothing of migration 15 was changed"),
             "{case}: stderr does not say why: {stderr:?}"
         );
         assert_eq!(
             stderr
-                .matches("Nothing of migration 14 was changed")
+                .matches("Nothing of migration 15 was changed")
                 .count(),
             1,
             "{case}: {stderr}"
@@ -326,7 +326,7 @@ async fn a_failed_migration_reaches_the_operator_whatever_rust_log_says() {
         if *read_stdout {
             assert_eq!(
                 stdout.contains("metadata migration failed")
-                    && stdout.contains("Nothing of migration 14 was changed"),
+                    && stdout.contains("Nothing of migration 15 was changed"),
                 *logged,
                 "{case}: stdout {stdout:?}"
             );
