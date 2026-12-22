@@ -3,12 +3,12 @@
 -- approved it, and `executed_by` is the person who ran it (`user_id` stays
 -- the person whose request it was). Entries written before this migration
 -- are all `query`: an earlier dry run is told only by its task text,
--- "Dry run, rolled back".
+-- "Dry run, rolled back". The request's `approval_id` is added by 0014.
 --
 -- One statement, so the table is locked once and briefly: a column with a
 -- constant default is not written into the rows, and the two constraints are
--- added NOT VALID, so no row is read here. 0015 checks the rows under a lock
--- that lets reads and writes go on, and 0016 builds the index.
+-- added NOT VALID, so no row is read here. 0016 checks the rows under a lock
+-- that lets reads and writes go on, and 0017 builds the index.
 -- Older nodes keep writing during a rolling upgrade: every new column has a
 -- default or may be null.
 --
@@ -25,7 +25,6 @@
 SET LOCAL lock_timeout = '2s';
 ALTER TABLE query_history
  ADD COLUMN kind text NOT NULL DEFAULT 'query',
- ADD COLUMN approval_id uuid,
  ADD COLUMN executed_by uuid,
  ADD COLUMN executed_by_email text,
  ADD CONSTRAINT query_history_kind_check CHECK (kind IN ('query','dry_run','approved_write')) NOT VALID,

@@ -1,8 +1,9 @@
 # Deployment and operations
 
 visp-gate ships as one binary (`visp-gate`) with the web console
-embedded. Nodes are stateless; all state lives in a PostgreSQL metadata
-database. Run as many replicas as you need behind any HTTP load balancer.
+embedded. Replicas share the PostgreSQL metadata database and master key.
+Active query handles and agent result pages live only on the serving node.
+Configure [request routing](#request-routing) before running several replicas.
 
 ## Configuration
 
@@ -77,7 +78,7 @@ builds the console and the Rust binary in separate stages and runs as a
 non-root user on a distroless base.
 
 ```sh
-docker pull ghcr.io/visplabs/visp-gate:0.2.4
+docker pull ghcr.io/visplabs/visp-gate:0.3.0
 docker build -t visp-gate .     # or build from source
 docker compose up --build            # gateway + metadata Postgres
 docker compose --profile demo up     # plus demo PostgreSQL and MySQL targets
@@ -116,6 +117,68 @@ and `image.tag` to run your own build.
 
 For AWS discovery on EKS, see [IRSA setup](discovery.md#eks-irsa).
 
+### Request routing
+
+Use one stable backend for the life of a query and for subsequent agent pages.
+The chart covers two different paths.
+
+- **Direct Service traffic.** The default two replicas use
+  `service.sessionAffinity: ClientIP` with `service.affinityTimeoutSeconds: 10800`
+  (Kubernetes range 1–86400). Set `service.sessionAffinity: None` to turn it
+  off. Source affinity depends on the IP seen by the Service and the local
+  forwarding implementation. NAT or a proxy can concentrate traffic on one pod.
+  A changing source address or a different forwarding node can break affinity.
+- **Ingress to pod endpoints.** Ingress stays disabled by default. With
+  `ingress.enabled: true`, `ingress.className: nginx` and the default
+  `ingress.hashByCredentials: true`, the chart sets the ingress-nginx
+  annotation `nginx.ingress.kubernetes.io/upstream-hash-by` to
+  `$cookie_vda_session$http_authorization`. A signed-in browser supplies the
+  session cookie. An agent supplies the bearer header without needing a cookie jar.
+  Both values contribute if present, so keep them stable. Anonymous requests
+  have no useful key. Never log the key, cookies or authorization headers.
+
+Existing annotations take precedence. Check for conflicting cookie affinity,
+a custom upstream hash or `service-upstream: "true"` (one Service backend).
+For another controller or class, configure equivalent consistent hashing on
+its endpoint pool. Disable the generated annotation with
+`--set ingress.hashByCredentials=false` if a different controller uses the
+class name `nginx`. Check the admitted configuration and backend selection
+on your controller. A proxy that bypasses the Service cannot use its affinity.
+
+Keep TLS, CIDR restrictions, proxy trust, authentication and metrics protection
+on the same route. Affinity grants no access. Do not open another path for
+agents or trust forwarded headers to make routing work.
+
+Rollouts, scaling, changing credentials and pod loss can remap a client.
+A cancel that misses its owner returns HTTP 404. This does not establish
+whether the statement stopped or committed. Check History, receipts and
+the target before retrying a write. A lost cursor returns `result_expired`.
+Run a fresh, narrower read if needed. The snapshot can differ. During failure
+detection a request can also fail at the proxy. Do not enable automatic
+replay of writes. If the balancer cannot pin requests, use one replica
+(disable autoscaling and review the disruption budget) or accept these limits.
+
+### Local replica check
+
+CI runs the live Playwright config separately from the mock suite. On Linux
+use Rust stable, Node 22, Helm, nginx, jq, curl, OpenSSL and PostgreSQL 14+
+server and client tools. Run as a regular user with loopback ports 18190–18192
+and 55432 free.
+
+```sh
+(cd web && npm ci && npm run build && ./node_modules/.bin/playwright install chromium)
+cargo build --locked -p vda-server
+export PATH="$(pg_config --bindir):$PATH"
+bash scripts/replica-smoke.sh
+```
+
+The script creates a temporary PostgreSQL cluster with separate metadata
+and demo target databases. It starts two processes and uses the Helm-rendered
+hash expression in stock nginx. It checks the browser write through CSV,
+cross-node misses, routed cancellation, masked paging and abrupt loss of the
+page owner. A connection refusal in nginx during that last check is expected.
+This does not exercise Kubernetes networking, admission, TLS or pod draining.
+
 ## Health and metrics
 
 - `/healthz` reports process liveness; `/readyz` checks the metadata database
@@ -151,8 +214,7 @@ For AWS discovery on EKS, see [IRSA setup](discovery.md#eks-irsa).
 
 ## Agents on several nodes
 
-The agent door keeps no session, so any node can answer any call. Two things
-are kept per node:
+Agent identity is shared across replicas. Two things are kept per node:
 
 - **Rows held for `fetch_rows`.** When a query fetched more rows than one
   answer holds, the rest stays in the memory of the node that ran it, for
@@ -208,14 +270,15 @@ background at about 10,000 rows a second, and show as waiting until then.
 Older nodes can keep writing during a rolling upgrade: the new columns have
 defaults.
 
-**Upgrading to history kinds.** Migrations `0014` to `0016` add `kind`,
-`approval_id`, `executed_by` and `executed_by_email` to `query_history`.
-`0014` changes only the catalog: the columns have a constant default or none,
+**Upgrading to history kinds.** Migrations `0015` to `0017` add `kind`,
+`executed_by` and `executed_by_email` to `query_history` (`approval_id` comes
+from `0014`).
+`0015` changes only the catalog: the columns have a constant default or none,
 and their constraints are added without checking rows. It holds the table's
 strongest lock for an instant, so reads and writes of history wait only that
-long, unless a transaction that has used `query_history` stays open: `0014`
-waits for it, and every later query of the gateway waits behind `0014`. `0015`
-checks the existing rows while history stays readable and writable. `0016`
+long, unless a transaction that has used `query_history` stays open: `0015`
+waits for it, and every later query of the gateway waits behind `0015`. `0016`
+checks the existing rows while history stays readable and writable. `0017`
 builds an index on `executed_by`; writes to history (every query writes one)
 wait while it is built, and reads do not. Measured on a laptop with 1,000,000
 rows (650 MB): reads never waited more than 20 ms, and writes waited 0.1 to
@@ -227,11 +290,11 @@ writing during a rolling upgrade: their entries are `query`, and they count
 an agent's approved writes in its hourly budget until they are upgraded.
 
 Do not upgrade while a backup (`pg_dump`) or another long transaction uses
-`query_history`, or writes to `users`, on the metadata database. `0014` waits
+`query_history`, or writes to `users`, on the metadata database. `0015` waits
 for any transaction that has read or written `query_history`, and for one that
 writes to `users` (for its foreign key; a reader of `users` does not stop it);
-`0016` waits only for a transaction that writes to `query_history`. Each waits
-at most two seconds for each lock (`lock_timeout`), so `0014` can hold history
+`0017` waits only for a transaction that writes to `query_history`. Each waits
+at most two seconds for each lock (`lock_timeout`), so `0015` can hold history
 up for about four seconds. If a lock does not come, the migration fails and
 nothing of it is applied; the node writes the reason to stderr (`metadata
 migration failed`, with the migration's number and the hint), and also to its
@@ -241,12 +304,12 @@ Kubernetes Deployment). Nodes that are already
 running go on serving meanwhile, but each start attempt makes their queries
 wait for up to those four seconds: stop the upgrade, or the backup, rather
 than let it restart in a loop. `visp-gate migrate` exits with an error; run it
-again later. `0015` waits without a limit, and stalls no query: only a
+again later. `0016` waits without a limit, and stalls no query: only a
 `VACUUM`, `ANALYZE` or schema change of `query_history` holds it up, and the
 node starts once that ends.
 
-There is no way back once `0014` to `0016` are applied: a node of an earlier
-release (0.2.4 or before) that restarts afterwards refuses to start ("migration 14 was
+There is no way back once `0015` to `0017` are applied: a node of an earlier
+release (0.3.0 or before) that restarts afterwards refuses to start ("migration 15 was
 previously applied but is missing in the resolved migrations"). Finish the
 rolling upgrade rather than restart old nodes, and take a backup of the
 metadata database before upgrading if a return to the old release must stay

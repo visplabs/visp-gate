@@ -325,12 +325,15 @@ export function actionScope(
     more: boolean;
     linked: boolean;
     actor: string | null;
+    /** A date range is set: the server gave only the events in it. */
+    dated?: boolean;
     /** False while the first page loads or after it failed: how far the
      * events go is not known yet. */
     loaded?: boolean;
   },
 ) {
   const by = list.actor ? ` by ${list.actor}` : '';
+  const dates = list.dated ? ' in the date range' : '';
   if (filter.prefix) {
     if (list.loaded === false)
       return ` Actions that start with “${filter.text}”${by}.`;
@@ -339,10 +342,14 @@ export function actionScope(
       return `${start} the loaded events${by} only: load more to look further.`;
     return list.linked
       ? `${start} the loaded events${by} only: this list starts at a linked page, so newer events are not in it.`
-      : `${start} all events${by}.`;
+      : `${start} all events${by}${dates}.`;
   }
   if (!filter.server) return '';
-  const range = list.linked ? 'from the linked page on' : 'from the whole log';
+  const range = list.linked
+    ? 'from the linked page on'
+    : list.dated
+      ? 'from the whole date range'
+      : 'from the whole log';
   return ` Only “${filter.text}” events${by}, ${range}.`;
 }
 /** The names that start with `text`, grouped by area (failed requests

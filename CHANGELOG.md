@@ -203,9 +203,9 @@ change the API and storage schema; migrations run automatically at startup.
   ran it, who now sees it in their own history while they administer the
   cluster or its project. An approved write of an agent's request names the
   agent, and does not count in its hourly budget. Entries from before are all
-  `query`. Upgrading: migrations 0014 to 0016 add the columns without
+  `query`. Upgrading: migrations 0015 to 0017 add the columns without
   rewriting `query_history`. Reads and writes of history wait for the
-  instant that 0014 locks the table, unless a long transaction holds it
+  instant that 0015 locks the table, unless a long transaction holds it
   (then the migration gives up after about 2 s per lock and the node
   restarts), and writes wait while an index is built (0.1 to 0.6 s measured
   on a laptop with 1,000,000 rows; more on a busy server).
@@ -500,10 +500,47 @@ change the API and storage schema; migrations run automatically at startup.
   no full stop after a colon or an ellipsis, and only the word "wait" (not
   "awaiting") counts as advice to wait.
 
+## [0.3.0] - 2026-12-13
+
 ### Security
 
-- `serde_json` 1.0.157 (was 1.0.154) for RUSTSEC-2026-0649 and
-  RUSTSEC-2026-0650.
+- Updated `serde_json` to 1.0.157 to address RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+
+### Fixed
+
+- A confirmed database commit keeps its successful result when a History
+  update fails. The gateway retries metadata writes without replaying SQL.
+  If the database stops responding during commit, the result can be
+  `outcome_unknown`. Check the target before requesting the change again.
+- Overview counts now match History visibility and the rolling 24-hour
+  window. Cancelled, running and unknown attempts no longer count as
+  completed. Unchecked databases no longer receive an all-clear.
+- Review queues rank eligible requests by risk and expiry before paging.
+  Approval searches and UTC date filters in History and Audit cover all
+  matching records. Filtered empty states offer a way to clear filters.
+- Editing SQL labels the previous result and its export. Cancelling a read
+  no longer prompts a SQL correction.
+- Closing an approval no longer pulls focus away from the user menu if
+  you open it before navigation finishes.
+
+### Added
+
+- History, recent activity and CSV distinguish rolled-back previews from
+  execution attempts and link related attempts by approval ID.
+- Overview links directly to urgent work. The setup checklist collapses
+  near completion. History and Audit reflow on narrow screens.
+- The Helm chart defaults to ClientIP affinity and adds credential-based
+  routing for ingress-nginx when enabled. Review the routing settings in
+  [Deployment](docs/DEPLOYMENT.md) before upgrading. Cancellation and
+  held results still depend on the original process being available.
+
+### Upgrade
+
+- The server applies migration `0014_execution_metadata.sql` at startup.
+  Earlier History rows keep null execution metadata. The new
+  `pending_history_completions` table holds deferred History updates.
+  A full metadata outage can still prevent durable recording.
 
 ## [0.2.4] - 2026-12-06
 
@@ -780,7 +817,8 @@ First public release.
 - A single Rust binary with the React console embedded, a PostgreSQL metadata
   store, a distroless Docker image and a Helm chart.
 
-[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/visplabs/visp-gate/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/visplabs/visp-gate/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/visplabs/visp-gate/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/visplabs/visp-gate/compare/v0.2.1...v0.2.2

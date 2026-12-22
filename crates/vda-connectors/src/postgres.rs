@@ -130,7 +130,7 @@ pub(crate) async fn execute(
     pool: &PgPool,
     sql: &str,
     limits: &ExecLimits,
-    write_cap: Option<u64>,
+    write_cap: Option<(u64, &crate::CommitState)>,
     token: CancellationToken,
 ) -> Result<QueryResult, ConnectorError> {
     let start = Instant::now();
@@ -152,7 +152,7 @@ pub(crate) async fn execute(
         pid.store(id, Ordering::Relaxed);
         cancel_on_discard(&mut connection, pool, id);
         setup(&mut connection, limits, write_cap.is_some()).await?;
-        let result = if let Some(cap) = write_cap {
+        let result = if let Some((cap, _)) = write_cap {
             write(&mut connection, sql, None, limits, cap).await
         } else {
             read(&mut connection, sql, limits).await
@@ -160,15 +160,11 @@ pub(crate) async fn execute(
         match result {
             Ok(result) if result.truncated && write_cap.is_none() => Ok(result),
             Ok(result) => {
-                command(
-                    &mut connection,
-                    if write_cap.is_some() {
-                        "COMMIT"
-                    } else {
-                        "ROLLBACK"
-                    },
-                )
-                .await?;
+                if let Some((_, commit)) = write_cap {
+                    commit.send(connection.execute("COMMIT")).await?;
+                } else {
+                    command(&mut connection, "ROLLBACK").await?;
+                }
                 // The pool's after_release reset clears session state before reuse.
                 connection.clean();
                 Ok(result)
@@ -183,6 +179,7 @@ pub(crate) async fn execute(
     };
     let remaining = timeout.saturating_sub(start.elapsed());
     let result = cancel::race(operation, &token, remaining).await;
+    let result = cancel::classify(result, write_cap.map(|(_, state)| state));
     if matches!(
         result,
         Err(ConnectorError::Cancelled | ConnectorError::Timeout)
@@ -210,7 +207,7 @@ async fn in_write_transaction<T>(
     pool: &PgPool,
     limits: &ExecLimits,
     token: CancellationToken,
-    commit: bool,
+    commit: Option<&crate::CommitState>,
     body: impl AsyncFnOnce(&mut PgConnection) -> Result<T, ConnectorError>,
 ) -> Result<T, ConnectorError> {
     let start = Instant::now();
@@ -234,7 +231,11 @@ async fn in_write_transaction<T>(
         setup(&mut connection, limits, true).await?;
         match body(&mut connection).await {
             Ok(value) => {
-                command(&mut connection, if commit { "COMMIT" } else { "ROLLBACK" }).await?;
+                if let Some(commit) = commit {
+                    commit.send(connection.execute("COMMIT")).await?;
+                } else {
+                    command(&mut connection, "ROLLBACK").await?;
+                }
                 connection.clean();
                 Ok(value)
             }
@@ -248,6 +249,7 @@ async fn in_write_transaction<T>(
     };
     let remaining = timeout.saturating_sub(start.elapsed());
     let result = cancel::race(operation, &token, remaining).await;
+    let result = cancel::classify(result, commit);
     if matches!(
         result,
         Err(ConnectorError::Cancelled | ConnectorError::Timeout)
@@ -362,7 +364,7 @@ pub(crate) async fn database_functions(
       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
       ORDER BY 1";
-    in_write_transaction(pool, limits, token, false, async |connection| {
+    in_write_transaction(pool, limits, token, None, async |connection| {
         command(
             connection,
             &format!(
@@ -407,7 +409,7 @@ pub(crate) async fn dry_run(
     let start = Instant::now();
     let target_limits = target_limits(limits, cap);
     // Never committed: a dry run changes nothing.
-    in_write_transaction(pool, limits, token, false, async |connection| {
+    in_write_transaction(pool, limits, token, None, async |connection| {
         let keyed = has_row_keys(connection, sql.table).await?;
         let targets = match sql.target_keys.filter(|_| keyed) {
             Some(keys) => Some(target_keys(connection, keys, &target_limits).await?.1),
@@ -434,6 +436,7 @@ pub(crate) async fn bound_write(
     limits: &ExecLimits,
     cap: u64,
     token: CancellationToken,
+    commit: &crate::CommitState,
 ) -> Result<QueryResult, ConnectorError> {
     let start = Instant::now();
     // The policy's limit was lowered below the approved count after the
@@ -446,7 +449,7 @@ pub(crate) async fn bound_write(
     }
     let target_limits = target_limits(limits, cap);
     let changed = |reason: &str| ConnectorError::EffectChanged(reason.into());
-    in_write_transaction(pool, limits, token, true, async |connection| {
+    in_write_transaction(pool, limits, token, Some(commit), async |connection| {
         // The target rows are read with FOR UPDATE: from here to the commit
         // nobody else can change them. The write is then limited to exactly
         // these rows, so a row that joins the target set later (through a

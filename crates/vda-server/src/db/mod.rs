@@ -27,9 +27,9 @@ pub async fn migrate(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateEr
 }
 /// The migration that failed, if known, and what an operator should know
 /// about it. A migration that gave up waiting for a lock (`lock_timeout`,
-/// SQLSTATE 55P03) met a long transaction on a table that it locks: 0014
+/// SQLSTATE 55P03) met a long transaction on a table that it locks: 0015
 /// waits for any transaction that has used `query_history`, and, for its
-/// foreign key, for one that writes to `users` (not for a reader); 0016 builds an
+/// foreign key, for one that writes to `users` (not for a reader); 0017 builds an
 /// index, which waits only for transactions that write `query_history` (a
 /// backup that only reads does not stop it). A failed migration is rolled
 /// back whole, so nothing of it was changed, and the next start runs it
@@ -45,11 +45,11 @@ pub fn migration_failure(error: &sqlx::migrate::MigrateError) -> (Option<i64>, S
     match error {
         MigrateError::ExecuteMigration(source, version) if lock_timeout(source) => {
             let (holder, note) = match version {
-                14 => (
+                15 => (
                     "a long transaction that uses query_history, or writes to users, holds a lock it needs (a backup, a report, a long write)",
                     "\"Upgrading to history kinds\" in docs/DEPLOYMENT.md",
                 ),
-                16 => (
+                17 => (
                     "a long transaction that writes to query_history holds it (a backup that only reads does not)",
                     "\"Upgrading to history kinds\" in docs/DEPLOYMENT.md",
                 ),
@@ -118,18 +118,18 @@ mod migration_failure_tests {
 
     #[test]
     fn a_lock_timeout_names_the_tables_that_the_migration_waits_for() {
-        let (migration, hint) = migration_failure(&failed("55P03", 14));
-        assert_eq!(migration, Some(14));
+        let (migration, hint) = migration_failure(&failed("55P03", 15));
+        assert_eq!(migration, Some(15));
         assert!(
             hint.contains("uses query_history, or writes to users"),
             "{hint}"
         );
         assert!(
-            hint.contains("Nothing of migration 14 was changed"),
+            hint.contains("Nothing of migration 15 was changed"),
             "{hint}"
         );
         assert!(hint.contains("Upgrading to history kinds"), "{hint}");
-        let (_, hint) = migration_failure(&failed("55P03", 16));
+        let (_, hint) = migration_failure(&failed("55P03", 17));
         assert!(hint.contains("writes to query_history"), "{hint}");
         assert!(!hint.contains("users"), "{hint}");
         let (_, hint) = migration_failure(&failed("55P03", 9));
@@ -180,10 +180,20 @@ pub struct Page {
     pub actor_id: Option<Uuid>,
     /// History only: the kinds to list, separated by commas.
     pub kind: Option<String>,
+    pub from: Option<chrono::NaiveDate>,
+    pub to: Option<chrono::NaiveDate>,
+    pub window: Option<String>,
 }
 impl Page {
     /// Validated page size.
     pub fn limit(&self) -> Result<i64, ApiError> {
+        if self
+            .from
+            .zip(self.to)
+            .is_some_and(|(start, end)| start > end)
+        {
+            return Err(ApiError::validation("Invalid date range"));
+        }
         let limit = self.limit.unwrap_or(50);
         if !(1..=200).contains(&limit) {
             return Err(ApiError::validation("Limit must be 1..=200"));

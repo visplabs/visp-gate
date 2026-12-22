@@ -268,12 +268,12 @@ test.describe('Needs you first when a review waits', () => {
 /** The two reads of what waits for review, as the page asks them. */
 const REVIEW_READS = [
   '/approvals?mine=true&status=pending&limit=5',
-  '/approvals?status=pending&limit=50',
+  '/approvals?reviewable=true&limit=50',
 ];
 /** Every read of what waits for review. */
 const REVIEWS = [
   '/approvals?mine=true&status=pending',
-  '/approvals?status=pending',
+  '/approvals?reviewable=true',
 ];
 /** The demo server, with the switches of `Needs` (set them with `before`
  * or `set`). */

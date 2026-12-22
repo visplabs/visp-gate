@@ -299,9 +299,11 @@ const ResultRow = memo(function ResultRow({
 function ResultSource({
   statement,
   ranAt,
+  onView,
 }: {
   statement: string;
-  ranAt?: string;
+  ranAt?: Date;
+  onView: () => void;
 }) {
   const first = statementLabel(statement);
   return (
@@ -310,9 +312,12 @@ function ResultSource({
       <code title={statement.trim()}>{first}</code>
       {ranAt && (
         <span className="results-source-time">
-          <RelativeTime value={ranAt} />
+          <RelativeTime value={ranAt.toISOString()} />
         </span>
       )}
+      <button type="button" className="results-sql" onClick={onView}>
+        View executed SQL
+      </button>
     </span>
   );
 }
@@ -344,12 +349,13 @@ export const Results = memo(function Results({
   stale = false,
 }: {
   result: QueryResult;
-  /** The SQL that made these rows, and when it ran. */
+  /** The SQL that made these rows, and when it was submitted. */
   statement?: string;
-  ranAt?: string;
+  ranAt?: Date;
   /** The editor holds other SQL now: the rows are from an earlier statement. */
   stale?: boolean;
 }) {
+  const [showSql, setShowSql] = useState(false);
   const scroll = useRef<HTMLDivElement>(null),
     toast = useToast();
   const popoverLayer = usePopoverLayer();
@@ -429,11 +435,11 @@ export const Results = memo(function Results({
   });
   const exportResult = (format: 'csv' | 'json') => {
     download(
-      `query-result.${format}`,
+      `${stale ? 'previous-query-result' : 'query-result'}.${format}`,
       resultText(snapshot(), format),
       format === 'json' ? 'application/json' : 'text/csv;charset=utf-8',
     );
-    toast('Exported fetched rows');
+    toast(stale ? 'Exported previous results' : 'Exported fetched rows');
   };
   const onCopyRow = useCallback(
     (index: number) => {
@@ -548,16 +554,22 @@ export const Results = memo(function Results({
       <div className="section-toolbar">
         <div className="inline results-title">
           <strong>Results</strong>
-          <span className="results-completed">
-            <Badge variant="status">Completed</Badge>
-          </span>
+          {!stale && (
+            <span className="results-completed">
+              <Badge variant="status">Completed</Badge>
+            </span>
+          )}
           {result.simulated && (
             <Tip text="The demo makes up these rows. They do not come from a database.">
               <Badge tone="warning">Sample data</Badge>
             </Tip>
           )}
           {statement !== undefined && (
-            <ResultSource statement={statement} ranAt={ranAt} />
+            <ResultSource
+              statement={statement}
+              ranAt={ranAt}
+              onView={() => setShowSql(true)}
+            />
           )}
         </div>
         <div className="inline wrap">
@@ -565,11 +577,12 @@ export const Results = memo(function Results({
             <Dropdown.Trigger asChild>
               <Button>
                 <Download size={14} />
-                Export
+                {stale ? 'Export previous results' : 'Export'}
               </Button>
             </Dropdown.Trigger>
             <Dropdown.Portal container={popoverLayer}>
               <Dropdown.Content className="dropdown">
+                {stale && <Dropdown.Label>Previous results</Dropdown.Label>}
                 <Dropdown.Item onSelect={() => exportResult('csv')}>
                   Download CSV
                 </Dropdown.Item>
@@ -596,6 +609,29 @@ export const Results = memo(function Results({
         </div>
       </div>
       {statement !== undefined && <StaleNote stale={stale} />}
+      {statement !== undefined && (
+        <Modal open={showSql} onOpenChange={setShowSql} title="Executed SQL">
+          {ranAt && <p>Submitted {ranAt.toLocaleString()}</p>}
+          {statement !== result.executed_sql && (
+            <>
+              <h3>Submitted SQL</h3>
+              <textarea
+                className="sql-preview-block"
+                aria-label="Submitted SQL"
+                value={statement}
+                readOnly
+              />
+              <h3>Executed by the gateway</h3>
+            </>
+          )}
+          <textarea
+            className="sql-preview-block"
+            aria-label="Executed SQL"
+            value={result.executed_sql}
+            readOnly
+          />
+        </Modal>
+      )}
       {result.affected_rows !== null && (
         <div className="callout success">
           {result.affected_rows.toLocaleString()} row
@@ -628,7 +664,7 @@ export const Results = memo(function Results({
             ref={scroll}
             className="result-scroll"
             role="grid"
-            aria-label="Query results"
+            aria-label={stale ? 'Previous query results' : 'Query results'}
             aria-rowcount={rows.length + 1}
             aria-colcount={visible.length + 1}
             tabIndex={rows.length && visible.length ? undefined : 0}

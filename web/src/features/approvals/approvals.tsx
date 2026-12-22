@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Inbox, Link2, MessageSquarePlus, X } from 'lucide-react';
 import {
+<<<<<<< ours
   Link,
   useLocation,
   useNavigate,
@@ -8,6 +9,19 @@ import {
 } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Approval, Cluster, Page } from '../../api/types';
+||||||| base
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import type { Approval, Cluster, Page } from '../../api/types';
+=======
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import type { Approval, Cluster, ApprovalPage } from '../../api/types';
+>>>>>>> theirs
 import { params, request } from '../../api/client';
 import { useAction, useResource } from '../../lib/query';
 import {
@@ -122,6 +136,7 @@ function FirstRequest() {
 export function ApprovalsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [notes, setNotes] = useState<Record<string, string>>({});
+<<<<<<< ours
   const page = useRef<HTMLDivElement>(null);
   const pageWidth = useWidth(page),
     narrowWindow = useMedia(NARROW),
@@ -149,7 +164,21 @@ export function ApprovalsPage() {
     next.set('tab', arrivedIn);
     setSearchParams(next, { replace: true, state: location.state });
   }, [arrivedIn, searchParams, setSearchParams, location.state]);
+||||||| base
+  // Below this width the list and the request are two views, not two panes.
+  const narrow = useMedia('(max-width: 1023px)'),
+    user = useUser();
+  const counts = useResource<Page<Approval>>('/approvals?limit=50');
+  const tab = searchParams.get('tab') ?? 'pending',
+    selected = searchParams.get('id');
+=======
+  // Below this width the list and the request are two views, not two panes.
+  const narrow = useMedia('(max-width: 1023px)');
+  const tab = TABS.find((t) => t === searchParams.get('tab')) ?? 'pending',
+    selected = searchParams.get('id');
+>>>>>>> theirs
   const clusterFilter = searchParams.get('cluster_id') ?? 'all',
+<<<<<<< ours
     typed = searchParams.get('q') ?? '',
     // Spaces alone are not a search, and spaces around one are not part
     // of it.
@@ -159,17 +188,40 @@ export function ApprovalsPage() {
     value: string | null,
     { push = false }: { push?: boolean } = {},
   ) => {
+||||||| base
+    search = searchParams.get('q') ?? '';
+  const update = (key: string, value: string | null) => {
+=======
+    search = searchParams.get('q') ?? '';
+  const reviewable =
+    tab === 'pending' && searchParams.get('reviewable') === 'true';
+  const filtered = !!search || clusterFilter !== 'all' || reviewable;
+  const update = (key: string, value: string | null) => {
+>>>>>>> theirs
     const next = new URLSearchParams(searchParams);
+<<<<<<< ours
     // "all" is a picker's "no filter"; typed in the search it is a search.
     if (!value || (value === 'all' && key !== 'tab' && key !== 'q'))
       next.delete(key);
+||||||| base
+    if (!value || (value === 'all' && key !== 'tab')) next.delete(key);
+=======
+    if (!value || (value === 'all' && key === 'cluster_id')) next.delete(key);
+>>>>>>> theirs
     else next.set(key, value);
+<<<<<<< ours
     // The step that opens a request from the list says so, and keeps
     // saying so while that step is rewritten in place.
     setSearchParams(next, {
       replace: !push,
       state: push ? FROM_LIST : location.state,
     });
+||||||| base
+    setSearchParams(next, { replace: true });
+=======
+    if (key === 'tab') next.delete('reviewable');
+    setSearchParams(next, { replace: true });
+>>>>>>> theirs
   };
   // Opening a request as its own view is a step Back undoes; in two panes
   // a row is only a selection beside the list, and Back leaves the page.
@@ -177,6 +229,7 @@ export function ApprovalsPage() {
     setSelected = (value: string | null) =>
       update('id', value, { push: !!value && narrow });
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
+<<<<<<< ours
   const clusterId = clusterFilter === 'all' ? undefined : clusterFilter;
   // The newest fifty of every view, of the chosen cluster, read again as
   // the lists are: a decision made elsewhere moves the counts too.
@@ -240,7 +293,21 @@ export function ApprovalsPage() {
       ).length,
       exact: here || allRead,
     };
+||||||| base
+  const filter = {
+    cluster_id: clusterFilter === 'all' ? undefined : clusterFilter,
+    status: tab === 'pending' || tab === 'approved' ? tab : undefined,
+    mine: tab === 'mine' ? 'true' : undefined,
+=======
+  const filter = {
+    q: search || undefined,
+    reviewable: reviewable ? 'true' : undefined,
+    cluster_id: clusterFilter === 'all' ? undefined : clusterFilter,
+    status: tab === 'pending' || tab === 'approved' ? tab : undefined,
+    mine: tab === 'mine' ? 'true' : undefined,
+>>>>>>> theirs
   };
+<<<<<<< ours
   // A search with no match here may match in another view. Only requests
   // that All shows as it opens are counted, so "Show them in All" does.
   const elsewhere = search
@@ -267,7 +334,55 @@ export function ApprovalsPage() {
   const clearFilters = useClearFilters(
     ['q', 'cluster_id'],
     () => searchField.current,
+||||||| base
+  const query = useInfiniteQuery({
+    queryKey: ['api', 'approvals', filter],
+    queryFn: ({ pageParam, signal }) =>
+      request<Page<Approval>>(
+        `/approvals${params({ ...filter, limit: 50, cursor: pageParam })}`,
+        { signal },
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    refetchInterval: 5000,
+  });
+  const loaded = useMemo(
+    () => query.data?.pages.flatMap((page) => page.items) ?? [],
+    [query.data],
+=======
+  const query = useInfiniteQuery({
+    queryKey: ['api', 'approvals', filter],
+    queryFn: ({ pageParam, signal }) =>
+      request<ApprovalPage>(
+        `/approvals${params({ ...filter, limit: 50, cursor: pageParam })}`,
+        { signal },
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    refetchInterval: 5000,
+  });
+  const items = useMemo(
+    () => query.data?.pages.flatMap((page) => page.items) ?? [],
+    [query.data],
+>>>>>>> theirs
   );
+<<<<<<< ours
+||||||| base
+  const items = useMemo(() => {
+    const needle = search.toLowerCase();
+    return loaded.filter((item) =>
+      `${item.reason} ${item.sql} ${item.requester.name} ${item.agent?.name ?? ''}`
+        .toLowerCase()
+        .includes(needle),
+    );
+  }, [loaded, search]);
+=======
+  const counts = query.data?.pages[0]?.counts;
+  const countFor = (value: (typeof TABS)[number]) =>
+    counts?.[reviewable && value === 'pending' ? 'reviewable' : value];
+  const total = countFor(tab);
+  const clear = () => setSearchParams({ tab }, { replace: true });
+>>>>>>> theirs
   const clusterById = useMemo(
     () => new Map(clusters.data?.items.map((c) => [c.id, c]) ?? []),
     [clusters.data],
@@ -336,10 +451,16 @@ export function ApprovalsPage() {
   }, [selected]);
   useEffect(() => {
     if (selected || !returnTo.current) return;
-    const row = document.getElementById(`row-${returnTo.current}`);
+    const id = returnTo.current;
+    returnTo.current = null;
+    // The route change may finish after the user has opened another control.
+    // Moving focus out of an open menu would dismiss it.
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest('.ar-page'))
+      return;
+    const row = document.getElementById(`row-${id}`);
     const list = listPane.current?.querySelector<HTMLElement>('.ar-list');
     (row ?? list ?? listPane.current)?.focus();
-    returnTo.current = null;
   }, [selected, view]);
   return (
     <div className="ar-page" data-view={view} ref={page}>
@@ -353,8 +474,14 @@ export function ApprovalsPage() {
         </div>
         <div className="ar-filters">
           <input
+<<<<<<< ours
             ref={searchField}
             aria-label="Search loaded approvals"
+||||||| base
+            aria-label="Search loaded approvals"
+=======
+            aria-label="Search approvals"
+>>>>>>> theirs
             placeholder="Search requests"
             type="search"
             {...searchText}
@@ -373,6 +500,7 @@ export function ApprovalsPage() {
           />
         </div>
       </div>
+<<<<<<< ours
       {noneAtAll ? (
         <FirstRequest />
       ) : (
@@ -559,6 +687,186 @@ export function ApprovalsPage() {
                 />
               )}
             </section>
+||||||| base
+      <TabBar
+        className="ar-tabs"
+        value={tab}
+        onChange={setTab}
+        items={TABS.map((value) => ({
+          value,
+          label: (
+            <span>
+              {tabLabel(value)}{' '}
+              <span className="muted">
+                {counts.data?.items.filter(
+                  (item) =>
+                    value === 'all' ||
+                    (value === 'mine'
+                      ? item.requester.id === user?.id
+                      : item.status === value),
+                ).length ?? '—'}
+                {counts.data?.next_cursor ? '+' : ''}
+              </span>
+            </span>
+          ),
+        }))}
+      >
+        <div className="ar-split">
+          <div className="ar-list-pane" ref={listPane} tabIndex={-1}>
+            <p className="ar-count" role="status">
+              {query.isPending
+                ? 'Loading requests…'
+                : !query.data
+                  ? 'Requests are unavailable.'
+                  : search
+                    ? `${items.length} of ${loaded.length} match “${search}”`
+                    : `${loaded.length} ${loaded.length === 1 ? 'request' : 'requests'}`}
+            </p>
+            {query.isPending ? (
+              <Skeleton />
+            ) : query.error ? (
+              <ErrorPanel
+                error={query.error}
+                retry={() => {
+                  void query.refetch();
+                  if (counts.isError) void counts.refetch();
+                }}
+              />
+            ) : items.length === 0 ? (
+              <Empty
+                title={
+                  tab === 'pending'
+                    ? 'Nothing waiting for review'
+                    : 'No matching requests'
+                }
+                description="Writes from the console and from agents wait here for review."
+                action={
+                  <Link className="button secondary" to="/console">
+                    Open console
+                  </Link>
+                }
+              />
+            ) : (
+              <ul className="ar-list" aria-label="Approval inbox" tabIndex={-1}>
+                {items.map((approval) => (
+                  <li key={approval.id}>
+                    <RequestRow
+                      approval={approval}
+                      cluster={clusterById.get(approval.cluster_id)}
+                      selected={selected === approval.id}
+                      onSelect={() => setSelected(approval.id)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {query.isFetchNextPageError && (
+              <ErrorPanel
+                error={query.error}
+                retry={() => void query.fetchNextPage()}
+              />
+            )}
+            {query.hasNextPage && (
+              <Button
+                className="ar-more"
+                disabled={query.isFetchingNextPage}
+                onClick={() => void query.fetchNextPage()}
+              >
+                {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
+              </Button>
+            )}
+=======
+      <TabBar
+        className="ar-tabs"
+        value={tab}
+        onChange={setTab}
+        items={TABS.map((value) => ({
+          value,
+          label: (
+            <span>
+              {tabLabel(value)}{' '}
+              <span className="muted">{countFor(value) ?? '—'}</span>
+            </span>
+          ),
+        }))}
+      >
+        <div className="ar-split">
+          <div className="ar-list-pane" ref={listPane} tabIndex={-1}>
+            <p className="ar-count" role="status">
+              {query.isPending
+                ? 'Loading requests…'
+                : !query.data
+                  ? 'Requests are unavailable.'
+                  : `${query.hasNextPage ? items.length + ' of ' : ''}${total ?? '—'} ${reviewable ? 'for your review' : total === 1 ? 'request' : 'requests'}`}
+              {filtered && (
+                <Button variant="ghost" onClick={clear}>
+                  Clear filters
+                </Button>
+              )}
+            </p>
+            {query.isPending ? (
+              <Skeleton />
+            ) : query.error && !query.isFetchNextPageError ? (
+              <ErrorPanel
+                error={query.error}
+                retry={() => void query.refetch()}
+              />
+            ) : items.length === 0 ? (
+              <Empty
+                title={
+                  filtered
+                    ? 'No matching requests'
+                    : tab === 'pending'
+                      ? 'Nothing waiting for review'
+                      : tab === 'approved'
+                        ? 'No approved requests'
+                        : tab === 'mine'
+                          ? 'You have no requests'
+                          : 'No requests yet'
+                }
+                description={
+                  filtered
+                    ? 'Try another search or clear filters.'
+                    : 'Writes from the console and from agents wait here for review.'
+                }
+                action={
+                  !filtered && (
+                    <Link className="button secondary" to="/console">
+                      Open console
+                    </Link>
+                  )
+                }
+              />
+            ) : (
+              <ul className="ar-list" aria-label="Approval inbox" tabIndex={-1}>
+                {items.map((approval) => (
+                  <li key={approval.id}>
+                    <RequestRow
+                      approval={approval}
+                      cluster={clusterById.get(approval.cluster_id)}
+                      selected={selected === approval.id}
+                      onSelect={() => setSelected(approval.id)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {query.isFetchNextPageError && (
+              <ErrorPanel
+                error={query.error}
+                retry={() => void query.fetchNextPage()}
+              />
+            )}
+            {query.hasNextPage && !query.isFetchNextPageError && (
+              <Button
+                className="ar-more"
+                disabled={query.isFetchingNextPage}
+                onClick={() => void query.fetchNextPage()}
+              >
+                {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
+              </Button>
+            )}
+>>>>>>> theirs
           </div>
         </TabBar>
       )}
@@ -603,12 +911,20 @@ function RequestRow({
       type="button"
       id={`row-${approval.id}`}
       className="ar-row"
+<<<<<<< ours
       // Its name: "Review", its reason, then when it was asked and when it
       // expires (or ended), each with the exact time (DESIGN.md, "Dates
       // and times"), which tells one row from another. The button's own id
       // stands for its label, "Review".
       aria-label="Review"
       aria-labelledby={`row-${approval.id} request-${approval.id} asked-${approval.id} end-${approval.id}`}
+||||||| base
+      aria-label="Review"
+      aria-describedby={`request-${approval.id}`}
+=======
+      aria-label={`Review ${approval.reason} · ${approval.cluster_name} · ${approval.id}`}
+      aria-describedby={`request-${approval.id}`}
+>>>>>>> theirs
       aria-pressed={selected}
       data-environment={cluster?.environment}
       onClick={onSelect}
@@ -805,7 +1121,14 @@ function Decision({
   >(null);
   // No toasts: the header and the timeline already say what happened, and a
   // failure is explained in place, above the bar.
-  const action = useAction<Approval>('', { quietErrors: true });
+  const action = useAction<Approval | { id: string; metadata_pending: true }>(
+    '',
+    { quietErrors: true },
+  );
+  const receiptPending =
+    action.data?.id === id &&
+    'metadata_pending' in action.data &&
+    data.status !== 'executed';
   const cache = useQueryClient();
   const preview = usePreview(data);
   const compact = useMedia(COMPACT_DECISION);
@@ -913,7 +1236,8 @@ function Decision({
     failure?.status === data.status && data.status !== 'failed'
       ? failure
       : null;
-  const hasBar = canReview || canExecute || canWithdraw || offerPreview;
+  const hasBar =
+    !receiptPending && (canReview || canExecute || canWithdraw || offerPreview);
   const readers = data.agent
     ? `The requester and the agent ${data.agent.name} can read this note.`
     : 'The requester can read this note.';
@@ -941,7 +1265,10 @@ function Decision({
               <span className="ar-tool-word">All requests</span>
             </Button>
           )}
-          <RequestState status={data.status} size="md" />
+          <RequestState
+            status={receiptPending ? 'executed' : data.status}
+            size="md"
+          />
           <RiskMeter risk={data.analysis.risk} compact={compact} />
           <span className="ar-header-tools">
             <Link
@@ -961,9 +1288,13 @@ function Decision({
         </div>
         {/* Focus lands here when the control that opened a dialog is gone. */}
         <h2 className="ar-title" tabIndex={-1} data-focus-target ref={title}>
-          {step.title}
+          {receiptPending ? 'Write completed' : step.title}
         </h2>
-        <p className="ar-next">{step.detail}</p>
+        <p className="ar-next" role={receiptPending ? 'status' : undefined}>
+          {receiptPending
+            ? 'The database confirmed the write. The receipt is unavailable. Do not run this write again.'
+            : step.detail}
+        </p>
       </header>
       <div className="ar-body approval-scroll">
         <section className="ar-who" aria-label="Who asked">
@@ -1288,7 +1619,6 @@ function StepDetail({ step, approval }: { step: Step; approval: Approval }) {
           <strong>Nobody knows whether the write ran.</strong>
           <p>{approval.error}</p>
           <p>
-            The server that ran it was lost before it could record the result.
             This request cannot run again. Check the data on the database before
             you ask again
             {approval.agent

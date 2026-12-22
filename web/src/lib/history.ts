@@ -125,6 +125,7 @@ export function historyCsv(
     'kind',
     'executed_by_email',
     'approval_id',
+    'execution_kind',
   ];
   const rows = items.map((entry) => [
     entry.id,
@@ -143,6 +144,7 @@ export function historyCsv(
     entry.kind ?? 'query',
     entry.executed_by_email ?? '',
     entry.approval_id ?? '',
+    entry.execution_kind ?? '',
   ]);
   return [header, ...rows]
     .map((row) => row.map(csvCell).join(','))

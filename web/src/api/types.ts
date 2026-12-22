@@ -191,6 +191,9 @@ export interface QueryResult {
 }
 
 export interface HistoryEntry {
+  execution_kind?: 'preview' | 'execution' | null;
+  /** The request a preview (dry run) or an approved write ran for. */
+  approval_id?: string | null;
   id: string;
   cluster_id: string;
   cluster_name: string;
@@ -211,11 +214,16 @@ export interface HistoryEntry {
    * (a write rolled back to preview an approval request) or an approved
    * write. Rows from before the gateway said so are all `query`. */
   kind?: 'query' | 'dry_run' | 'approved_write';
-  /** The request an approved write ran for. */
-  approval_id?: string | null;
   /** The person who ran an approved write; `user_id` is its requester. */
   executed_by?: string | null;
   executed_by_email?: string | null;
+}
+
+export interface ApprovalPage extends Page<Approval> {
+  counts: Record<
+    'pending' | 'approved' | 'mine' | 'all' | 'reviewable',
+    number
+  >;
 }
 
 export interface Approval {

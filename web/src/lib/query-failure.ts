@@ -245,6 +245,15 @@ export function queryFailure(error: unknown): QueryFailure {
   switch (code) {
     case 'upstream':
       return upstream(message, reasonOf(error.details));
+    case 'outcome_unknown':
+      // The COMMIT was sent and not confirmed: the write may be there.
+      return {
+        kind: 'unknown',
+        title: 'Write outcome unknown',
+        detail: message || null,
+        hint: 'The write may or may not have been saved. Look at the data in the database before you run it again.',
+        actions: [],
+      };
     case 'approved_above_limit':
       // An approved write, run after the row limit went below its count.
       return failed(

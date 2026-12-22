@@ -8,6 +8,7 @@ import {
   chosenZone,
   isDay,
   noonOf,
+  shiftDay,
   zoneDates,
 } from '../../lib/time';
 /** The date range an address asks for (`from`, `to`). Anyone can write an
@@ -217,7 +218,7 @@ function CustomRange({
         </p>
       )}
       <p className="muted">
-        {zoneDates(undefined, noonOf(from))} · loaded records only
+        {zoneDates(undefined, noonOf(from))}
       </p>
       {/* A range that is not applied cannot be closed as if it were. */}
       <Button onClick={onDone} disabled={inverted || waiting}>
@@ -227,8 +228,32 @@ function CustomRange({
   );
 }
 type End = 'from' | 'to';
-/** Inclusive calendar-day filtering of loaded records in the chosen time
- * zone (the one the rows are shown in); server cursors are untouched. */
+/** The range to ask the server for, which reads days in UTC: one day more
+ * on each side, so that it holds every moment of the chosen days in any
+ * time zone. `inDateRange` then leaves out what is not in them. An end that
+ * cannot be moved (the calendar's first or last day) is left open. */
+export function serverDateRange(
+  from: string,
+  to: string,
+): { from?: string; to?: string } {
+  const wider = (day: string, by: number) => {
+    const moved = day && shiftDay(day, by);
+    return moved && isDay(moved) ? moved : undefined;
+  };
+  return { from: wider(from, -1), to: wider(to, 1) };
+}
+/** The rows (newest first) already go back past the first day of the
+ * range, so older pages hold nothing that is in it. */
+export function startReached(
+  rows: readonly { created_at: string }[],
+  from: string,
+  zone = chosenZone(),
+): boolean {
+  const day = from && rows.length ? dayKey(rows.at(-1)!.created_at, zone) : null;
+  return day !== null && day < from;
+}
+/** Inclusive calendar-day filtering of rows in the chosen time zone (the
+ * one they are shown in): the exact trim of what `serverDateRange` got. */
 export function inDateRange(
   value: string,
   from: string,
