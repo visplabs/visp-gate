@@ -8567,7 +8567,8 @@ async fn database_errors_are_shown_only_when_raised_while_preparing() {
         return;
     };
     let target = sqlx::PgPool::connect(&target_url).await.unwrap();
-    let suffix = Uuid::new_v4().simple().to_string();
+    // The name must not hold a masked value by chance: "555" is one, below.
+    let suffix = Uuid::new_v4().simple().to_string().replace('5', "a");
     let (orders, customers) = (
         format!("vda_orders_{suffix}"),
         format!("vda_customers_{suffix}"),
