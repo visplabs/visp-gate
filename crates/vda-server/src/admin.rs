@@ -241,7 +241,9 @@ const ADMINISTRATORS_LOCK: i64 = 0x7669_7370_6164_6d6e;
 /// after the other, and each sees what the one before it committed. A write
 /// that takes it locks its target row only after it, once, with the lock it
 /// needs, so it never waits for a row while holding a weaker lock on it.
-/// Signing in does not take it.
+/// Signing in does not take it: a first sign-in only ever adds an
+/// administrator who counts, so a removal that misses one refuses too much,
+/// never too little.
 async fn lock_the_administrators(tx: &mut sqlx::PgConnection) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(ADMINISTRATORS_LOCK)
@@ -250,11 +252,14 @@ async fn lock_the_administrators(tx: &mut sqlx::PgConnection) -> Result<(), ApiE
     Ok(())
 }
 /// Under the administrators' lock: refuse a change to `id` that would leave
-/// no active organization administrator. The caller's own account never
-/// reaches here (400 before).
+/// no active organization administrator who has signed in. An invited one
+/// does not count until their first sign-in: nobody knows yet that they can
+/// get in. The caller has signed in and counts, so an invitation can still be
+/// taken back. The caller's own account never reaches here (400 before).
 async fn keep_an_administrator(tx: &mut sqlx::PgConnection, id: Uuid) -> Result<(), ApiError> {
     let (target, others): (bool, i64) = sqlx::query_as(
-        "SELECT COALESCE(bool_or(id=$1),false),count(*) FILTER (WHERE id<>$1)
+        "SELECT COALESCE(bool_or(id=$1),false),
+         count(*) FILTER (WHERE id<>$1 AND last_login_at IS NOT NULL)
          FROM users WHERE org_role='admin' AND NOT disabled",
     )
     .bind(id)
@@ -269,7 +274,8 @@ async fn keep_an_administrator(tx: &mut sqlx::PgConnection, id: Uuid) -> Result<
 }
 /// Remove an account that never signed in. Anyone who signed in may have left
 /// a trace (queries, requests, reviews, audit events, agents), so that account
-/// can only be disabled. The last active administrator is never removed.
+/// can only be disabled. The last active administrator who has signed in is
+/// never removed.
 async fn remove_user(
     state: &AppState,
     user: &User,

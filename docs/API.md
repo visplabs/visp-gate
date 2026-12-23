@@ -446,18 +446,21 @@ recent_queries: HistoryEntry[] (≤10), unhealthy_clusters: Cluster[]}`
 - `POST /users` `{email, name, password, org_role}` → `User` (org admin)
 - `PATCH /users/:id` `{name?, org_role?, disabled?, password?}` → `User` (org admin)
 - `DELETE /users/:id` → `204` (org admin; soft: disables + revokes sessions)
-- The organization always keeps one active org admin. Disabling, demoting or deleting
-  (below) another admin answers `409 conflict` "The last administrator cannot be
-  removed." when no other active admin would be left. One request alone never gets it
-  (the caller is an active admin, and `400 validation` refuses disabling, demoting or
-  deleting your own account); it is the answer to the second of two admins who remove
-  each other at the same moment. That request changes nothing.
+- The organization always keeps one active org admin who has signed in. An invited admin
+  does not count until their first sign-in (`last_login_at` is null until then).
+  Disabling, demoting or deleting (below) another admin answers `409 conflict` "The last
+  administrator cannot be removed." when no other active admin who has signed in would be
+  left. One request alone never gets it (the caller is such an admin, and `400 validation`
+  refuses disabling, demoting or deleting your own account), so an admin can always take
+  back an invitation; it is the answer to the second of two admins who remove each other
+  at the same moment, also when a third admin is invited but has not signed in. That
+  request changes nothing.
 - `DELETE /users/:id?permanent=true` → `204` (org admin): removes an account that never
   signed in and that nothing records (no query history, approval request or review, audit
   event as actor, or agent), with its grants. Audited as `user.delete` with the email, name,
   role and number of grants removed. `409 conflict` when the person has signed in or is
   recorded (disable the account instead); `400 validation` for your own account or a
-  malformed flag. The last active organization admin is never removed.
+  malformed flag. The last active organization admin who has signed in is never removed.
   `permanent` is `true` or `false`, given once; any other query (another value, a second
   `permanent`, another key such as `?x=1` or a misspelt `?Permanent=true`) is `400
   validation` and changes nothing, so a mistyped flag never disables the account instead.

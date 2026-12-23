@@ -144,8 +144,11 @@ change the API and storage schema; migrations run automatically at startup.
   administrators who disabled or demoted each other at the same moment
   both succeeded, and nobody was left to manage users. Now such requests
   run one after the other, and the second gets 409 conflict ("The last
-  administrator cannot be removed.") and changes nothing. One request on
-  its own behaves as before.
+  administrator cannot be removed.") and changes nothing. An invited
+  administrator does not count until their first sign-in, so the two cannot
+  leave only a person who never signed in; an administrator can still
+  disable, demote or delete an invited one. One request on its own behaves
+  as before.
 - Settings has one main heading, "Settings", above its tabs; each tab's
   title is the next level down. Before, each tab had a main heading of its
   own, so the page's outline changed with the tab. The browser tab's title
