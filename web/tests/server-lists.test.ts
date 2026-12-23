@@ -149,9 +149,13 @@ describe('the demo server lists as the server does', () => {
     );
     expect(found.counts.all).toBe(
       items.filter((row) =>
-        [row.reason, row.sql, row.requester.name].some((text) =>
-          text.toLowerCase().includes(reason.toLowerCase()),
-        ),
+        [
+          row.reason,
+          row.sql,
+          row.requester.name,
+          row.requester.email,
+          row.cluster_name,
+        ].some((text) => text.toLowerCase().includes(reason.toLowerCase())),
       ).length,
     );
   });

@@ -779,7 +779,7 @@ test('D05: finished requests have their own view with a count', async ({
   await expect(page.locator(`#row-${EXECUTED}`)).toBeVisible();
 });
 
-test('D17: approval search reads the SQL, the reason and the names', async ({
+test('D17: approval search reads the SQL, the reason, the names, the email and the cluster', async ({
   page,
 }) => {
   await signIn(page);
@@ -792,11 +792,23 @@ test('D17: approval search reads the SQL, the reason and the names', async ({
     /^[1-9]\d* requests? matching “STATUS = 'paused'”$/,
   );
   await expect(page.locator('.ar-row').first()).toBeVisible();
-  // What the field says it searches: the person who asked, and the agent.
+  // The agent that asked.
   await search.fill('support-assistant');
   await expect(count).toHaveText(/^[1-9]\d* requests? matching/);
   for (const row of await page.locator('.ar-row').all())
     await expect(row).toContainText('support-assistant');
+  // The requester's email finds the same requests as the name.
+  await search.fill('Jordan Lee');
+  await expect(count).toHaveText(/^[1-9]\d* requests? matching “Jordan Lee”$/);
+  const asked = (await count.textContent())!.replace(/ matching.*/, '');
+  await search.fill('Member@VISP.dev');
+  await expect(count).toHaveText(`${asked} matching “Member@VISP.dev”`);
+  // And the cluster's name, in any case.
+  await search.fill('COMMERCE-primary');
+  await expect(count).toHaveText('4 requests matching “COMMERCE-primary”');
+  await expect(page.locator('.ar-row-cluster')).toHaveText(
+    Array(4).fill('commerce-primary'),
+  );
 });
 
 test('D20: the note Reject asks for is an error, and it goes when the reviewer moves on', async ({

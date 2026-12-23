@@ -624,11 +624,13 @@ export function createApprovals(context: {
         visible(a, actor) &&
         (!query.get('cluster_id') ||
           a.cluster_id === query.get('cluster_id')) &&
-        [a.reason, a.sql, a.requester.name, a.agent?.name]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase()
-          .includes(needle),
+        [
+          [a.reason, a.sql, a.requester.name, a.agent?.name]
+            .filter(Boolean)
+            .join(' '),
+          a.requester.email,
+          a.cluster_name,
+        ].some((text) => text.toLowerCase().includes(needle)),
     );
     // `status=approved,executing`: one status or several.
     const statuses = query.get('status')?.split(',');

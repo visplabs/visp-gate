@@ -388,7 +388,8 @@ pub async fn list(
         WHERE {LIST_VISIBLE}
         AND ($3::uuid IS NULL OR a.cluster_id=$3)
         AND (a.status <> 'pending' OR a.expires_at>now())
-        AND ($9::text IS NULL OR strpos(lower(concat_ws(' ',a.reason,a.sql,u.name,a.agent_name)),lower($9))>0)
+        AND ($9::text IS NULL OR strpos(lower(concat_ws(' ',a.reason,a.sql,u.name,a.agent_name)),lower($9))>0
+            OR strpos(lower(u.email),lower($9))>0 OR strpos(lower(c.name),lower($9))>0)
     ), totals AS (
         SELECT jsonb_build_object('all',count(*),'mine',count(*) FILTER(WHERE requester_id=$1),
             'pending',count(*) FILTER(WHERE status='pending'),

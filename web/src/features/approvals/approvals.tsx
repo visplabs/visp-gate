@@ -317,7 +317,7 @@ export function ApprovalsPage() {
           <input
             ref={searchField}
             aria-label="Search approvals"
-            placeholder="Search reason, SQL or name"
+            placeholder="Search requests"
             type="search"
             {...searchText}
           />
