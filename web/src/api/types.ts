@@ -84,7 +84,7 @@ export interface Policy {
   allow_writes: boolean; // default false in production
   require_approval_for_writes: boolean; // default true
   max_affected_rows: number; // default 1000
-  allow_ddl: boolean; // default false
+  allow_ddl: boolean; // default false; never on MySQL (issue `mysql_schema_change`)
   route_reads_to_replica: boolean; // default true
   masked_columns: string[]; // patterns: "email", "users.ssn", "*.password*"
   blocked_tables: string[]; // patterns: "secrets.*", "audit_trail"
@@ -192,6 +192,7 @@ export interface QueryResult {
 
 export interface HistoryEntry {
   execution_kind?: 'preview' | 'execution' | null;
+  /** The request a preview (dry run) or an approved write ran for. */
   approval_id?: string | null;
   id: string;
   cluster_id: string;
@@ -209,11 +210,27 @@ export interface HistoryEntry {
   agent_id?: string | null;
   /** What the caller said the query is for. An agent always says. */
   task?: string | null;
+  /** What was tried: a query (a read, or a write run directly), a dry run
+   * (a write rolled back to preview an approval request) or an approved
+   * write. Rows from before the gateway said so are all `query`. */
+  kind?: 'query' | 'dry_run' | 'approved_write';
+  /** The person who ran an approved write; `user_id` is its requester. */
+  executed_by?: string | null;
+  executed_by_email?: string | null;
 }
 
+/** `GET /approvals`: a page, and the counts of the whole selection (the
+ * cluster and the search), whatever part of it the page lists. */
 export interface ApprovalPage extends Page<Approval> {
   counts: Record<
-    'pending' | 'approved' | 'mine' | 'all' | 'reviewable',
+    | 'all'
+    | 'mine'
+    | 'pending'
+    | 'approved'
+    | 'executing'
+    /** Executed, failed, rejected, withdrawn or expired. */
+    | 'done'
+    | 'reviewable',
     number
   >;
 }

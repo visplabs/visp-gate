@@ -26,7 +26,10 @@ import {
 import { VERDICTS } from '../../lib/verdict';
 import { useToast } from './toast';
 import { BrandMark } from './brand';
+import { usePageTitle } from '../../lib/page-title';
 export function KitchenSink() {
+  // Named as every page is: through the shell.
+  usePageTitle('Components');
   const [params] = useSearchParams(),
     [enabled, setEnabled] = useState(true),
     [modal, setModal] = useState(false),
@@ -207,6 +210,7 @@ export function KitchenSink() {
           <p>Dialog content</p>
         </Modal>
         <Confirm
+          confirmLabel="Confirm"
           open={confirm}
           onOpenChange={setConfirm}
           title="Confirm change?"

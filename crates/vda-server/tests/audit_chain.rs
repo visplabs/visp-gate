@@ -2084,7 +2084,7 @@ async fn the_worker_seals_survives_database_errors_and_stops_cleanly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_batch_writer_keeps_every_event_under_load_and_at_shutdown() {
+async fn the_batch_writer_keeps_every_event_under_load() {
     let Some(f) = Fixture::new().await else {
         return;
     };
@@ -2110,7 +2110,7 @@ async fn the_batch_writer_keeps_every_event_under_load_and_at_shutdown() {
         })
         .collect();
     // One event that the database will never take is in the middle of it.
-    let mut poison = event("bad\u{0}", Some(f.admin), 0);
+    let poison = event("bad\u{0}", Some(f.admin), 0);
     f.state.audit_sender.send(poison.clone()).await.unwrap();
     let mut ids = Vec::new();
     for producer in producers {
@@ -2167,15 +2167,97 @@ async fn the_batch_writer_keeps_every_event_under_load_and_at_shutdown() {
     .await
     .unwrap();
     assert_eq!(disorder, 0);
-    // At shutdown what is queued is written before the writer ends, the
-    // event behind a refused one included.
+    // And all of it is sealed like any other row.
+    seal_all(&f.db, f.crypto()).await;
+    assert_eq!(assert_sound(&f.db, f.crypto()).await, total as i64);
+    f.close().await;
+}
+
+/// The errors the calling test's thread logs.
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl Logs {
+    /// Capture the errors the calling test's thread logs from now on. The
+    /// subscriber is the process-wide one: a subscriber of one thread misses
+    /// a call site that another test's thread reached first (the load test
+    /// logs a dead letter too). Only one test in this file captures the logs.
+    fn capture() -> Self {
+        use tracing_subscriber::{layer::SubscriberExt, Layer};
+        let logs = Logs::default();
+        let thread = std::thread::current().id();
+        let layer = tracing_subscriber::fmt::layer()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            // Decided for each event: a plain filter's answer is kept per call
+            // site, and would be the answer for whichever thread got there first.
+            .with_filter(tracing_subscriber::filter::dynamic_filter_fn(
+                move |metadata, _| {
+                    *metadata.level() == tracing::Level::ERROR
+                        && std::thread::current().id() == thread
+                },
+            ));
+        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer))
+            .expect("one test captures the logs");
+        logs
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Logs;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// At shutdown the writer has five seconds. What it writes in that time is
+/// in `audit_log`; what it does not is logged in full as `audit_dead_letter`
+/// with the reason `shutdown deadline`. No queued event is in neither.
+///
+/// Here every statement on `audit_log` takes 40 ms, as a slow commit on a
+/// loaded disk does, and one queued event is refused, so its batch is
+/// written event by event: the drain needs more than ten seconds and the
+/// deadline always ends it. A slower machine only moves events from the
+/// table to the log, so load alone cannot fail this test; a writer that
+/// drops an event does.
+// One thread: the writer runs on this test's thread, under its log.
+#[tokio::test]
+async fn at_shutdown_every_queued_event_is_written_or_logged_as_a_dead_letter() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    for sql in [
+        format!(
+            "CREATE FUNCTION {}.slow_statement() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN PERFORM pg_sleep(0.04); RETURN NULL; END $$",
+            f.schema
+        ),
+        format!(
+            "CREATE TRIGGER slow_statement BEFORE INSERT ON {0}.audit_log
+             FOR EACH STATEMENT EXECUTE FUNCTION {0}.slow_statement()",
+            f.schema
+        ),
+    ] {
+        sqlx::query(&sql).execute(&f.db).await.unwrap();
+    }
+    let logs = Logs::capture();
+    let poison = event("bad\u{0}", None, 0);
     let mut queued = Vec::new();
     for n in 0..1000 {
         let event = event("shutdown.event", None, n);
         f.state.audit_sender.try_send(event.clone()).unwrap();
         queued.push(event.id);
         if n == 700 {
-            poison.id = Uuid::new_v4();
             f.state.audit_sender.try_send(poison.clone()).unwrap();
         }
     }
@@ -2188,22 +2270,105 @@ async fn the_batch_writer_keeps_every_event_under_load_and_at_shutdown() {
         writer,
         ..
     } = f;
-    tokio::time::timeout(Duration::from_secs(30), writer)
+    tokio::time::timeout(Duration::from_secs(60), writer)
         .await
         .expect("the writer did not end")
         .unwrap();
-    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE id=ANY($1)")
+    let written: std::collections::HashSet<Uuid> =
+        sqlx::query_scalar("SELECT id FROM audit_log WHERE id=ANY($1)")
+            .bind(&queued)
+            .fetch_all(&db)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+    let text = logs.text();
+    let logged: std::collections::HashSet<Uuid> = text
+        .lines()
+        .filter(|line| line.contains(r#"reason="shutdown deadline""#))
+        .filter_map(|line| {
+            let (_, event) = line.split_once("audit_dead_letter=Event { id: ")?;
+            event.get(..36)?.parse().ok()
+        })
+        .collect();
+    let lost = queued
+        .iter()
+        .filter(|id| !written.contains(id) && !logged.contains(id))
+        .count();
+    assert_eq!(
+        lost,
+        0,
+        "{lost} of 1000 queued events are neither written nor logged ({} written, {} logged)",
+        written.len(),
+        logged.len()
+    );
+    // The deadline did end the drain, so both outcomes were checked.
+    assert!(!logged.is_empty(), "no dead letter: {text}");
+    // What was written is sealed like any other row. A statement the
+    // deadline cut off may still finish in the database after `written` was
+    // read (its events are logged too), so there can be more rows.
+    seal_all(&db, &state.core.crypto).await;
+    assert!(assert_sound(&db, &state.core.crypto).await >= i64::try_from(written.len()).unwrap());
+    db.close().await;
+    // Such a statement can also still hold its locks, and DROP SCHEMA can
+    // then end in a deadlock: try again for a while.
+    for attempt in 0.. {
+        let dropped = sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&root)
+            .await;
+        match dropped {
+            Ok(_) => break,
+            Err(error) if attempt < 40 => {
+                eprintln!("DROP SCHEMA failed, trying again: {error}");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+    root.close().await;
+}
+
+/// On a database that answers in time, the drain at shutdown writes every
+/// queued event to `audit_log`: the log is for a database that does not.
+/// Four batches take well under the five seconds, even on a loaded machine.
+// One thread: the writer cannot take an event before the stop, so all of
+// them are written by the drain.
+#[tokio::test]
+async fn at_shutdown_a_healthy_database_gets_every_queued_event() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let mut queued = Vec::new();
+    for n in 0..1000 {
+        let event = event("shutdown.event", None, n);
+        f.state.audit_sender.try_send(event.clone()).unwrap();
+        queued.push(event.id);
+    }
+    f.state.stop.cancel();
+    let Fixture {
+        db,
+        root,
+        schema,
+        state,
+        writer,
+        ..
+    } = f;
+    tokio::time::timeout(Duration::from_secs(60), writer)
+        .await
+        .expect("the writer did not end")
+        .unwrap();
+    let written: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE id=ANY($1)")
         .bind(&queued)
         .fetch_one(&db)
         .await
         .unwrap();
-    assert_eq!(kept, 1000);
-    // And all of it is sealed like any other row.
+    assert_eq!(written, 1000, "queued events missing from audit_log");
     seal_all(&db, &state.core.crypto).await;
-    assert_eq!(
-        assert_sound(&db, &state.core.crypto).await,
-        total as i64 + 1000
-    );
+    assert_eq!(assert_sound(&db, &state.core.crypto).await, 1000);
+    state.core.tasks.close();
+    state.core.tasks.wait().await;
+    state.steps.finish().await;
+    state.core.pools.close().await;
     db.close().await;
     drop_schema(&root, &schema).await;
     root.close().await;

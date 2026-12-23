@@ -1,14 +1,16 @@
-import { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import type { Grant, Page } from '../../api/types';
 import { params, request } from '../../api/client';
 import { AddGrant, GrantsTable } from './grants';
 import { Button, ErrorPanel, Picker, Skeleton } from '../../components/ui';
+import { focusSoon } from '../../lib/filters';
 export function AccessPage() {
   const [adding, setAdding] = useState(false),
     [search, setSearch] = useState(''),
     [scope, setScope] = useState('all'),
     [level, setLevel] = useState('all');
+  const searchField = useRef<HTMLInputElement>(null);
   const filter = { scope: scope === 'all' ? undefined : scope };
   const query = useInfiniteQuery({
     queryKey: ['api', 'grants', filter],
@@ -66,6 +68,7 @@ export function AccessPage() {
       </div>
       <div className="filterbar">
         <input
+          ref={searchField}
           aria-label="Search grants"
           placeholder="Search users or scope names…"
           value={search}
@@ -94,7 +97,7 @@ export function AccessPage() {
           ]}
         />
       </div>
-      {(search || level !== 'all') && (
+      {(search || level !== 'all') && query.hasNextPage && (
         <p className="muted" role="status">
           Search and level filters apply to loaded grants. Load more to include
           the next page.
@@ -105,7 +108,20 @@ export function AccessPage() {
       ) : query.isPending ? (
         <Skeleton />
       ) : (
-        <GrantsTable items={items} onAdd={() => setAdding(true)} />
+        <GrantsTable
+          items={items}
+          onAdd={() => setAdding(true)}
+          onClearFilters={
+            search || scope !== 'all' || level !== 'all'
+              ? () => {
+                  setSearch('');
+                  setScope('all');
+                  setLevel('all');
+                  focusSoon(() => searchField.current);
+                }
+              : undefined
+          }
+        />
       )}
       {query.hasNextPage && (
         <Button

@@ -57,17 +57,17 @@ test('preview rolls back, a second person approves, and the executed write reach
   await reviewer.getByLabel('Review note').fill('Verified product 1');
   await reviewer.getByRole('button', { name: 'Approve', exact: true }).click();
   await reviewer.getByRole('button', { name: 'Run approved write' }).click();
-  await reviewer.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await reviewer
+    .getByRole('button', { name: 'Run write', exact: true })
+    .click();
   await expect(reviewer.getByText('1 row affected.')).toBeVisible();
   expect(product()).toBe('Live test');
   await reviewer.close();
 
   await page.goto('/history');
   const attempts = page.getByRole('row').filter({ hasText: sql });
-  await expect(
-    attempts.filter({ hasText: 'Preview (rolled back)' }),
-  ).toHaveCount(1);
-  const executed = attempts.filter({ hasText: 'Execution' });
+  await expect(attempts.filter({ hasText: 'Dry run' })).toHaveCount(1);
+  const executed = attempts.filter({ hasText: 'Approved write' });
   await expect(executed).toContainText('Completed');
   await executed.getByRole('button').filter({ hasText: sql }).click();
   const href = await executed
@@ -79,33 +79,31 @@ test('preview rolls back, a second person approves, and the executed write reach
   await page.getByRole('button', { name: 'Export loaded rows as CSV' }).click();
   const csv = await download;
   expect(csv.suggestedFilename()).toBe('query-history.csv');
-  const [header, ...lines] = (await readFile(await csv.path(), 'utf8'))
-    .replaceAll('"', '')
-    .split(/\r?\n/);
-  const columns = header!.split(',');
-  // This fixture has no embedded commas. Allow new history fields in any position.
-  const writes = lines
-    .map((line) => line.split(','))
-    .filter(
-      (row) =>
-        row[columns.indexOf('id')] === id &&
-        row[columns.indexOf('sql')] === sql &&
-        row[columns.indexOf('status')] === 'ok',
+  // Every cell is quoted, and a dry run's task has a comma in it.
+  const [columns, ...rows] = (await readFile(await csv.path(), 'utf8'))
+    .split(/\r?\n/)
+    .map((line) =>
+      [...line.matchAll(/"((?:[^"]|"")*)"/g)].map((cell) =>
+        cell[1]!.replaceAll('""', '"'),
+      ),
     );
+  const at = (name: string) => columns!.indexOf(name);
+  const writes = rows.filter(
+    (row) =>
+      row[at('id')] === id &&
+      row[at('sql')] === sql &&
+      row[at('status')] === 'Completed',
+  );
   expect(writes).toHaveLength(1);
-  const kind = columns.indexOf('execution_kind');
-  const approval = columns.indexOf('approval_id');
-  expect(writes[0]![kind]).toBe('execution');
-  const requestId = writes[0]![approval];
+  expect(writes[0]![at('execution_kind')]).toBe('execution');
+  const requestId = writes[0]![at('approval_id')];
   expect(requestId).toBeTruthy();
   expect(
-    lines
-      .map((line) => line.split(','))
-      .filter(
-        (row) =>
-          row[approval] === requestId &&
-          row[kind] === 'preview' &&
-          row[columns.indexOf('sql')] === sql,
-      ),
+    rows.filter(
+      (row) =>
+        row[at('approval_id')] === requestId &&
+        row[at('execution_kind')] === 'preview' &&
+        row[at('sql')] === sql,
+    ),
   ).toHaveLength(1);
 });

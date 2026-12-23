@@ -8,6 +8,7 @@ pub mod agents;
 pub mod audit;
 pub mod chain;
 pub mod crypto;
+pub mod diagnostics;
 pub mod error;
 pub mod judge;
 pub mod masking;

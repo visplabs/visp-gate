@@ -1,5 +1,12 @@
 // Plain words for approval requests, their previews and their receipts.
-import type { Approval, Preview, ReceiptCheck, RowSample } from '../api/types';
+import type {
+  Approval,
+  ApprovalPage,
+  Preview,
+  ReceiptCheck,
+  RowSample,
+} from '../api/types';
+import { instant } from './time';
 
 /** "Asked by agent support-assistant for Jordan Lee". A deleted agent keeps its name. */
 export function agentLabel(approval: Pick<Approval, 'agent' | 'requester'>) {
@@ -206,12 +213,15 @@ export const awaitsAction = (approval: Pick<Approval, 'status'>) =>
   approval.status === 'pending' || approval.status === 'approved';
 
 /** How a request that can no longer run ended, and when; null when there is
- * nothing to add to its status (running, withdrawn) or the time is unknown. */
+ * nothing to add to its status (running, withdrawn), or the time is unknown,
+ * not a time, or ahead of the clock (an end cannot be in the future: "Ran
+ * Jan 1, 2099", "Expired in 2 min" would only confuse). */
 export function endedAt(
   approval: Pick<
     Approval,
     'status' | 'executed_at' | 'reviewed_at' | 'expires_at'
   >,
+  now = Date.now(),
 ): { label: string; at: string } | null {
   const ended = {
     executed: ['Ran', approval.executed_at],
@@ -223,7 +233,31 @@ export function endedAt(
     approval.status in ended
       ? ended[approval.status as keyof typeof ended]
       : null;
-  return entry?.[1] ? { label: entry[0], at: entry[1] } : null;
+  const at = pastMoment(entry?.[1], now);
+  if (!entry || !at) return null;
+  return { label: entry[0], at };
+}
+
+/** `value` when it is a real time that has come, else undefined: what has
+ * happened cannot have happened at no time, or later than now. A minute of
+ * difference between the clocks is allowed. */
+export function pastMoment(
+  value: string | null | undefined,
+  now = Date.now(),
+): string | undefined {
+  const at = instant(value);
+  return value && at !== null && at <= now + 60_000 ? value : undefined;
+}
+
+/** What a screen reader is told about a request's expiry without asking:
+ * only when it matters (under 5 minutes left, expired). The words change
+ * only then, so each is said once. */
+export function expiryNews(expiresAt: string, now = Date.now()): string {
+  const at = instant(expiresAt);
+  if (at === null) return '';
+  if (at <= now) return 'This request has expired.';
+  if (at - now < 5 * 60_000) return 'Less than 5 minutes left on this request.';
+  return '';
 }
 
 /** The first and last eight characters of a digest. */
@@ -251,4 +285,38 @@ export function whatHappened(
     default:
       return null;
   }
+}
+/** The views of the inbox. Each is one list of the server. */
+export type View = 'pending' | 'approved' | 'done' | 'mine' | 'all';
+/** The requests of a view, as the `status` filter of `GET /approvals`;
+ * undefined for a view of every status. */
+export const VIEW_STATUS: Record<View, string | undefined> = {
+  pending: 'pending',
+  // An approved write that is running now is still the approver's business:
+  // it shows with the approved ones until it has an outcome.
+  approved: 'approved,executing',
+  // Requests that will not run (again).
+  done: 'executed,failed,rejected,withdrawn,expired',
+  mine: undefined,
+  all: undefined,
+};
+/** The view a request is found in, for a link that names only the request. */
+export function viewOf(status: Approval['status']): View {
+  return (
+    (['pending', 'approved'] as const).find((view) =>
+      VIEW_STATUS[view]!.split(',').includes(status),
+    ) ?? 'done'
+  );
+}
+/** How many requests a view holds, from the counts that come with every
+ * list; undefined until one has come. (A server of an earlier version, during
+ * an upgrade, does not count the running and finished ones.) */
+export function viewCount(
+  view: View,
+  counts: Partial<ApprovalPage['counts']> | undefined,
+): number | undefined {
+  if (!counts || view !== 'approved') return counts?.[view];
+  return counts.approved === undefined
+    ? undefined
+    : counts.approved + (counts.executing ?? 0);
 }

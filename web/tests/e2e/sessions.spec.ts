@@ -165,9 +165,10 @@ test('a live session has its own page that grows as the agent calls', async ({
   await expect(count(page, /Blocked$/)).toHaveText(/^1/);
   await expect(count(page, /Rows returned$/)).toHaveText(/^200/);
   await expect(view).toContainText('5 steps, 1 refused.');
-  // A time inside a sentence keeps the sentence's case.
+  // A time inside a sentence keeps the sentence's case; a screen reader
+  // hears its exact time after it.
   await expect(view.locator('.trail-times')).toHaveText(
-    /^Last step (just now|\d+ min ago)\. /,
+    /^Last step (just now|\d+ min ago) \([A-Z][a-z]{2} \d+, \d{4}, [\d:]+ [^)]+\)\. /,
   );
   // A count filters the trail; again, or Steps, shows all.
   await count(page, /Blocked$/).click();

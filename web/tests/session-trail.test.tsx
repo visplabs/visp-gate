@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
+import * as Tooltip from '@radix-ui/react-tooltip';
 import type { AgentStep, Cluster } from '../src/api/types';
 import {
   approvalText,
@@ -173,7 +174,10 @@ describe('a step of the trail', () => {
   ) =>
     renderToStaticMarkup(
       <MemoryRouter>
-        <StepRow step={s} cluster={cluster} approval={approval} />
+        {/* A step's time shows its whole moment in a tip. */}
+        <Tooltip.Provider>
+          <StepRow step={s} cluster={cluster} approval={approval} />
+        </Tooltip.Provider>
       </MemoryRouter>,
     );
   it('marks a refused step with its verdict, why and the exact words the agent read', () => {
@@ -226,7 +230,11 @@ describe('a step of the trail', () => {
     const ran = render(write, 'executed');
     expect(ran).toContain('data-ran="true"');
     expect(ran).toContain('Ran after approval');
-    expect(ran).toContain('data-verdict="allowed"');
+    // Its request's outcome is a status, not the guard's Allowed chip.
+    expect(ran).not.toMatch(/trail-request.*verdict-chip/s);
+    expect(render(write, 'rejected')).not.toMatch(
+      /trail-request.*verdict-chip/s,
+    );
     expect(ran).toContain('Approval request and receipt');
     expect(render(write, 'rejected')).toContain('Rejected by a person');
     // A request that ended without a decision has words, no chip.

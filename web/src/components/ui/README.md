@@ -44,13 +44,16 @@ map a raw status by hand).
 - **Allowed**: the gate let the statement or call through as written.
 - **Masked**: it ran, and the policy hid one or more columns of the rows.
 - **Held**: a write waits for a person to approve it (dashed edge: not final).
-- **Blocked**: the gate refused it, or a reviewer rejected the request.
+- **Blocked**: the gate refused it.
 
 A failure that is not a gate decision (a timeout, an expired request) has no
-verdict: the mapper returns `undefined`; show the run status instead. So has a
-request that is approved but has not run, or is running: nothing ran yet, so
-`verdictOfApproval` gives a verdict only for pending (Held), rejected (Blocked)
-and executed (Allowed); approvals shows "Approved — not run yet" or "Running".
+verdict: the mapper returns `undefined`; show the run status instead.
+
+A request for approval shows a verdict only while it waits (Held). Once it is
+decided it shows its own outcome as a status badge ("Approved — not run yet",
+"Running", "Ran", "Rejected", "Failed", "Withdrawn", "Expired"), never the
+guard's Allowed or Blocked: use `RequestState`
+(`features/approvals/request-state.tsx`), not `verdictOfApproval`, for it.
 
 ## Environment and verdict
 

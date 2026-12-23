@@ -1,6 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
+/** What the results say while the editor holds other SQL. */
+const EARLIER = 'Results are from an earlier statement.';
 const consolePath =
   '/console?cluster_id=00000000-0000-4000-8000-000000000100&sql=SELECT%201';
 
@@ -32,11 +34,9 @@ async function editAfterRun(page: Page) {
   await page.keyboard.press('Shift+ArrowLeft');
   await page.keyboard.type('2');
   await expect(editor).toHaveText('SELECT 2');
-  await expect(
-    page.getByText('Previous results', { exact: true }),
-  ).toBeVisible();
+  await expect(page.locator('.results-stale')).toContainText(EARLIER);
   await expect(page.locator('.results')).not.toContainText('Completed');
-  await expect(page.locator('.result-source code')).toHaveText('SELECT 1');
+  await expect(page.locator('.results-source code')).toHaveText('SELECT 1');
 }
 
 test('the last submission owns its SQL, time, rows and export across edits and tabs', async ({
@@ -45,7 +45,7 @@ test('the last submission owns its SQL, time, rows and export across edits and t
   await signIn(page);
   await editAfterRun(page);
   const time = await page
-    .locator('.result-source time')
+    .locator('.results-source time')
     .getAttribute('datetime');
   expect(time).toBeTruthy();
   await page.getByRole('button', { name: 'View executed SQL' }).click();
@@ -70,14 +70,15 @@ test('the last submission owns its SQL, time, rows and export across edits and t
   await expect(
     page.getByRole('button', { name: 'Export', exact: true }),
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Format SQL' }).click();
-  await expect(
-    page.getByText('Previous results', { exact: true }),
-  ).toBeVisible();
+  // Another edit makes the results previous again. (Format would change
+  // nothing here: it leaves a statement that fits on one line.)
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(' AS n');
+  await expect(page.locator('.results-stale')).toContainText(EARLIER);
   await page.getByRole('tab', { name: 'Query 1' }).click();
   await expect(page.getByRole('grid')).toHaveCount(0);
   await page.getByRole('tab', { name: 'Query 2' }).click();
-  await expect(page.locator('.result-source time')).toHaveAttribute(
+  await expect(page.locator('.results-source time')).toHaveAttribute(
     'datetime',
     time!,
   );
@@ -86,19 +87,56 @@ test('the last submission owns its SQL, time, rows and export across edits and t
   ).toBeVisible();
 });
 
+/** Counts the queries the page sends, in `window.queryAttempts`. */
+async function countQueries(page: Page) {
+  await page.route('**/src/api/mock.ts*', async (route) => {
+    const response = await route.fetch();
+    const source = (await response.text()).replace(
+      'export function createMockTransport(',
+      'function originalTransport(',
+    );
+    await route.fulfill({
+      response,
+      body:
+        source +
+        `
+      export function createMockTransport(options) {
+        const transport=originalTransport(options);
+        return (path,init)=>{
+          if (path.endsWith('/query')) window.queryAttempts=(window.queryAttempts ?? 0)+1;
+          return transport(path,init);
+        };
+      }`,
+    });
+  });
+  return () => page.evaluate(() => Reflect.get(window, 'queryAttempts'));
+}
+
 test('cancellation is dismissible without replay', async ({ page }) => {
+  const attempts = await countQueries(page);
   await signIn(page);
   await go(page, consolePath);
   await run(page);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   const panel = page.locator('.console-results');
-  await expect(panel.getByRole('status')).toHaveText('Query was cancelled.');
-  await expect(panel.getByText('Try again')).toHaveCount(0);
+  await expect(panel.getByRole('status')).toContainText(
+    'The query was cancelled',
+  );
+  // A read can be run again, by choice only; nothing says to correct the
+  // SQL, and nothing speaks of a write.
+  await expect(panel.getByRole('button')).toHaveText(['Run again', 'Dismiss']);
+  await expect(panel.getByRole('button', { name: 'Run again' })).toBeEnabled();
+  expect(await attempts()).toBe(1);
+  await expect(panel).not.toContainText('may have taken effect');
   await panel.getByRole('button', { name: 'Dismiss' }).click();
   await expect(panel).toContainText('No results yet');
   await expect(page.getByRole('textbox', { name: 'SQL editor' })).toHaveText(
     'SELECT 1',
   );
+  // Longer than a query takes here: none was sent on its own.
+  await page.waitForTimeout(1500);
+  expect(await attempts()).toBe(1);
+  await expect(panel).toContainText('No results yet');
 });
 
 for (const width of [320, 390, 768, 1366, 1440]) {
@@ -195,7 +233,7 @@ for (const scenario of [
     code: 'upstream',
     detail: 'Query cancelled',
     role: 'status',
-    title: 'Query was cancelled.',
+    title: 'The query was cancelled',
     advice: 'Verify the database state',
   },
   {
@@ -203,7 +241,7 @@ for (const scenario of [
     detail:
       'The database did not confirm COMMIT. Check the target before retrying.',
     role: 'alert',
-    title: 'Write outcome unknown.',
+    title: 'Write outcome unknown',
     advice: 'Check the target before retrying.',
   },
 ] as const)
@@ -242,7 +280,7 @@ for (const scenario of [
     const panel = page.locator('.console-results');
     await expect(panel.getByRole(scenario.role)).toContainText(scenario.title);
     await expect(panel).toContainText(scenario.advice);
-    await expect(panel).not.toContainText('Query failed.');
+    await expect(panel).not.toContainText('Failed');
     await expect(panel.getByRole('button')).toHaveCount(1);
     await panel.getByRole('button', { name: 'Dismiss' }).click();
     await expect(panel).toContainText('No results yet');

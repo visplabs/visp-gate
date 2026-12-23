@@ -21,12 +21,12 @@ export function PersonalSettings() {
     <>
       <div className="page-heading">
         <div>
-          <h1>Your settings</h1>
+          <h2>Your settings</h2>
           <p>Profile, security and preferences for this browser.</p>
         </div>
       </div>
       <section className="settings-section">
-        <h2>Profile</h2>
+        <h3>Profile</h3>
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -67,7 +67,7 @@ export function PersonalSettings() {
         </form>
       </section>
       <section className="settings-section">
-        <h2>Password</h2>
+        <h3>Password</h3>
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -110,7 +110,7 @@ export function PersonalSettings() {
         </form>
       </section>
       <section className="settings-section">
-        <h2>Preferences</h2>
+        <h3>Preferences</h3>
         <p className="muted">Saved in this browser only.</p>
         <Field label="Theme" group>
           <SegmentedControl

@@ -4,6 +4,8 @@ import { EyeOff, Lock, TriangleAlert } from 'lucide-react';
 import { json, request } from '../../api/client';
 import type { Approval, Preview, RowSample } from '../../api/types';
 import { Confirm, SqlText } from '../../components/ui';
+import { timeValue } from '../../lib/time';
+import { Moment } from '../../components/ui/time';
 import {
   boundText,
   changeSummary,
@@ -91,6 +93,7 @@ export function usePreview(approval: Approval) {
       open={confirming}
       onOpenChange={setConfirming}
       title="Preview this write?"
+      confirmLabel="Preview write"
       description={PREVIEW_WARNING}
       busy={run.isPending}
       busyLabel="Previewing…"
@@ -512,11 +515,13 @@ function MaskedCell({ value }: { value: unknown }) {
 }
 
 function Value({ value }: { value: unknown }) {
-  return value == null ? (
-    <span className="ar-null">NULL</span>
-  ) : (
-    <CellValue text={cellText(value)} />
-  );
+  if (value == null) return <span className="ar-null">NULL</span>;
+  // A time reads whole (year and seconds), in the chosen zone; the value
+  // as sent is a focus or a hover away.
+  const time = typeof value === 'string' ? timeValue(value) : null;
+  if (time && typeof value === 'string')
+    return <Moment value={value} text={time} detail={value} />;
+  return <CellValue text={cellText(value)} />;
 }
 
 /** A long value is cut in the middle on a phone, where its end tells rows

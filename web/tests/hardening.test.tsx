@@ -4,6 +4,7 @@ import { SafetyPanel } from '../src/features/console/safety';
 import { analyzeDemo } from '../src/api/mock-guard';
 import { defaultPolicy } from '../src/api/fixtures';
 import { MemoryRouter } from 'react-router-dom';
+import * as Tooltip from '@radix-ui/react-tooltip';
 import { HistoryTable } from '../src/features/history/history';
 import { ApprovalBadge } from '../src/features/approvals/request-state';
 import { fixtures } from '../src/api/fixtures';
@@ -63,10 +64,20 @@ describe('hardened safety and errors', () => {
         ),
       ),
     ).toBe('Text contains prohibited control characters');
-    for (const code of ['busy', 'rate_limited'])
-      expect(message(new ApiError(code, 'Try again later', 429))).toContain(
-        'Wait a moment',
+    for (const code of ['busy', 'rate_limited']) {
+      // The server's own advice is given once, as a sentence.
+      expect(message(new ApiError(code, 'Try again later', 429))).toBe(
+        'Try again later.',
       );
+      expect(
+        message(
+          new ApiError(code, 'Too many login attempts; try again later', 429),
+        ),
+      ).toBe('Too many login attempts; try again later.');
+      expect(message(new ApiError(code, 'The gateway is busy', 503))).toBe(
+        'The gateway is busy. Wait a moment before trying again.',
+      );
+    }
     expect(
       loginMessage(
         new ApiError(
@@ -84,17 +95,21 @@ describe('hardened status badges', () => {
     const entry = fixtures().history[0]!;
     const html = renderToStaticMarkup(
       <MemoryRouter>
-        <HistoryTable
-          items={[
-            { ...entry, id: 'running', status: 'running' },
-            { ...entry, id: 'unknown', status: 'unknown' },
-          ]}
-        />
+        <Tooltip.Provider>
+          <HistoryTable
+            items={[
+              { ...entry, id: 'running', status: 'running' },
+              { ...entry, id: 'unknown', status: 'unknown' },
+            ]}
+          />
+        </Tooltip.Provider>
       </MemoryRouter>,
     );
     expect(html).toContain('Running');
-    expect(html).toContain('data-variant="verdict"');
-    expect(html).toContain('Unknown');
+    // The gate's verdict is its own chip; how the run ended is said apart.
+    expect(html).toContain('class="verdict-chip"');
+    expect(html).toContain('Outcome unknown');
+    expect(html.match(/class="verdict-chip"/g)).toHaveLength(1);
   });
   it('renders executing approvals with consistent status variants', () => {
     expect(

@@ -312,6 +312,10 @@ export function fixtures() {
     ).toISOString(),
     agent_id: AGENT_ROWS[i] ? DEMO_AGENT.id : null,
     task: AGENT_ROWS[i] ?? null,
+    kind: 'query',
+    approval_id: null,
+    executed_by: null,
+    executed_by_email: null,
   }));
   // Newest first, as the server lists them.
   history.sort((a, b) => b.created_at.localeCompare(a.created_at));

@@ -46,11 +46,24 @@ test('search, live totals and load more cover requests beyond row 50', async ({
   const list = page.getByRole('list', { name: 'Approval inbox' });
   await expect(list.getByRole('button')).toHaveCount(50);
   await expect(page.locator('.ar-count')).toContainText('50 of 51');
-  const names = await list
-    .getByRole('button')
-    .evaluateAll((nodes) =>
-      nodes.map((node) => node.getAttribute('aria-label')),
-    );
+  // The name is built from the parts of the row it points at.
+  const names = await list.getByRole('button').evaluateAll((nodes) =>
+    nodes.map((node) =>
+      node
+        .getAttribute('aria-labelledby')!
+        .split(' ')
+        .map((id) => {
+          const part = document.getElementById(id)!;
+          return part === node
+            ? node.getAttribute('aria-label')
+            : part.textContent;
+        })
+        .join(' '),
+    ),
+  );
+  expect(names.every((name) => name.startsWith('Review Batch request'))).toBe(
+    true,
+  );
   expect(new Set(names).size).toBe(50);
   const more = page.getByRole('button', { name: 'Load more', exact: true });
   await more.click();
@@ -64,28 +77,42 @@ test('search, live totals and load more cover requests beyond row 50', async ({
     timeout: 9000,
   });
   await search.fill('unmatched-needle');
-  await expect(page.getByText('No matching requests')).toBeVisible();
+  await expect(page.getByText('No requests match these filters')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await expect(page.locator('.ar-count')).toContainText('50 of 59');
 });
 
-test('a preview stays distinct in activity, history and CSV', async ({
+test('a dry run is left out of activity and stays distinct in history and CSV', async ({
   page,
 }) => {
   await signIn(page);
   const [approval] = await createRequests(page, 1);
   const activity = page.getByRole('region', { name: 'Recent activity' });
-  await expect(activity).toContainText('Preview (rolled back)', {
-    timeout: 9000,
-  });
-  await expect(activity).toContainText(approval.id);
-  await activity.getByRole('link', { name: /Preview \(rolled back\)/ }).click();
-  await expect(page.locator('.history-table')).toContainText(
-    'Preview (rolled back)',
-  );
+  // A query that ran after the dry run: once it shows, so would the dry run.
+  await page.evaluate(async (cluster) => {
+    const path = '/src/api/client.ts';
+    const client = await import(path);
+    await client.request(
+      `/clusters/${cluster}/query`,
+      client.json('POST', {
+        sql: 'SELECT count(*) FROM invoices',
+        query_id: crypto.randomUUID(),
+      }),
+    );
+  }, approval.cluster_id);
+  await expect(activity).toContainText('invoices', { timeout: 9000 });
+  await expect(activity).not.toContainText(approval.id);
+  await expect(activity).not.toContainText('UPDATE');
+  await go(page, '/history');
+  const row = page
+    .locator('.history-table tbody tr')
+    .filter({ hasText: "UPDATE users SET name = 'x' WHERE id = 1" })
+    .first();
+  await expect(row).toContainText('Dry run');
+  await row.locator('button[aria-expanded]').click();
   await expect(
-    page.getByRole('link', { name: 'Approval ' + approval.id }),
-  ).toBeVisible();
+    row.getByRole('link', { name: 'Open the approval' }),
+  ).toHaveAttribute('href', `/approvals?id=${approval.id}`);
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export loaded rows as CSV' }).click();
   const csv = await readFile(await (await download).path(), 'utf8');
@@ -121,7 +148,10 @@ test('unknown health and empty filters have accurate recovery links', async ({
   });
   await signIn(page);
   const urgent = page.getByRole('navigation', { name: 'Needs attention' });
-  await expect(urgent.getByRole('link')).toHaveCount(2);
+  // The reviews have their own section on the page (Needs you), so this
+  // line does not repeat them.
+  await expect(urgent.getByRole('link')).toHaveCount(1);
+  await expect(page.getByRole('region', { name: 'Needs you' })).toBeVisible();
   const setup = page.getByRole('region', { name: 'Workspace setup' });
   await expect(setup).toBeVisible();
   expect((await urgent.boundingBox())!.y).toBeLessThan(
@@ -135,7 +165,9 @@ test('unknown health and empty filters have accurate recovery links', async ({
     ['history', 'queries'],
   ]) {
     await go(page, '/' + path + '?from=2099-01-01');
-    await expect(page.getByText('No matching ' + noun)).toBeVisible();
+    await expect(
+      page.getByText(`No ${noun} match these filters`),
+    ).toBeVisible();
     await expect(page.getByRole('button', { name: /Load more/ })).toHaveCount(
       0,
     );

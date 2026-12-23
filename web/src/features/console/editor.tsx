@@ -1,11 +1,12 @@
-import { useEffect, useRef } from 'react';
-import { Compartment, EditorState, Prec } from '@codemirror/state';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import {
   EditorView,
   keymap,
   lineNumbers,
   highlightActiveLine,
   drawSelection,
+  placeholder as placeholderText,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { autocompletion } from '@codemirror/autocomplete';
@@ -33,6 +34,9 @@ const editorTheme = EditorView.theme({
     borderRight: 'var(--stroke) solid var(--border)',
   },
   '.cm-activeLine': { backgroundColor: 'var(--subtle)' },
+  // The app's placeholder colour (4.5:1 or more on the surface and the
+  // active line, in both themes), wrapped to the editor's width.
+  '.cm-placeholder': { color: 'var(--label-secondary)' },
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': {
     backgroundColor: 'var(--selection)',
     color: 'var(--ink)',
@@ -117,6 +121,22 @@ const accessExtension = (readOnly: boolean) => [
     },
   }),
 ];
+const placeholderExtension = (text?: string) =>
+  text
+    ? [
+        placeholderText(text),
+        // The drawn placeholder is hidden from assistive technology.
+        EditorView.contentAttributes.of({ 'aria-placeholder': text }),
+        // An empty editor wraps, so a placeholder longer than the editor is
+        // wide reads in full instead of scrolling sideways. Typed SQL keeps
+        // its lines.
+        EditorView.contentAttributes.compute(
+          ['doc'],
+          (state): Record<string, string> =>
+            state.doc.length ? {} : { class: 'cm-lineWrapping' },
+        ),
+      ]
+    : [];
 const viewportLabel = (readOnly: boolean) =>
   readOnly ? 'SQL preview viewport' : 'SQL editor viewport';
 /** CodeMirror SQL editor with dialect and schema-aware completions. */
@@ -127,6 +147,12 @@ export function SqlEditor({
   engine = 'postgres',
   schema,
   readOnly = false,
+  placeholder,
+  starter,
+  docId,
+  docIds,
+  onFocus,
+  wrap = false,
 }: {
   value: string;
   onChange?: (value: string) => void;
@@ -135,19 +161,46 @@ export function SqlEditor({
   engine?: Engine;
   schema?: SchemaTree;
   readOnly?: boolean;
+  /** Shown while the editor is empty. */
+  placeholder?: string;
+  /** SQL the app writes, not the person (the starter query): when `value`
+   * becomes this text, the change is not an undo step. */
+  starter?: string;
+  /** Which document `value` is (a query tab). Each one keeps its own undo
+   * history while the editor lives: undo never brings back another tab's
+   * text, and coming back to a tab brings back its history. */
+  docId?: string;
+  /** The documents that still exist (the open tabs): the saved state of any
+   * other is dropped. */
+  docIds?: string[];
+  /** Called when the person moves focus into the editor. */
+  onFocus?: () => void;
+  /** Wrap long lines (on a phone, where a line's start would scroll away). */
+  wrap?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null),
     view = useRef<EditorView | null>(null),
     change = useRef(onChange),
     runQuery = useRef(onRun),
+    focused = useRef(onFocus),
     initial = useRef(value),
-    first = useRef({ engine, schema, readOnly }),
+    first = useRef({ engine, schema, readOnly, placeholder, wrap }),
     language = useRef(new Compartment()),
-    access = useRef(new Compartment());
+    access = useRef(new Compartment()),
+    hint = useRef(new Compartment()),
+    wrapping = useRef(new Compartment()),
+    undo = useRef(new Compartment()),
+    latest = useRef({ engine, schema, readOnly, placeholder, wrap }),
+    // The editor state of each document shown before, with its undo history.
+    states = useRef(new Map<string, EditorState>());
+  useLayoutEffect(() => {
+    latest.current = { engine, schema, readOnly, placeholder, wrap };
+  });
   useEffect(() => {
     change.current = onChange;
     runQuery.current = onRun;
-  }, [onChange, onRun]);
+    focused.current = onFocus;
+  }, [onChange, onRun, onFocus]);
   // The view is created once so undo history, selection and focus survive run
   // state changes and schema refetches; those reconfigure compartments instead.
   useEffect(() => {
@@ -159,7 +212,7 @@ export function SqlEditor({
         doc: initial.current,
         extensions: [
           lineNumbers(),
-          history(),
+          undo.current.of(history()),
           drawSelection(),
           highlightActiveLine(),
           bracketMatching(),
@@ -186,7 +239,14 @@ export function SqlEditor({
             if (update.docChanged)
               change.current?.(update.state.doc.toString());
           }),
+          EditorView.domEventHandlers({
+            focus: () => {
+              focused.current?.();
+            },
+          }),
           editorTheme,
+          hint.current.of(placeholderExtension(options.placeholder)),
+          wrapping.current.of(options.wrap ? EditorView.lineWrapping : []),
         ],
       }),
     });
@@ -207,6 +267,13 @@ export function SqlEditor({
     });
   }, [engine, schema]);
   useEffect(() => {
+    view.current?.dispatch({
+      effects: wrapping.current.reconfigure(
+        wrap ? EditorView.lineWrapping : [],
+      ),
+    });
+  }, [wrap]);
+  useEffect(() => {
     const editor = view.current;
     if (!editor) return;
     editor.dispatch({
@@ -215,12 +282,69 @@ export function SqlEditor({
     editor.scrollDOM.setAttribute('aria-label', viewportLabel(readOnly));
   }, [readOnly]);
   useEffect(() => {
+    view.current?.dispatch({
+      effects: hint.current.reconfigure(placeholderExtension(placeholder)),
+    });
+  }, [placeholder]);
+  const starterText = useRef(starter),
+    shownDoc = useRef(docId);
+  useLayoutEffect(() => {
+    starterText.current = starter;
+  });
+  useEffect(() => {
     initial.current = value;
     const editor = view.current;
-    if (editor && value !== editor.state.doc.toString())
+    if (!editor) return;
+    const left = shownDoc.current;
+    const switched = left !== docId;
+    shownDoc.current = docId;
+    if (switched) {
+      if (left !== undefined) states.current.set(left, editor.state);
+      const saved = docId === undefined ? undefined : states.current.get(docId);
+      if (saved && saved.doc.toString() === value) {
+        editor.setState(saved);
+        // The saved state has the settings of its time: bring them up to
+        // date.
+        const now = latest.current;
+        editor.dispatch({
+          effects: [
+            language.current.reconfigure(
+              languageExtension(now.engine, now.schema),
+            ),
+            access.current.reconfigure(accessExtension(now.readOnly)),
+            hint.current.reconfigure(placeholderExtension(now.placeholder)),
+            wrapping.current.reconfigure(
+              now.wrap ? EditorView.lineWrapping : [],
+            ),
+          ],
+        });
+        return;
+      }
+    }
+    if (value !== editor.state.doc.toString())
       editor.dispatch({
         changes: { from: 0, to: editor.state.doc.length, insert: value },
+        // Undo must not remove text the person did not write, or show
+        // another tab's text.
+        annotations:
+          switched || (value && value === starterText.current)
+            ? Transaction.addToHistory.of(false)
+            : [],
       });
-  }, [value]);
+    if (switched) {
+      // Removing the history field and adding it again empties it.
+      editor.dispatch({ effects: undo.current.reconfigure([]) });
+      editor.dispatch({ effects: undo.current.reconfigure(history()) });
+    }
+  }, [value, docId]);
+  // After the effect above, which saves the state of the document it
+  // leaves, even one just closed.
+  const live = docIds?.join('\n');
+  useEffect(() => {
+    if (live === undefined) return;
+    const keep = new Set(live.split('\n'));
+    for (const id of [...states.current.keys()])
+      if (!keep.has(id)) states.current.delete(id);
+  }, [live]);
   return <div className="sql-editor" ref={host} />;
 }

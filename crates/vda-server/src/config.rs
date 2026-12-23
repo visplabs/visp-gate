@@ -225,10 +225,194 @@ impl std::ops::Deref for Cidrs {
     }
 }
 
+/// The tracing target under which the PostgreSQL driver logs a notice.
+const NOTICE_TARGET: &str = "sqlx::postgres::notice";
+
+/// What the server logs: `RUST_LOG` when it is set and valid, else `info`.
+pub fn log_filter(from_env: Option<&str>) -> tracing_subscriber::EnvFilter {
+    from_env
+        .and_then(|directives| tracing_subscriber::EnvFilter::try_new(directives).ok())
+        .unwrap_or_else(|| "info".into())
+}
+
+/// The server's log, as text or JSON lines, written to `writer`.
+///
+/// A PostgreSQL notice is never written, whatever `RUST_LOG` says: it is the
+/// database's own message, and a function or a trigger can print a row's
+/// value in one (`RAISE NOTICE`); the driver logs it at INFO or WARN. Its
+/// target is dropped by a filter of its own, next to the `RUST_LOG` filter,
+/// and an event is written only when both let it through. A directive in
+/// `RUST_LOG` cannot override it, not even one on a span or a field, such as
+/// `[http]=trace`, which enables every event of a request. This drops the
+/// notices of the metadata database too.
+///
+/// Both are global filters, layers of the subscriber, not filters of the
+/// writing layer. A per-layer filter records its answer in a per-thread
+/// state that the next event consumes; a check with no event after it (the
+/// driver asks `log::log_enabled!` after every statement, through the `log`
+/// bridge that `init` installs) left that answer behind, and the next INFO
+/// line was dropped. The combined level hint stays the one of `RUST_LOG`
+/// (`info` by default): the notice filter has none, and a missing hint never
+/// widens it, so the `log` bridge drops records below it at once.
+pub fn logger<W>(
+    json: bool,
+    from_env: Option<&str>,
+    writer: W,
+) -> Box<dyn tracing::Subscriber + Send + Sync>
+where
+    W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + Send + Sync + 'static,
+{
+    use tracing_subscriber::{filter::filter_fn, layer::SubscriberExt};
+    let no_notices = || filter_fn(|metadata| metadata.target() != NOTICE_TARGET);
+    let registry = tracing_subscriber::registry();
+    if json {
+        Box::new(
+            registry
+                .with(tracing_subscriber::fmt::layer().json().with_writer(writer))
+                .with(log_filter(from_env))
+                .with(no_notices()),
+        )
+    } else {
+        Box::new(
+            registry
+                .with(tracing_subscriber::fmt::layer().with_writer(writer))
+                .with(log_filter(from_env))
+                .with(no_notices()),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::panic)]
-    use super::{origin, Cli, MAX_HELD_BYTES};
+    #![allow(clippy::panic, clippy::unwrap_used)]
+    use super::{logger, origin, Cli, MAX_HELD_BYTES};
+
+    /// What the server logs while `emit` runs, under `RUST_LOG=env`, built
+    /// the way `main` builds its log.
+    fn logged(env: Option<&str>, emit: impl Fn()) -> String {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+            type Writer = Capture;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+        let capture = Capture::default();
+        for json in [false, true] {
+            tracing::subscriber::with_default(logger(json, env, capture.clone()), || {
+                tracing::callsite::rebuild_interest_cache();
+                emit();
+            });
+        }
+        let text = String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned();
+        text
+    }
+
+    /// The log's level hint is the one of `RUST_LOG`: the `log` bridge and
+    /// tracing's own check drop what is below it before any filter runs.
+    #[test]
+    fn the_log_keeps_the_level_of_rust_log() {
+        use tracing::level_filters::LevelFilter;
+        for (env, level) in [
+            (None, LevelFilter::INFO),
+            (Some("info"), LevelFilter::INFO),
+            (Some("warn"), LevelFilter::WARN),
+            (Some("debug"), LevelFilter::DEBUG),
+        ] {
+            for json in [false, true] {
+                let log = logger(json, env, std::io::sink);
+                assert_eq!(log.max_level_hint(), Some(level), "{env:?} json={json}");
+            }
+        }
+    }
+
+    #[test]
+    fn database_notices_are_never_logged_whatever_rust_log_says() {
+        // A notice is a database's own message: a function can print a row's
+        // value with RAISE NOTICE. Directives on spans and fields enable
+        // events by where they happen, and every request runs in the `http`
+        // span; none of them may bring a notice back.
+        for env in [
+            None,
+            Some("info"),
+            Some("trace"),
+            Some("sqlx=trace,info"),
+            Some("info,sqlx::postgres::notice=trace"),
+            Some("info,[http]=trace"),
+            Some("info,[{request_id}]=trace"),
+            Some("info,sqlx::postgres::notice[{message}]=trace"),
+        ] {
+            let text = logged(env, || {
+                let span = tracing::info_span!(
+                    "http",
+                    request_id = "r-1",
+                    route = "/api/v1/clusters/{id}/query",
+                    method = "POST"
+                );
+                let _entered = span.enter();
+                tracing::warn!(target: "sqlx::postgres::notice", message = "notice-5550100");
+                tracing::info!(target: "sqlx::postgres::notice", message = "notice-5550101");
+                tracing::warn!(target: "vda_server", "kept");
+            });
+            assert!(!text.contains("notice-555"), "{env:?}: {text}");
+            assert_eq!(text.matches("kept").count(), 2, "{env:?}: {text}");
+        }
+    }
+    /// A check with no event after it (the driver asks whether its DEBUG
+    /// statement line and its notices are enabled) and a dropped notice lose
+    /// no line, and no span, after them, under any `RUST_LOG` shape.
+    #[test]
+    fn a_check_or_a_dropped_notice_loses_no_line_and_no_span_after_it() {
+        for env in [
+            None,
+            Some("info"),
+            Some("info,[http]=trace"),
+            Some("info,[{request_id}]=trace"),
+            Some("info,[http{route}]=trace"),
+        ] {
+            const N: usize = 4;
+            let text = logged(env, || {
+                for n in 0..N {
+                    let _ = tracing::enabled!(target: "sqlx::query", tracing::Level::DEBUG);
+                    let _ =
+                        tracing::enabled!(target: "sqlx::postgres::notice", tracing::Level::INFO);
+                    tracing::info!(target: "sqlx::postgres::notice", message = "notice-5550102");
+                    let span = tracing::info_span!(
+                        "http",
+                        request_id = n,
+                        route = "/api/v1/auth/me",
+                        method = "GET"
+                    );
+                    let _ = tracing::enabled!(target: "sqlx::query", tracing::Level::DEBUG);
+                    tracing::info!(parent: &span, "request completed");
+                    let _ =
+                        tracing::enabled!(target: "sqlx::postgres::notice", tracing::Level::WARN);
+                    tracing::warn!(target: "vda_server", "kept");
+                }
+            });
+            let completed: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("request completed"))
+                .collect();
+            assert_eq!(completed.len(), 2 * N, "{env:?}: {text}");
+            for line in completed {
+                assert!(line.contains("request_id"), "{env:?}: no span: {line}");
+            }
+            assert_eq!(text.matches("kept").count(), 2 * N, "{env:?}: {text}");
+            assert!(!text.contains("notice-555"), "{env:?}: {text}");
+        }
+    }
     use clap::Parser;
 
     #[test]
