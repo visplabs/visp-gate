@@ -7,7 +7,27 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
+### Upgrade
+
+- Migrations 0015 to 0017 run at startup, and there is no way back: once
+  they are applied, a node of 0.3.0 or before that restarts refuses to
+  start. Take a backup of the metadata database first, finish the rolling
+  upgrade rather than restart old nodes, and do not upgrade while a backup
+  or another long transaction uses `query_history` or writes to `users`. See
+  "Upgrading to history kinds" in [DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- The History CSV has new columns and another order, and its `status` is in
+  words (`Completed`, not `ok`). A script that reads it should find columns
+  by name. `execution_kind`, `approval_id` and the other columns of 0.3.0
+  keep their names.
+
 ### Added
+
+- `GET /approvals` takes several statuses separated by commas
+  (`status=approved,executing`), and its `counts` also has `executing` and
+  `done` (ran, failed, rejected, withdrawn or expired). One status works as
+  before.
 
 - A failed statement's 502 `upstream` answer says why in a stable word,
   `details.reason`: `database`, `lock_timeout` (it waited for a lock until
@@ -75,10 +95,10 @@ change the API and storage schema; migrations run automatically at startup.
   a filter in its address, the filters show as before. The choice is made
   once, when the list has loaded, and does not change while the page stays
   open.
-- On a phone (600px and narrower) History and the audit log show each row
-  as a card: the query or the action first, then each value under the name
-  of its column. Nothing scrolls sideways, and a screen reader still reads a
-  table with its headers. Wider screens are unchanged.
+- At 900px and narrower History and the audit log show each row as a card:
+  the query or the action first, then each value under the name of its
+  column. Nothing scrolls sideways, and a screen reader still reads a table
+  with its headers. Wider screens are unchanged.
 - The docs in the console show their pictures (the demo guide's overview and
   Connect an agent screens), no wider than the text. The user menu has
   _Documentation_, a list of every document (`/help`), and the command
@@ -193,6 +213,11 @@ change the API and storage schema; migrations run automatically at startup.
   PostgreSQL notices, which a function can use to print a value, are not
   logged either, whatever `RUST_LOG` says, and the driver no longer logs the
   SQL text of target statements.
+- The date filters of History and the audit log keep covering the whole
+  record, not only the loaded rows, and now for the exact days of the
+  person's time zone.
+- The overview's counts include an approved write that you ran for someone
+  else, as History does.
 - History counts the rows a write changed, as the database reports them: an
   approved `UPDATE` of three rows was recorded with `row_count` 0.
 - History tells runs apart. Each entry has `kind`: `query`, `dry_run` (a
@@ -220,17 +245,15 @@ change the API and storage schema; migrations run automatically at startup.
 - Approvals has a Done view, with its count, for requests that ran, failed,
   or were rejected, withdrawn or expired; before, they were found only under
   All. A write that is running is listed under Approved. A link to a request
-  opens the view that holds it. Beyond the first 50 requests the list says
-  what is loaded and offers Load more, also when a search matches nothing
-  yet, and Approved reads its own requests. A count is exact once its view
-  is read to the end; a "+" marks one that may still grow. With a cluster
-  chosen, the counts and the matches in other views are that cluster's. A
+  opens the view that holds it. Each view is one list of the server, and
+  every count is the server's, of all requests that match the search and the
+  cluster, also beyond the first 50; the list then says how many are loaded
+  and offers Load more. A
   finished request shows its own outcome (Ran, Rejected, Withdrawn,
   Expired), in its header too and in an agent's session, not the guard's
   Allowed green or Blocked red. A search that matches nothing in the view
-  says how many requests match in other views and opens them; it also finds
-  the requester's email and the cluster. The note Reject asks for reads as an
-  error and goes when you move on.
+  says how many requests match in other views and opens them. The note
+  Reject asks for reads as an error and goes when you move on.
 - A link to one query in History opens its row, brings all of it into view
   (or its top, just under the top bar, when it is taller than the screen)
   and focuses it, also when Load more brings it later; it could open below
@@ -396,8 +419,7 @@ change the API and storage schema; migrations run automatically at startup.
   measured shows no latency.
 - The web console follows the server: History marks an approved write
   ("Approved write", rows "changed", who ran it and a link to the approval)
-  and a dry run, and its CSV export adds `kind`, `executed_by_email` and
-  `approval_id` as the last columns; a statement that waited for a lock
+  and a dry run, and its CSV export adds `kind` and `executed_by_email`; a statement that waited for a lock
   says another session holds the rows, and a refused login says the
   database is unavailable, read from `details.reason`; an approval that the
   lowered row limit stopped says so, and its write reads "Not run" in
@@ -411,7 +433,7 @@ change the API and storage schema; migrations run automatically at startup.
 - Approvals: the counts on the views are those of the chosen cluster,
   follow a decision made elsewhere within seconds, and move at once after
   you decide an old request; fast typing in the search (also on Clusters)
-  keeps every key; one match reads "1 of 4 matches"; an empty search offers
+  keeps every key; an empty search offers
   Clear filters; two quick closes of a request on a phone stay on
   Approvals; the last Load more keeps the focus in the list; a request
   that does not load names the browser tab so. Audit: the filter note no
@@ -489,8 +511,8 @@ change the API and storage schema; migrations run automatically at startup.
   valid", not by colour alone, and a long one wraps inside its list on a
   phone. A chosen segment, or a chosen tab in a page's tab strip (Settings,
   a cluster, Clusters, Approvals), no longer widens and moves the others,
-  also when a count loses its "+" as its view is read to its end; a count
-  that gains a digit may still move the tabs, and the console's query tabs,
+  though a count that gains a digit may still move the tabs, and the
+  console's query tabs,
   which are not bold, still move by 1 px. In a window wider than 600 px a
   page keeps room for a scroll bar, so a cluster's tabs stay put also where
   scroll bars take room. The Settings tab "Profile and preferences" is
@@ -817,7 +839,8 @@ First public release.
 - A single Rust binary with the React console embedded, a PostgreSQL metadata
   store, a distroless Docker image and a Helm chart.
 
-[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/visplabs/visp-gate/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/visplabs/visp-gate/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/visplabs/visp-gate/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/visplabs/visp-gate/compare/v0.2.2...v0.2.3
