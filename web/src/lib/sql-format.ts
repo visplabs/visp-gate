@@ -180,12 +180,22 @@ function lineBreakKept(items: Item[], k: number): 'always' | 'as typed' | '' {
   return '';
 }
 
+/** Where the run of `what` (one character) that ends `text` starts, at
+ * `from` or later. It walks back from the end: a regular expression like
+ * `/ *$/` tries again from each space of a long run that is not at the end,
+ * which can freeze the tab for seconds. */
+function endRun(text: string, what: RegExp, from = 0): number {
+  let start = text.length;
+  while (start > from && what.test(text[start - 1] ?? '')) start--;
+  return start;
+}
+
 /** One gap as Format writes it: none where none was typed; else one space,
  * or line breaks (at most a blank line) and the layout's indentation. */
 function shaped(typed: string, written: string, kept: string): string {
   if (!typed) return '';
   const lines = Math.min(written.split('\n').length - 1, 2);
-  const indent = / *$/.exec(written)?.[0] ?? '';
+  const indent = written.slice(endRun(written, / /));
   const broken = lines ? '\n'.repeat(lines) + indent : '';
   if (kept === 'always' || (kept === 'as typed' && typed.includes('\n')))
     return broken || '\n';
@@ -240,7 +250,7 @@ export function reshape(
     if (k === items.length - 1) return;
     out += shaped(gaps[k] ?? '', before[k + 1] ?? '', lineBreakKept(items, k));
   });
-  return out + (/[ \t\n\r\f\v]*$/.exec(typed.slice(lead.length))?.[0] ?? '');
+  return out + typed.slice(endRun(typed, SPACE, lead.length));
 }
 
 /**

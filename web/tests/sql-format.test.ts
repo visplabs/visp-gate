@@ -301,6 +301,40 @@ describe('E20 Format', () => {
       expect(onlyLayoutChanged(typed, written, engine)).toBe(ok);
     });
 
+  // Each took 5 seconds or more when a regular expression looked for the
+  // whitespace at the end; a walk back takes a few milliseconds.
+  const long = ' '.repeat(100_000);
+  const slow: [string, string, string][] = [
+    ['between two pieces', `SELECT${long}1`, 'SELECT 1'],
+    [
+      'after a line comment',
+      `SELECT 1 -- one${long}\n, 2`,
+      'SELECT 1 -- one\n, 2',
+    ],
+  ];
+  for (const [name, typed, expected] of slow)
+    it(`is quick on a long run of spaces ${name}`, () => {
+      const started = performance.now();
+      const out = pg(typed);
+      const took = performance.now() - started;
+      expect(out).toBe(expected);
+      expect(took).toBeLessThan(2000);
+    });
+
+  it('keeps the whitespace at the start and the end as typed', () => {
+    const gap = ' \t\r\n\f\v ';
+    expect(reshape(`${gap}SELECT  1${gap}`, 'SELECT 1', 'postgres')).toBe(
+      `${gap}SELECT 1${gap}`,
+    );
+    // A no-break space is part of a name, not whitespace.
+    expect(reshape('SELECT  1\u00a0 \t', 'SELECT 1\u00a0', 'postgres')).toBe(
+      'SELECT 1\u00a0 \t',
+    );
+    // Only whitespace: once, not twice.
+    expect(reshape(gap, '', 'postgres')).toBe(gap);
+    expect(reshape('', '', 'postgres')).toBe('');
+  });
+
   // Random SQL-looking text with random whitespace: whatever Format gives
   // back keeps every piece, and formatting it again changes nothing.
   it('keeps the invariant on random SQL, and a second Format is a no-op', () => {
