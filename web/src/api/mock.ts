@@ -573,7 +573,8 @@ export function createMockTransport({
       }
       const user = required(state.users.find((user) => user.id === id));
       // As the server: the organization never loses its last active
-      // administrator (one request cannot reach this: the caller is one).
+      // administrator who has signed in; an invited one does not count until
+      // then (one request cannot reach this: the caller is one who counts).
       const keepAnAdministrator = () => {
         if (
           user.org_role === 'admin' &&
@@ -582,7 +583,8 @@ export function createMockTransport({
             (other) =>
               other.id !== user.id &&
               other.org_role === 'admin' &&
-              !other.disabled,
+              !other.disabled &&
+              other.last_login_at !== null,
           )
         )
           fail('conflict', 'The last administrator cannot be removed.', 409);

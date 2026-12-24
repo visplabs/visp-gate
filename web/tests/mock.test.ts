@@ -505,6 +505,46 @@ describe('deleting a user who never signed in (E24)', () => {
       patch({ name: 'Alex Morgan', org_role: 'admin', disabled: false }),
     ).resolves.toMatchObject({ name: 'Alex Morgan' });
   });
+  it('as the server, one signed-in administrator can take back an invitation, and an invited one counts once they sign in', async () => {
+    const { api, user } = await setup();
+    const { items } = await api<{ items: User[] }>('/users');
+    // The seeded administrators have signed in. One of them is left.
+    const admins = items.filter((u) => u.org_role === 'admin');
+    expect(admins.map((u) => u.last_login_at)).not.toContain(null);
+    for (const other of admins.filter((u) => u.id !== user.id))
+      await api(`/users/${other.id}`, { method: 'DELETE' });
+    const invite = (email: string) =>
+      api<User>(
+        '/users',
+        post({
+          email,
+          name: 'Riley Park',
+          password: 'strong-demo-password',
+          org_role: 'admin',
+        }),
+      );
+    const patch = (id: string, body: unknown) =>
+      api(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
+    const disabled = await invite('disabled@visp.dev');
+    await api(`/users/${disabled.id}`, { method: 'DELETE' });
+    const demoted = await invite('demoted@visp.dev');
+    await patch(demoted.id, { org_role: 'member' });
+    const deleted = await invite('deleted@visp.dev');
+    await remove(api, deleted.id);
+    // Signed in, the invited administrator can be the only one.
+    const invited = await invite('riley@visp.dev');
+    await api(
+      '/auth/login',
+      post({ email: 'riley@visp.dev', password: 'strong-demo-password' }),
+    );
+    await patch(user.id, { disabled: true });
+    const after = await api<{ items: User[] }>('/users');
+    expect(
+      after.items
+        .filter((u) => u.org_role === 'admin' && !u.disabled)
+        .map((u) => u.id),
+    ).toEqual([invited.id]);
+  });
   it('as the server, a refused change to a person changes nothing', async () => {
     const { api, user } = await setup();
     const login = (password: string) =>
