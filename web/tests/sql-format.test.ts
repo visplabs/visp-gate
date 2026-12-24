@@ -321,6 +321,16 @@ describe('E20 Format', () => {
       expect(took).toBeLessThan(2000);
     });
 
+  it('is quick on a string of many lines', () => {
+    // It took 5 seconds or more when each line read all the lines before it.
+    const string = `'${'some words here\n'.repeat(30_000)}'`;
+    const started = performance.now();
+    const out = pg(`SELECT ${string}`);
+    const took = performance.now() - started;
+    expect(out === `SELECT\n  ${string}`).toBe(true);
+    expect(took).toBeLessThan(2000);
+  });
+
   it('keeps the whitespace at the start and the end as typed', () => {
     const gap = ' \t\r\n\f\v ';
     expect(reshape(`${gap}SELECT  1${gap}`, 'SELECT 1', 'postgres')).toBe(
