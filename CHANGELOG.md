@@ -524,6 +524,9 @@ change the API and storage schema; migrations run automatically at startup.
   is no filter, as "all" is for the other filters. A busy server's words get
   no full stop after a colon or an ellipsis, and only the word "wait" (not
   "awaiting") counts as advice to wait.
+- The console's Format no longer freezes the browser tab for seconds on SQL
+  with a run of tens of thousands of spaces in it. What it writes is
+  unchanged.
 
 ## [0.3.0] - 2026-12-13
 
