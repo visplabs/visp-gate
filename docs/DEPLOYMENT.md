@@ -117,6 +117,11 @@ helm upgrade --install visp-gate deploy/helm/visp-gate \
 The chart uses the published image for its version; set `image.repository`
 and `image.tag` to run your own build.
 
+Each pod may use up to 1Gi of the node's disk (`ephemeral-storage`): its
+container logs and `/tmp`, which is capped at 16Mi. Kubernetes evicts a pod
+that uses more. Raise `resources.limits.ephemeral-storage` if your nodes keep
+more than about 900 MiB of logs for each container.
+
 For AWS discovery on EKS, see [IRSA setup](DISCOVERY.md#eks-irsa).
 
 ### Request routing
