@@ -73,9 +73,11 @@ users, under an advisory lock so concurrent replicas don't race.
 
 Each release publishes an image to
 `ghcr.io/visplabs/visp-gate:<version>`, plus a Linux x86_64 binary on the
-[releases page](https://github.com/visplabs/visp-gate/releases). The image
-builds the console and the Rust binary in separate stages and runs as a
-non-root user on a distroless base.
+[releases page](https://github.com/visplabs/visp-gate/releases). The binary
+needs glibc 2.28 or newer, as in Debian 10, Ubuntu 20.04 and Red Hat
+Enterprise Linux 8 (`ldd --version` prints yours); it does not run on Alpine,
+which has musl. The image builds the console and the Rust binary in separate
+stages and runs as a non-root user on a distroless base.
 
 ```sh
 docker pull ghcr.io/visplabs/visp-gate:0.4.0
@@ -161,7 +163,7 @@ replay of writes. If the balancer cannot pin requests, use one replica
 ### Local replica check
 
 CI runs the live Playwright config separately from the mock suite. On Linux
-use Rust stable, Node 22, Helm, nginx, jq, curl, OpenSSL and PostgreSQL 14+
+use Rust, Node 22, Helm, nginx, jq, curl, OpenSSL and PostgreSQL 14+
 server and client tools. Run as a regular user with loopback ports 18190–18192
 and 55432 free.
 

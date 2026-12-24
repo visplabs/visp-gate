@@ -2,7 +2,10 @@
 
 ## Prerequisites
 
-- Rust stable (1.91.1 or newer; see `rust-toolchain.toml`)
+- Rust, best through [rustup](https://rustup.rs): it installs the version in
+  `rust-toolchain.toml`, the one CI and the releases use (without rustup,
+  1.91.1 or newer). To raise it, change `channel` in that file and fix what
+  the new clippy finds
 - Node.js 22.12 or newer and npm
 - `curl` and `jq` for the smoke tests
 - Linux x86_64 for the Docker-free database scripts below, or Docker for the
@@ -183,10 +186,11 @@ mkdir -p /tmp/demo && scripts/demo-compose.sh /tmp/demo/visp-gate-demo.yml
    date, and update the comparison links at the bottom.
 3. Commit, then tag and push: `git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0`.
 
-The `Release` workflow checks that the tag matches these versions, publishes
-the image to `ghcr.io/visplabs/visp-gate`, and creates a GitHub release
-with the changelog section, a Linux x86_64 binary and `visp-gate-demo.yml`,
-the demo in one file (`scripts/demo-compose.sh`).
+The `Release` workflow checks that the tag matches these versions and that the
+binary runs on glibc 2.28 (`scripts/check-glibc.sh`), publishes the image to
+`ghcr.io/visplabs/visp-gate`, and creates a GitHub release with the changelog
+section, a Linux x86_64 binary and `visp-gate-demo.yml`, the demo in one file
+(`scripts/demo-compose.sh`).
 
 ## Conventions
 
