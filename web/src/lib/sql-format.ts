@@ -388,10 +388,13 @@ const joinable = (nodes: Node[]) =>
     .every((line) => !line.fixed);
 function joined(nodes: Node[]): string {
   let out = '';
-  for (const line of nodes.flatMap(flatten)) {
-    if (!out) out = line.text;
-    else if (out.endsWith('(') || line.text.startsWith(')')) out += line.text;
-    else out += ` ${line.text}`;
+  // Whether `out` ends with an opening bracket. Asking the growing text
+  // itself makes the browser copy all of it again for each line.
+  let open = false;
+  for (const { text } of nodes.flatMap(flatten)) {
+    if (out && !open && !text.startsWith(')')) out += ' ';
+    out += text;
+    if (text) open = text.endsWith('(');
   }
   return out;
 }

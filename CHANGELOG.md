@@ -499,8 +499,9 @@ change the API and storage schema; migrations run automatically at startup.
   no full stop after a colon or an ellipsis, and only the word "wait" (not
   "awaiting") counts as advice to wait.
 - The console's Format no longer freezes the browser tab for seconds on SQL
-  with a run of tens of thousands of spaces in it. What it writes is
-  unchanged.
+  with a run of tens of thousands of spaces in it, or with a string, quoted
+  name, dollar-quoted body or block comment of thousands of lines. What it
+  writes is unchanged.
 
 ## [0.3.0] - 2026-12-13
 
