@@ -161,7 +161,7 @@ replay of writes. If the balancer cannot pin requests, use one replica
 ### Local replica check
 
 CI runs the live Playwright config separately from the mock suite. On Linux
-use Rust stable, Node 22, Helm, nginx, jq, curl, OpenSSL and PostgreSQL 14+
+use Rust, Node 22, Helm, nginx, jq, curl, OpenSSL and PostgreSQL 14+
 server and client tools. Run as a regular user with loopback ports 18190–18192
 and 55432 free.
 

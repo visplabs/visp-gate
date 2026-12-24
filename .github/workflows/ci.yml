@@ -28,8 +28,8 @@ jobs:
       VISP_GATE_TEST_MYSQL_PASSWORD: test-password
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: {components: 'rustfmt, clippy'}
+      - name: Install Rust (version in rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with: {cache-directories: target-server}
       - run: cargo fmt --all -- --check
@@ -98,8 +98,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with: {toolchain: stable}
+      - name: Install Rust (version in rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22', cache: npm, cache-dependency-path: web/package-lock.json}
@@ -240,8 +240,10 @@ jobs:
       VISP_GATE_TEST_MYSQL_PASSWORD: test-password
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with: {toolchain: stable, components: llvm-tools-preview}
+      - name: Install Rust (version in rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustup component add llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with: {tool: cargo-llvm-cov}

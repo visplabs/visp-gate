@@ -7,9 +7,17 @@ COPY docs/ /app/docs/
 COPY web/ ./
 RUN npm run build
 
-FROM rust:1.93-bookworm AS builder
+# The base of the rust image, without its Rust: rustup installs the one in
+# rust-toolchain.toml, so the image needs no version of its own.
+FROM buildpack-deps:bookworm AS builder
 WORKDIR /app
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+ENV PATH="/root/.cargo/bin:$PATH"
+COPY rust-toolchain.toml ./
+RUN curl --proto '=https' --tlsv1.2 --retry 5 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none \
+    && rustup toolchain install \
+    && cargo --version
+COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
 COPY --from=web /app/web/dist ./web/dist
 RUN cargo build --locked --release -p vda-server

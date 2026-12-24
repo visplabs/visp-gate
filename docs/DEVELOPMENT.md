@@ -2,7 +2,10 @@
 
 ## Prerequisites
 
-- Rust stable (1.91.1 or newer; see `rust-toolchain.toml`)
+- Rust, best through [rustup](https://rustup.rs): it installs the version in
+  `rust-toolchain.toml`, the one CI and the releases use (without rustup,
+  1.91.1 or newer). To raise it, change `channel` in that file and fix what
+  the new clippy finds
 - Node.js 22.12 or newer and npm
 - `curl` and `jq` for the smoke tests
 - Linux x86_64 for the Docker-free database scripts below, or Docker for the
