@@ -7,6 +7,13 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-25
+
+Only the Linux download changes; the gateway and the console work as in 0.4.0.
+Coming from 0.3.0 or before, first read "Upgrade" in the
+[notes of 0.4.0](https://github.com/visplabs/visp-gate/releases/tag/v0.4.0):
+its migrations cannot be undone.
+
 ### Fixed
 
 - The Linux x86_64 download starts on systems with glibc 2.28 or newer, such
@@ -855,7 +862,8 @@ First public release.
 - A single Rust binary with the React console embedded, a PostgreSQL metadata
   store, a distroless Docker image and a Helm chart.
 
-[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/visplabs/visp-gate/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/visplabs/visp-gate/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/visplabs/visp-gate/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/visplabs/visp-gate/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/visplabs/visp-gate/compare/v0.2.3...v0.2.4
