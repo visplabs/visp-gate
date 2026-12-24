@@ -735,9 +735,10 @@ database's own administration.
   Keyset pagination orders by creation time and ID descending; `limit` must be 1–100.
   `status` takes one status or more, separated by commas
   (`status=approved,executing`); any other value is 400.
-  Optional `q` searches the reason, full SQL, requester and agent names
-  case-insensitively. `counts` contains `all`, `mine`, `pending`, `approved`,
-  `executing`, `done` (`executed`, `failed`, `rejected`, `withdrawn` or `expired`) and
+  Optional `q` searches the reason, full SQL, requester name and email, agent
+  name and cluster name case-insensitively. `counts` contains `all`, `mine`,
+  `pending`, `approved`, `executing`,
+  `done` (`executed`, `failed`, `rejected`, `withdrawn` or `expired`) and
   `reviewable` for the visible cluster and search selection before tab filters.
   `reviewable=true` restricts results to pending requests by other people that
   the caller can review. It orders by highest risk, nearest expiry and ID.

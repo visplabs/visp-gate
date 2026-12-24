@@ -255,8 +255,10 @@ change the API and storage schema; migrations run automatically at startup.
   finished request shows its own outcome (Ran, Rejected, Withdrawn,
   Expired), in its header too and in an agent's session, not the guard's
   Allowed green or Blocked red. A search that matches nothing in the view
-  says how many requests match in other views and opens them. The note
-  Reject asks for reads as an error and goes when you move on.
+  says how many requests match in other views and opens them. The search
+  (`q` in `GET /approvals` too) also reads the requester's email and the
+  cluster's name. The note Reject asks for reads as an error and goes when
+  you move on.
 - A link to one query in History opens its row, brings all of it into view
   (or its top, just under the top bar, when it is taller than the screen)
   and focuses it, also when Load more brings it later; it could open below

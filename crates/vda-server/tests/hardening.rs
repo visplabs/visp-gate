@@ -12270,6 +12270,73 @@ async fn approval_lists_hold_a_whole_view_and_count_every_view() {
     }
     f.close().await;
 }
+
+/// The approvals search also reads the requester's email and the cluster's
+/// name, and never finds a request its reader may not see.
+#[tokio::test]
+async fn approval_search_reads_the_email_and_the_cluster_name() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    // The fixture's names are the emails: only the email may hold the word.
+    sqlx::query("UPDATE users SET name='Person'")
+        .execute(&f.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE clusters SET name='Harbour-Orders' WHERE id=$1")
+        .bind(f.cluster)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    let other = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO clusters SELECT (jsonb_populate_record(c,jsonb_build_object('id',$2,'name','Elsewhere'))).*
+        FROM clusters c WHERE id=$1",
+    )
+    .bind(f.cluster)
+    .bind(other)
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let wanted = f.approval("select 1", "pending").await;
+    let unrelated = f.approval("select 1", "pending").await;
+    sqlx::query("UPDATE approvals SET requester_id=$1,cluster_id=$2 WHERE id=$3")
+        .bind(f.admin)
+        .bind(other)
+        .bind(unrelated)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    // Read access to the cluster does not show another person's requests.
+    sqlx::query(
+        "INSERT INTO grants(id,user_id,scope,scope_id,level) VALUES ($1,$2,'cluster',$3,'read')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(f.recipient)
+    .bind(f.cluster)
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let reader = Fixture::session(&f.db, f.recipient).await;
+    for q in ["GRANTOR@Harden.example", "harbour-ORDERS"] {
+        let path = format!("/approvals?q={q}");
+        let (s, found) = f.request("GET", &path, &f.admin_cookie, None).await;
+        assert_eq!(s, StatusCode::OK, "{found}");
+        let items = found["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{q}: {found}");
+        assert_eq!(items[0]["id"], json!(wanted), "{q}");
+        for (count, n) in [("all", 1), ("pending", 1), ("reviewable", 1), ("mine", 0)] {
+            assert_eq!(found["counts"][count], n, "{q}: {count}");
+        }
+        let (s, hidden) = f.request("GET", &path, &reader, None).await;
+        assert_eq!(s, StatusCode::OK, "{hidden}");
+        assert_eq!(hidden["items"], json!([]), "{q}");
+        for (count, n) in hidden["counts"].as_object().unwrap() {
+            assert_eq!(n, 0, "{q}: {count}");
+        }
+    }
+    f.close().await;
+}
 #[tokio::test]
 async fn reporting_visibility_windows_and_paging() {
     let Some(f) = Fixture::new().await else {
