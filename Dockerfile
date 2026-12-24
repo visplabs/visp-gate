@@ -7,7 +7,7 @@ COPY docs/ /app/docs/
 COPY web/ ./
 RUN npm run build
 
-FROM rust:1.93-bookworm AS builder
+FROM rust:1.100-bookworm AS builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ ./crates/
