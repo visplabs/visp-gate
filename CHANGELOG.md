@@ -7,7 +7,7 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-23
+## [0.4.0] - 2026-12-24
 
 ### Upgrade
 
