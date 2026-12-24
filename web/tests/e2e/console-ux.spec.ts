@@ -66,6 +66,12 @@ test('the last submission owns its SQL, time, rows and export across edits and t
   expect((await download).suggestedFilename()).toBe(
     'previous-query-result.csv',
   );
+  // The closing menu gives focus back to its button in a timer. Wait for it:
+  // on a slow runner it takes focus from the editor, and a typed space then
+  // opens the menu again.
+  await expect(
+    page.getByRole('button', { name: 'Export previous results' }),
+  ).toBeFocused();
   await page.getByRole('textbox', { name: 'SQL editor' }).press('Control+z');
   await expect(
     page.getByRole('button', { name: 'Export', exact: true }),
