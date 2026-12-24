@@ -43,16 +43,23 @@ jobs:
         working-directory: web
       # Built in the manylinux image (AlmaLinux 8, glibc 2.28) and not on the
       # runner: a binary can need a glibc as new as the one it was built with.
-      # rustup installs the version in rust-toolchain.toml.
+      # rustup installs the version in rust-toolchain.toml. The hash is in
+      # rustup-init.sha256 beside the file; change it with the version.
       - name: Build the binary for glibc 2.28 or newer
         env:
           BUILD_IMAGE: quay.io/pypa/manylinux_2_28_x86_64:2026.12.19-1@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7
+          RUSTUP_INIT_VERSION: 1.29.4
+          RUSTUP_INIT_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
         run: |
           # The variables in quotes belong to the shell in the container.
           # shellcheck disable=SC2016
-          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$BUILD_IMAGE" bash -euo pipefail -c '
-            curl --proto "=https" --tlsv1.2 --retry 5 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
-            sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e RUSTUP_INIT_VERSION -e RUSTUP_INIT_SHA256 \
+            -v "$PWD:/src" -w /src "$BUILD_IMAGE" bash -euo pipefail -c '
+            curl --proto "=https" --tlsv1.2 --retry 5 -fsSL -o /tmp/rustup-init \
+              "https://static.rust-lang.org/rustup/archive/$RUSTUP_INIT_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+            echo "$RUSTUP_INIT_SHA256  /tmp/rustup-init" | sha256sum -c -
+            chmod +x /tmp/rustup-init
+            /tmp/rustup-init -y --profile minimal --default-toolchain none
             export PATH="$HOME/.cargo/bin:$PATH"
             rustup toolchain install
             cargo build --locked --release -p vda-server'
