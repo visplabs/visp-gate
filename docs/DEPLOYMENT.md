@@ -73,9 +73,11 @@ users, under an advisory lock so concurrent replicas don't race.
 
 Each release publishes an image to
 `ghcr.io/visplabs/visp-gate:<version>`, plus a Linux x86_64 binary on the
-[releases page](https://github.com/visplabs/visp-gate/releases). The image
-builds the console and the Rust binary in separate stages and runs as a
-non-root user on a distroless base.
+[releases page](https://github.com/visplabs/visp-gate/releases). The binary
+needs glibc 2.28 or newer, as in Debian 10, Ubuntu 20.04 and Red Hat
+Enterprise Linux 8 (`ldd --version` prints yours); it does not run on Alpine,
+which has musl. The image builds the console and the Rust binary in separate
+stages and runs as a non-root user on a distroless base.
 
 ```sh
 docker pull ghcr.io/visplabs/visp-gate:0.4.0

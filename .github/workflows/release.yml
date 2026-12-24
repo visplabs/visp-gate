@@ -41,8 +41,23 @@ jobs:
         with: {node-version: '22', cache: npm, cache-dependency-path: web/package-lock.json}
       - run: npm ci && npm run build
         working-directory: web
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --locked --release -p vda-server
+      # Built in the manylinux image (AlmaLinux 8, glibc 2.28) and not on the
+      # runner: a binary can need a glibc as new as the one it was built with.
+      # rustup installs the version in rust-toolchain.toml.
+      - name: Build the binary for glibc 2.28 or newer
+        env:
+          BUILD_IMAGE: quay.io/pypa/manylinux_2_28_x86_64:2026.12.19-1@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7
+        run: |
+          # The variables in quotes belong to the shell in the container.
+          # shellcheck disable=SC2016
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$BUILD_IMAGE" bash -euo pipefail -c '
+            curl --proto "=https" --tlsv1.2 --retry 5 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rustup toolchain install
+            cargo build --locked --release -p vda-server'
+      - name: Check that the binary runs on glibc 2.28
+        run: bash scripts/check-glibc.sh target/release/visp-gate
       - name: Package
         run: |
           name="visp-gate-${{ needs.check.outputs.version }}-x86_64-linux-gnu"
@@ -56,7 +71,9 @@ jobs:
           path: visp-gate-*.tar.gz*
 
   image:
-    needs: check
+    # Waits for the binary's glibc check, so that a failed check publishes
+    # nothing.
+    needs: [check, binary]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -7,6 +7,13 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Linux x86_64 download starts on systems with glibc 2.28 or newer, such
+  as Debian 10, Ubuntu 20.04 and Red Hat Enterprise Linux 8. Until now it
+  needed glibc 2.39 and stopped at start on anything older, Ubuntu 22.04 and
+  Debian 12 included. The Docker image was not affected.
+
 ## [0.4.0] - 2026-12-24
 
 ### Upgrade
