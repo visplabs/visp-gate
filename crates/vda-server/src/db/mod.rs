@@ -77,82 +77,6 @@ pub fn migration_failure(error: &sqlx::migrate::MigrateError) -> (Option<i64>, S
         _ => (None, "the metadata migrations could not run".into()),
     }
 }
-
-#[cfg(test)]
-mod migration_failure_tests {
-    use super::migration_failure;
-    use sqlx::migrate::MigrateError;
-
-    /// A database error with only a SQLSTATE, as PostgreSQL gives it.
-    #[derive(Debug)]
-    struct Coded(&'static str);
-    impl std::fmt::Display for Coded {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "error {}", self.0)
-        }
-    }
-    impl std::error::Error for Coded {}
-    impl sqlx::error::DatabaseError for Coded {
-        fn message(&self) -> &str {
-            "error"
-        }
-        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
-            Some(self.0.into())
-        }
-        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
-            self
-        }
-        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
-            self
-        }
-        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
-            self
-        }
-        fn kind(&self) -> sqlx::error::ErrorKind {
-            sqlx::error::ErrorKind::Other
-        }
-    }
-    fn failed(code: &'static str, version: i64) -> MigrateError {
-        MigrateError::ExecuteMigration(sqlx::Error::Database(Box::new(Coded(code))), version)
-    }
-
-    #[test]
-    fn a_lock_timeout_names_the_tables_that_the_migration_waits_for() {
-        let (migration, hint) = migration_failure(&failed("55P03", 15));
-        assert_eq!(migration, Some(15));
-        assert!(
-            hint.contains("uses query_history, or writes to users"),
-            "{hint}"
-        );
-        assert!(
-            hint.contains("Nothing of migration 15 was changed"),
-            "{hint}"
-        );
-        assert!(hint.contains("Upgrading to history kinds"), "{hint}");
-        let (_, hint) = migration_failure(&failed("55P03", 17));
-        assert!(hint.contains("writes to query_history"), "{hint}");
-        assert!(!hint.contains("users"), "{hint}");
-        let (_, hint) = migration_failure(&failed("55P03", 9));
-        assert!(hint.contains("a table that it changes"), "{hint}");
-    }
-
-    #[test]
-    fn any_other_failure_gets_no_lock_hint() {
-        for error in [
-            failed("42501", 14),
-            MigrateError::ExecuteMigration(sqlx::Error::Protocol("closed".into()), 14),
-        ] {
-            let (migration, hint) = migration_failure(&error);
-            assert_eq!(migration, Some(14), "{error}");
-            assert!(!hint.contains("lock"), "{hint}");
-            assert!(hint.contains("Nothing of it was changed"), "{hint}");
-        }
-        // A migration that was changed after it was applied: not a lock.
-        let (migration, hint) = migration_failure(&MigrateError::VersionMismatch(14));
-        assert_eq!(migration, None);
-        assert!(!hint.contains("lock"), "{hint}");
-    }
-}
 /// Retrieve a public user representation.
 pub async fn user(pool: &sqlx::PgPool, id: Uuid) -> Result<crate::auth::User, ApiError> {
     Ok(sqlx::query_as(
@@ -230,4 +154,80 @@ pub fn page(mut rows: Vec<serde_json::Value>, limit: i64) -> Result<serde_json::
         None
     };
     Ok(serde_json::json!({"items":rows,"next_cursor":next}))
+}
+
+#[cfg(test)]
+mod migration_failure_tests {
+    use super::migration_failure;
+    use sqlx::migrate::MigrateError;
+
+    /// A database error with only a SQLSTATE, as PostgreSQL gives it.
+    #[derive(Debug)]
+    struct Coded(&'static str);
+    impl std::fmt::Display for Coded {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "error {}", self.0)
+        }
+    }
+    impl std::error::Error for Coded {}
+    impl sqlx::error::DatabaseError for Coded {
+        fn message(&self) -> &str {
+            "error"
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+    fn failed(code: &'static str, version: i64) -> MigrateError {
+        MigrateError::ExecuteMigration(sqlx::Error::Database(Box::new(Coded(code))), version)
+    }
+
+    #[test]
+    fn a_lock_timeout_names_the_tables_that_the_migration_waits_for() {
+        let (migration, hint) = migration_failure(&failed("55P03", 15));
+        assert_eq!(migration, Some(15));
+        assert!(
+            hint.contains("uses query_history, or writes to users"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains("Nothing of migration 15 was changed"),
+            "{hint}"
+        );
+        assert!(hint.contains("Upgrading to history kinds"), "{hint}");
+        let (_, hint) = migration_failure(&failed("55P03", 17));
+        assert!(hint.contains("writes to query_history"), "{hint}");
+        assert!(!hint.contains("users"), "{hint}");
+        let (_, hint) = migration_failure(&failed("55P03", 9));
+        assert!(hint.contains("a table that it changes"), "{hint}");
+    }
+
+    #[test]
+    fn any_other_failure_gets_no_lock_hint() {
+        for error in [
+            failed("42501", 14),
+            MigrateError::ExecuteMigration(sqlx::Error::Protocol("closed".into()), 14),
+        ] {
+            let (migration, hint) = migration_failure(&error);
+            assert_eq!(migration, Some(14), "{error}");
+            assert!(!hint.contains("lock"), "{hint}");
+            assert!(hint.contains("Nothing of it was changed"), "{hint}");
+        }
+        // A migration that was changed after it was applied: not a lock.
+        let (migration, hint) = migration_failure(&MigrateError::VersionMismatch(14));
+        assert_eq!(migration, None);
+        assert!(!hint.contains("lock"), "{hint}");
+    }
 }
