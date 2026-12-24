@@ -221,16 +221,16 @@ change the API and storage schema; migrations run automatically at startup.
   or were rejected, withdrawn or expired; before, they were found only under
   All. A write that is running is listed under Approved. A link to a request
   opens the view that holds it. Beyond the first 50 requests the list says
-  what is loaded and offers Load more, also when a search matches nothing
-  yet, and Approved reads its own requests. A count is exact once its view
-  is read to the end; a "+" marks one that may still grow. With a cluster
+  what is loaded and offers Load more. The counts come from the server, so
+  they are exact before the list is read to its end. With a cluster
   chosen, the counts and the matches in other views are that cluster's. A
   finished request shows its own outcome (Ran, Rejected, Withdrawn,
   Expired), in its header too and in an agent's session, not the guard's
   Allowed green or Blocked red. A search that matches nothing in the view
-  says how many requests match in other views and opens them; it also finds
-  the requester's email and the cluster. The note Reject asks for reads as an
-  error and goes when you move on.
+  says how many requests match in other views and opens them. The search
+  (`q` in `GET /approvals` too) also reads the requester's email and the
+  cluster's name. The note Reject asks for reads as an error and goes when
+  you move on.
 - A link to one query in History opens its row, brings all of it into view
   (or its top, just under the top bar, when it is taller than the screen)
   and focuses it, also when Load more brings it later; it could open below
@@ -488,9 +488,8 @@ change the API and storage schema; migrations run automatically at startup.
   A CIDR or pattern that is not valid is marked by a sign and the words "not
   valid", not by colour alone, and a long one wraps inside its list on a
   phone. A chosen segment, or a chosen tab in a page's tab strip (Settings,
-  a cluster, Clusters, Approvals), no longer widens and moves the others,
-  also when a count loses its "+" as its view is read to its end; a count
-  that gains a digit may still move the tabs, and the console's query tabs,
+  a cluster, Clusters, Approvals), no longer widens and moves the others;
+  a count that gains a digit may still move the tabs, and the console's query tabs,
   which are not bold, still move by 1 px. In a window wider than 600 px a
   page keeps room for a scroll bar, so a cluster's tabs stay put also where
   scroll bars take room. The Settings tab "Profile and preferences" is
