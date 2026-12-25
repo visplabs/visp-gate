@@ -7,6 +7,15 @@ change the API and storage schema; migrations run automatically at startup.
 
 ## [Unreleased]
 
+### Changed
+
+- The Helm chart limits how much of a node's disk one pod may use:
+  `ephemeral-storage` is 128Mi requested and 1Gi at most. It counts the pod's
+  `/tmp`, capped at 16Mi as before, and its container logs. Kubernetes evicts
+  a pod that goes over the limit. If your nodes keep more than about 900 MiB
+  of logs for each container, raise
+  `resources.limits.ephemeral-storage`.
+
 ## [0.4.1] - 2026-12-25
 
 Only the Linux download changes; the gateway and the console work as in 0.4.0.

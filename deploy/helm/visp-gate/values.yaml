@@ -33,9 +33,12 @@ config:
   # this value, for agents that page large results.
   heldResultsMaxBytes: 268435456
   heldResultsAgentMaxBytes: 67108864
+# ephemeral-storage counts the pod's /tmp (16Mi at most) and its container
+# logs. Kubernetes evicts a pod that goes over the limit: raise it on nodes
+# that keep more than about 900 MiB of logs for each container.
 resources:
-  requests: {cpu: 100m, memory: 128Mi}
-  limits: {cpu: '2', memory: 512Mi}
+  requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 128Mi}
+  limits: {cpu: '2', memory: 512Mi, ephemeral-storage: 1Gi}
 service:
   port: 8080
   # Direct Service clients with stable source addresses. Use None to disable.
