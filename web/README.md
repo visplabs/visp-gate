@@ -8,7 +8,7 @@ The React 19 + TypeScript console for visp-gate. It talks to the server's
 
 ## Develop
 
-Node.js 22.12 or newer:
+Node.js 22.13 or newer:
 
 ```sh
 npm ci
