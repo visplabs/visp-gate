@@ -22,6 +22,8 @@ change the API and storage schema; migrations run automatically at startup.
   search button, the user menu, an agent's name, a row in Approvals, a date
   range and some others had a name for assistive technology that left those
   words out. A screen reader now hears every word of an Approvals row.
+- Console: a click on the title of a list of values, such as "Masked
+  columns" in a cluster's policy, no longer removes its first value.
 
 ## [0.4.1] - 2026-12-25
 

@@ -2711,6 +2711,22 @@ for (const [width, height, theme] of [
     }
   });
 
+test('D26: a click on the words over a list removes nothing from it', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  const masked = page.getByRole('group', {
+    name: 'Masked columns',
+    exact: true,
+  });
+  const remove = masked.getByRole('button', { name: /^Remove / });
+  await expect(remove).toHaveCount(3);
+  await page.getByText('Masked columns', { exact: true }).click();
+  await expect(remove).toHaveCount(3);
+  await expect(page.locator('.save-bar')).toHaveCount(0);
+});
+
 test('D26: a list of patterns the server would refuse says why', async ({
   page,
 }) => {

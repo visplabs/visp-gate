@@ -1059,8 +1059,9 @@ export function Field({
   label: string;
   children: ReactNode;
   hint?: string;
-  /** Set for button groups (segmented controls): a <label> would name and
-   * click-activate the first button instead of labelling the group. */
+  /** Set for groups of buttons (segmented controls, chips): a <label>
+   * would name and click-activate the first button instead of labelling the
+   * group. */
   group?: boolean;
 }) {
   const id = useId();
@@ -1102,8 +1103,10 @@ export function ChipInput({
   describedBy?: string;
 }) {
   return (
-    <Field label={label} hint={help}>
-      <div className="chips">
+    // A group: a click on a <label> would press its first button, which
+    // removes a value.
+    <Field label={label} hint={help} group>
+      <div className="chips" role="group" aria-label={label}>
         {value.map((chip, i) => {
           const wrong = !!validate && !validate(chip);
           return (
