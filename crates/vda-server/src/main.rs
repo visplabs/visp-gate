@@ -23,30 +23,66 @@ async fn main() -> anyhow::Result<()> {
         )?;
         return Ok(());
     }
-    let filter =
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    if cli.config.log_format == "json" {
-        tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .json()
-            .init();
-    } else {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
+    {
+        use tracing_subscriber::util::SubscriberInitExt;
+        vda_server::config::logger(
+            cli.config.log_format == "json",
+            std::env::var("RUST_LOG").ok().as_deref(),
+            std::io::stdout,
+        )
+        .init();
     }
     cli.config.validate()?;
     let master = cli
         .config
         .master_key
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("VDA_MASTER_KEY is required"))?;
+        .ok_or_else(|| anyhow::anyhow!("VISP_GATE_MASTER_KEY is required"))?;
     let crypto = Crypto::from_base64(master.expose_secret())?;
     let url = cli
         .config
         .database_url
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("VDA_DATABASE_URL is required"))?;
+        .ok_or_else(|| anyhow::anyhow!("VISP_GATE_DATABASE_URL is required"))?;
+    // Checking the audit chain reads only: no pool, no migration.
+    if let Some(Command::VerifyAudit {
+        expect_position,
+        expect_hash,
+        expect_key_id,
+    }) = &cli.command
+    {
+        let expect = expect_position
+            .zip(expect_hash.clone())
+            .map(|(position, hash)| vda_core::chain::Checkpoint {
+                position,
+                hash: hash.trim().to_lowercase(),
+                key_id: expect_key_id
+                    .as_ref()
+                    .map(|key_id| key_id.trim().to_lowercase()),
+            });
+        let code = vda_server::audit_chain::verify_offline(
+            url.expose_secret(),
+            &crypto,
+            expect,
+            &mut std::io::stdout(),
+        )
+        .await?;
+        std::process::exit(code);
+    }
     let db = vda_server::db::connect(url.expose_secret(), cli.config.metadata_pool_size).await?;
-    vda_server::db::migrate(&db).await?;
+    if let Err(error) = vda_server::db::migrate(&db).await {
+        // With what an operator needs: which migration, why, and that a
+        // restart retries. On stderr always, as every other fatal startup
+        // error, whatever RUST_LOG says and wherever stdout goes; and in the
+        // log too when the log takes it, so that JSON logging sees it.
+        let (migration, hint) = vda_server::db::migration_failure(&error);
+        let _ = writeln!(
+            std::io::stderr(),
+            "Error: metadata migration failed: {error}\n{hint}"
+        );
+        tracing::error!(migration, %error, hint, "metadata migration failed");
+        std::process::exit(1);
+    }
     match cli.command.unwrap_or(Command::Serve) {
         Command::Migrate => {
             tracing::info!("metadata migrations applied");
@@ -98,7 +134,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Serve => serve(db, cli.config, crypto).await,
-        Command::GenKey => Ok(()),
+        Command::GenKey | Command::VerifyAudit { .. } => Ok(()),
     }
 }
 async fn serve(
@@ -107,7 +143,9 @@ async fn serve(
     crypto: Crypto,
 ) -> anyhow::Result<()> {
     if !config.cookie_secure {
-        tracing::warn!("VDA_COOKIE_SECURE=false: session cookies may be sent over plaintext HTTP");
+        tracing::warn!(
+            "VISP_GATE_COOKIE_SECURE=false: session cookies may be sent over plaintext HTTP"
+        );
     }
     let prometheus = vda_server::metrics::install()?;
     let bind = config.bind;
@@ -115,6 +153,8 @@ async fn serve(
     vda_server::auth::bootstrap(&state).await?;
     let discovery_scheduler = tokio::spawn(vda_server::discovery::scheduler(state.clone()));
     let scheduler = tokio::spawn(vda_server::health::scheduler(state.clone()));
+    let notices = tokio::spawn(vda_server::notices::worker::worker(state.clone()));
+    let audit_chain = tokio::spawn(vda_server::audit_chain::worker(state.clone()));
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(%bind,"gateway listening");
     let shutdown_state = state.clone();
@@ -134,9 +174,18 @@ async fn serve(
     state.stop.cancel();
     scheduler.await?;
     discovery_scheduler.await?;
+    // The notice worker gives the sends on the wire a few seconds, then ends;
+    // what it did not send stays in the outbox for the next start.
+    notices.await?;
     // All HTTP handlers have drained; close the sender side through receiver.close.
     // Let bounded queued events finish before closing metadata storage.
     writer.await?;
+    // The record of agent steps drains its own queue the same way.
+    state.steps.finish().await;
+    // The sealer stopped with the other workers. Seal what the drain wrote,
+    // as far as it can be sealed, and leave the head in the log.
+    audit_chain.await?;
+    vda_server::audit_chain::finish(&state).await;
     state.core.pools.close().await;
     state.db.close().await;
     result?;

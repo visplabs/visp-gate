@@ -1,6 +1,6 @@
 {
-  "name": "visp-db-access-web",
-  "version": "0.1.0",
+  "name": "visp-gate-web",
+  "version": "0.4.1",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -14,9 +14,11 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "audit:dev": "node scripts/audit-dev.mjs",
     "audit:ui": "node scripts/ui-audit.mjs after",
     "audit:states": "node scripts/ui-state-audit.mjs after",
-    "screenshots:readme": "node scripts/readme-screenshots.mjs"
+    "screenshots:readme": "node scripts/readme-screenshots.mjs",
+    "screenshots:hero": "node scripts/readme-screenshots.mjs --gif"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",

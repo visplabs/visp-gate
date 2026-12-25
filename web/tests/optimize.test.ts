@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { expandStar, quoteIdent, withClientFixes } from '../src/lib/optimize';
+import { expandStar, withClientFixes } from '../src/lib/optimize';
+import { quoteName } from '../src/lib/workspace';
 import { analyzeDemo } from '../src/api/mock-guard';
 import { defaultPolicy } from '../src/api/fixtures';
 import type { Analysis, SchemaTree } from '../src/api/types';
@@ -57,22 +58,24 @@ const analysis = (table: string, sql = 'SELECT * FROM t'): Analysis => ({
 });
 
 describe('query optimization fixes', () => {
-  it('quotes only identifiers that need it', () => {
-    expect(quoteIdent('email', 'postgres')).toBe('email');
-    expect(quoteIdent('order', 'postgres')).toBe('"order"');
-    expect(quoteIdent('Created At', 'mysql')).toBe('`Created At`');
-    expect(quoteIdent('a"b', 'postgres')).toBe('"a""b"');
+  it('always quotes a name, as the starter query does', () => {
+    expect(quoteName('email', 'postgres')).toBe('"email"');
+    expect(quoteName('order', 'postgres')).toBe('"order"');
+    // Reserved since MySQL 8.0: a list of reserved words would drift.
+    expect(quoteName('groups', 'mysql')).toBe('`groups`');
+    expect(quoteName('Created At', 'mysql')).toBe('`Created At`');
+    expect(quoteName('a"b', 'postgres')).toBe('"a""b"');
   });
   it('expands SELECT * for a single known table and keeps the rest verbatim', () => {
     const sql = 'select *\nFROM public.users -- recent\nWHERE id > 5';
     expect(
       expandStar(sql, analysis('public.users', sql), schema, 'postgres'),
     ).toBe(
-      'select id, email, "order", "Created At"\nFROM public.users -- recent\nWHERE id > 5',
+      'select "id", "email", "order", "Created At"\nFROM public.users -- recent\nWHERE id > 5',
     );
     expect(
       expandStar('SELECT * FROM users', analysis('users'), schema, 'mysql'),
-    ).toBe('SELECT id, email, `order`, `Created At` FROM users');
+    ).toBe('SELECT `id`, `email`, `order`, `Created At` FROM users');
   });
   it('declines when the table is unknown or ambiguous, or the star is not leading', () => {
     expect(

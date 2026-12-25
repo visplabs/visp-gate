@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { createMockTransport } from '../src/api/mock';
 import type {
   Analysis,
+  HistoryEntry,
+  Page,
   Approval,
   Cluster,
   QueryResult,
@@ -63,7 +65,9 @@ describe('demo API safety and lifecycle', () => {
     ).rejects.toMatchObject({ status: 403 });
   });
   it('allows another admin to approve, executes once, and retains the result', async () => {
-    const { api, cluster } = await setup();
+    const { api } = await setup();
+    const clusters = await api<{ items: Cluster[] }>('/clusters');
+    const cluster = clusters.items.find((c) => c.name === 'checkout-staging')!;
     const approval = await api<Approval>(
       '/approvals',
       post({
@@ -80,19 +84,36 @@ describe('demo API safety and lifecycle', () => {
     expect(
       await api<Approval>(`/approvals/${approval.id}/execute`, post({})),
     ).toMatchObject({ status: 'executed', result: { affected_rows: 1 } });
+    const history = await api<Page<HistoryEntry>>('/history');
+    expect(
+      history.items
+        .filter((row) => row.approval_id === approval.id)
+        .map((row) => row.execution_kind)
+        .sort(),
+    ).toEqual(['execution', 'preview']);
     await expect(
       api(`/approvals/${approval.id}/execute`, post({})),
     ).rejects.toMatchObject({ status: 409 });
   });
   it('cancels by client-generated query id and records blocked history', async () => {
     const { api, cluster } = await setup();
+    const before = await api<{ ok_24h: number }>('/overview');
     const query_id = crypto.randomUUID();
     const pending = api<QueryResult>(
       `/clusters/${cluster.id}/query`,
       post({ sql: 'SELECT * FROM users', query_id }),
     );
     await api(`/queries/${query_id}/cancel`, post({}));
-    await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+    // As the gateway answers a cancelled query.
+    await expect(pending).rejects.toMatchObject({
+      code: 'upstream',
+      status: 502,
+      message: 'Query cancelled',
+    });
+    expect(await api('/overview')).toMatchObject({
+      ok_24h: before.ok_24h,
+      cancelled_24h: 1,
+    });
     await expect(
       api(`/clusters/${cluster.id}/query`, post({ sql: 'DELETE FROM users' })),
     ).rejects.toMatchObject({ code: 'query_denied' });
@@ -100,6 +121,84 @@ describe('demo API safety and lifecycle', () => {
       '/history?status=blocked',
     );
     expect(history.items.some((row) => row.status === 'blocked')).toBe(true);
+  });
+  it('scopes member totals and review queues to the corresponding lists', async () => {
+    const { api } = await setup();
+    const { user } = await api<{ user: User }>(
+      '/auth/login',
+      post({ email: 'member@visp.dev', password: 'demo-password' }),
+    );
+    const rows = await api<Page<HistoryEntry>>('/history?window=24h&limit=200');
+    expect(rows.items.every((row) => row.user_id === user.id)).toBe(true);
+    const pending = await api<Page<Approval>>('/approvals?status=pending');
+    expect(await api('/overview')).toMatchObject({
+      queries_24h: rows.items.length,
+      ok_24h: rows.items.filter((row) => row.status === 'ok').length,
+      pending_approvals: pending.items.length,
+    });
+    expect(await api('/approvals?reviewable=true')).toMatchObject({
+      items: [],
+      counts: { reviewable: 0 },
+    });
+  });
+  it('counts an approved write a member ran for someone else as History lists it', async () => {
+    const { api } = await setup();
+    const signIn = (email: string) =>
+      api<{ user: User }>(
+        '/auth/login',
+        post({ email, password: 'demo-password' }),
+      );
+    const { user: member } = await signIn('member@visp.dev');
+    await signIn('admin@visp.dev');
+    const clusters = await api<Page<Cluster>>('/clusters');
+    const cluster = clusters.items.find((c) => c.name === 'checkout-staging')!;
+    const grant = await api<{ id: string }>(
+      '/grants',
+      post({
+        user_id: member.id,
+        scope: 'cluster',
+        scope_id: cluster.id,
+        level: 'admin',
+      }),
+    );
+    const approval = await api<Approval>(
+      '/approvals',
+      post({
+        cluster_id: cluster.id,
+        sql: "UPDATE users SET name = 'x' WHERE id = 1",
+        reason: 'Fix name',
+      }),
+    );
+    // The member's last day: the Overview's numbers against History's rows.
+    const lastDay = async () => {
+      const { items } = await api<Page<HistoryEntry>>(
+        '/history?window=24h&limit=200',
+      );
+      expect(await api('/overview')).toMatchObject({
+        queries_24h: items.length,
+        ok_24h: items.filter((row) => row.status === 'ok').length,
+        recent_queries: items.slice(0, 10),
+      });
+      return {
+        count: items.length,
+        ran: items.filter((row) => row.approval_id === approval.id),
+      };
+    };
+    await signIn('member@visp.dev');
+    const before = await lastDay();
+    expect(before.ran).toEqual([]);
+    await api(`/approvals/${approval.id}/approve`, post({ note: 'Reviewed' }));
+    await api(`/approvals/${approval.id}/execute`, post({}));
+    const after = await lastDay();
+    expect(after.count).toBe(before.count + 1);
+    expect(after.ran).toMatchObject([
+      { kind: 'approved_write', executed_by: member.id, status: 'ok' },
+    ]);
+    // Without the grant the write is someone else's again.
+    await signIn('admin@visp.dev');
+    await api(`/grants/${grant.id}`, { method: 'DELETE' });
+    await signIn('member@visp.dev');
+    expect(await lastDay()).toEqual(before);
   });
   it('does not expose connection passwords and prevents deleting a populated project', async () => {
     const { api, cluster } = await setup();
@@ -249,5 +348,245 @@ describe('hardened administration and approval contract', () => {
     await expect(
       api('/projects', post({ name: 'bad\u0000', description: '' })),
     ).rejects.toMatchObject({ code: 'validation' });
+  });
+});
+describe('deleting a user who never signed in (E24)', () => {
+  const remove = (api: ReturnType<typeof createMockTransport>, id: string) =>
+    api(`/users/${id}?permanent=true`, { method: 'DELETE' });
+  it('removes an invited account and its grants, and records who it was', async () => {
+    const { api } = await setup();
+    const invited = await api<User>(
+      '/users',
+      post({
+        email: 'riley@visp.dev',
+        name: 'Riley Park',
+        password: 'strong-demo-password',
+        org_role: 'member',
+      }),
+    );
+    expect(invited.last_login_at).toBeNull();
+    const project = await api<{ id: string }>(
+      '/projects',
+      post({ name: 'Riley project', description: '' }),
+    );
+    await api(
+      '/grants',
+      post({
+        user_id: invited.id,
+        scope: 'project',
+        scope_id: project.id,
+        level: 'read',
+      }),
+    );
+    const grantsOf = async () =>
+      (await api<{ items: unknown[] }>(`/grants?user_id=${invited.id}`)).items;
+    expect(await grantsOf()).toHaveLength(1);
+    await remove(api, invited.id);
+    const { items } = await api<{ items: User[] }>('/users');
+    expect(items.some((user) => user.id === invited.id)).toBe(false);
+    expect(await grantsOf()).toEqual([]);
+    const audit = await api<{
+      items: { action: string; target_id: string; details: unknown }[];
+    }>('/audit?action=user.delete');
+    expect(audit.items).toEqual([
+      expect.objectContaining({
+        target_id: invited.id,
+        details: expect.objectContaining({
+          email: 'riley@visp.dev',
+          grants_removed: 1,
+        }),
+      }),
+    ]);
+    await expect(remove(api, invited.id)).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+  it('refuses a signed-in account and your own, and keeps DELETE without the flag a disable', async () => {
+    const { api, user } = await setup();
+    const { items } = await api<{ items: User[] }>('/users');
+    const member = items.find((u) => u.email === 'member@visp.dev')!;
+    await expect(remove(api, member.id)).rejects.toMatchObject({
+      status: 409,
+      code: 'conflict',
+    });
+    await expect(remove(api, user.id)).rejects.toMatchObject({
+      status: 400,
+    });
+    await api(`/users/${member.id}`, { method: 'DELETE' });
+    const after = await api<{ items: User[] }>('/users');
+    expect(after.items.find((u) => u.id === member.id)?.disabled).toBe(true);
+    // As the server, the event records the email.
+    const disabled = await api<{
+      items: { target_id: string; details: unknown }[];
+    }>('/audit?action=user.disable');
+    expect(disabled.items).toEqual([
+      expect.objectContaining({
+        target_id: member.id,
+        details: { email: 'member@visp.dev' },
+      }),
+    ]);
+  });
+  it('reads the flag as the server does: true or false, once, and nothing else', async () => {
+    const { api } = await setup();
+    let n = 0;
+    const invite = () =>
+      api<User>(
+        '/users',
+        post({
+          email: `flag${++n}@visp.dev`,
+          name: `Flag ${n}`,
+          password: 'strong-demo-password',
+          org_role: 'member',
+        }),
+      );
+    const stateOf = async (id: string) => {
+      const { items } = await api<{ items: User[] }>('/users');
+      const user = items.find((user) => user.id === id);
+      return !user ? 'gone' : user.disabled ? 'disabled' : 'active';
+    };
+    // The table from the server (crates/vda-server/src/admin.rs DeleteUser).
+    const table: [string, 'gone' | 'disabled' | 400][] = [
+      ['', 'disabled'],
+      ['?permanent=true', 'gone'],
+      ['?permanent=%74rue', 'gone'],
+      ['?permanent=false', 'disabled'],
+      ['?permanent=1', 400],
+      ['?permanent=TRUE', 400],
+      ['?permanent=True', 400],
+      ['?permanent=yes', 400],
+      ['?permanent=maybe', 400],
+      ['?permanent=', 400],
+      ['?permanent', 400],
+      ['?permanent=true%20', 400],
+      ['?permanent=true&permanent=false', 400],
+      ['?permanent=false&permanent=true', 400],
+      ['?permanent=true&permanent=true', 400],
+      ['?Permanent=true', 400],
+      ['?permanent[]=true', 400],
+      ['?permanent=true&x=1', 400],
+      ['?x=1', 400],
+    ];
+    for (const [query, expected] of table) {
+      const user = await invite();
+      const answer = api(`/users/${user.id}${query}`, { method: 'DELETE' });
+      if (expected === 400) {
+        await expect(answer, query).rejects.toMatchObject({
+          status: 400,
+          code: 'validation',
+          message: 'Invalid query parameters',
+        });
+        expect(await stateOf(user.id), query).toBe('active');
+      } else {
+        await answer;
+        expect(await stateOf(user.id), query).toBe(expected);
+      }
+    }
+  });
+  it('as the server, nobody disables or demotes their own account', async () => {
+    const { api, user } = await setup();
+    const patch = (body: unknown) =>
+      api(`/users/${user.id}`, { method: 'PATCH', body: JSON.stringify(body) });
+    for (const answer of [
+      api(`/users/${user.id}`, { method: 'DELETE' }),
+      patch({ disabled: true }),
+      patch({ org_role: 'member' }),
+    ])
+      await expect(answer).rejects.toMatchObject({
+        status: 400,
+        code: 'validation',
+      });
+    const { items } = await api<{ items: User[] }>('/users');
+    expect(items.find((u) => u.id === user.id)).toMatchObject({
+      org_role: 'admin',
+      disabled: false,
+    });
+    // Saving your own account unchanged still works.
+    await expect(
+      patch({ name: 'Alex Morgan', org_role: 'admin', disabled: false }),
+    ).resolves.toMatchObject({ name: 'Alex Morgan' });
+  });
+  it('as the server, one signed-in administrator can take back an invitation, and an invited one counts once they sign in', async () => {
+    const { api, user } = await setup();
+    const { items } = await api<{ items: User[] }>('/users');
+    // The seeded administrators have signed in. One of them is left.
+    const admins = items.filter((u) => u.org_role === 'admin');
+    expect(admins.map((u) => u.last_login_at)).not.toContain(null);
+    for (const other of admins.filter((u) => u.id !== user.id))
+      await api(`/users/${other.id}`, { method: 'DELETE' });
+    const invite = (email: string) =>
+      api<User>(
+        '/users',
+        post({
+          email,
+          name: 'Riley Park',
+          password: 'strong-demo-password',
+          org_role: 'admin',
+        }),
+      );
+    const patch = (id: string, body: unknown) =>
+      api(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
+    const disabled = await invite('disabled@visp.dev');
+    await api(`/users/${disabled.id}`, { method: 'DELETE' });
+    const demoted = await invite('demoted@visp.dev');
+    await patch(demoted.id, { org_role: 'member' });
+    const deleted = await invite('deleted@visp.dev');
+    await remove(api, deleted.id);
+    // Signed in, the invited administrator can be the only one.
+    const invited = await invite('riley@visp.dev');
+    await api(
+      '/auth/login',
+      post({ email: 'riley@visp.dev', password: 'strong-demo-password' }),
+    );
+    await patch(user.id, { disabled: true });
+    const after = await api<{ items: User[] }>('/users');
+    expect(
+      after.items
+        .filter((u) => u.org_role === 'admin' && !u.disabled)
+        .map((u) => u.id),
+    ).toEqual([invited.id]);
+  });
+  it('as the server, a refused change to a person changes nothing', async () => {
+    const { api, user } = await setup();
+    const login = (password: string) =>
+      api('/auth/login', post({ email: user.email, password }));
+    for (const body of [
+      { disabled: true, password: 'brand-new-password-1', name: 'Changed' },
+      { org_role: 'member', password: 'brand-new-password-2', name: 'Changed' },
+    ])
+      await expect(
+        api(`/users/${user.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        }),
+      ).rejects.toMatchObject({ status: 400, code: 'validation' });
+    for (const password of ['brand-new-password-1', 'brand-new-password-2'])
+      await expect(login(password)).rejects.toMatchObject({ status: 401 });
+    await expect(login('demo-password')).resolves.toMatchObject({
+      user: { id: user.id, name: user.name },
+    });
+  });
+  it('an account that signs in is no longer one that never did', async () => {
+    const { api } = await setup();
+    const invited = await api<User>(
+      '/users',
+      post({
+        email: 'riley@visp.dev',
+        name: 'Riley Park',
+        password: 'strong-demo-password',
+        org_role: 'member',
+      }),
+    );
+    const { user } = await api<{ user: User }>(
+      '/auth/login',
+      post({ email: 'riley@visp.dev', password: 'strong-demo-password' }),
+    );
+    expect(user.last_login_at).not.toBeNull();
+    await api(
+      '/auth/login',
+      post({ email: 'admin@visp.dev', password: 'demo-password' }),
+    );
+    await expect(remove(api, invited.id)).rejects.toMatchObject({
+      status: 409,
+    });
   });
 });

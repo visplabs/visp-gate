@@ -1,13 +1,28 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { Copy, Download, LockKeyhole, MoreHorizontal } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  History,
+  LockKeyhole,
+  MoreHorizontal,
+} from 'lucide-react';
 import type { QueryResult } from '../../api/types';
 import { useMedia } from '../../lib/media';
-import { Button, Badge, Modal, Tip } from '../../components/ui';
+import { statementLabel } from '../../lib/statement-label';
+import { Button, Badge, Duration, Modal, Tip } from '../../components/ui';
 import { presentCell, sampleWidths } from '../../lib/result-presentation';
-import { cellText, download, message } from '../../lib/utils';
+import {
+  cellText,
+  counted,
+  download,
+  latencyText,
+  message,
+} from '../../lib/utils';
 import { useToast } from '../../components/ui/toast';
+import { RelativeTime } from '../../components/ui/time';
+import { formatExact } from '../../lib/time';
 import { usePopoverLayer } from '../../lib/popover-layer';
 import {
   fetchedRows,
@@ -280,12 +295,72 @@ const ResultRow = memo(function ResultRow({
     </div>
   );
 });
+/** Which statement made the rows (its first line of SQL, whole on hover) and when
+ * it ran: one line in the results' toolbar. */
+function ResultSource({
+  statement,
+  ranAt,
+  onView,
+}: {
+  statement: string;
+  ranAt?: Date;
+  onView: () => void;
+}) {
+  const first = statementLabel(statement);
+  return (
+    <span className="results-source">
+      <span className="results-source-label">From</span>
+      <code title={statement.trim()}>{first}</code>
+      {ranAt && (
+        <span className="results-source-time">
+          <RelativeTime value={ranAt.toISOString()} />
+        </span>
+      )}
+      <button
+        type="button"
+        className="link-button results-sql"
+        onClick={onView}
+      >
+        View executed SQL
+      </button>
+    </span>
+  );
+}
+/** When the editor holds other SQL, one polite status line says the rows
+ * are from an earlier statement: said once, when that becomes true; empty
+ * (and without room) otherwise. */
+function StaleNote({ stale }: { stale: boolean }) {
+  return (
+    <p className="results-stale" role="status" aria-live="polite">
+      {stale && (
+        <>
+          <History size={14} aria-hidden="true" />
+          Results are from an earlier statement.
+          {/* On a phone the short form keeps the first rows in view. */}
+          <span className="results-stale-more">
+            {' '}
+            Run the SQL in the editor to update them.
+          </span>
+        </>
+      )}
+    </p>
+  );
+}
 /** Virtualized, keyboard-accessible interaction with the fetched result snapshot. */
 export const Results = memo(function Results({
   result,
+  statement,
+  ranAt,
+  stale = false,
 }: {
   result: QueryResult;
+  /** The SQL that made these rows, and when it was submitted. */
+  statement?: string;
+  ranAt?: Date;
+  /** The editor holds other SQL now: the rows are from an earlier statement. */
+  stale?: boolean;
 }) {
+  const [showSql, setShowSql] = useState(false);
   const scroll = useRef<HTMLDivElement>(null),
     toast = useToast();
   const popoverLayer = usePopoverLayer();
@@ -365,11 +440,11 @@ export const Results = memo(function Results({
   });
   const exportResult = (format: 'csv' | 'json') => {
     download(
-      `query-result.${format}`,
+      `${stale ? 'previous-query-result' : 'query-result'}.${format}`,
       resultText(snapshot(), format),
       format === 'json' ? 'application/json' : 'text/csv;charset=utf-8',
     );
-    toast('Exported fetched rows');
+    toast(stale ? 'Exported previous results' : 'Exported fetched rows');
   };
   const onCopyRow = useCallback(
     (index: number) => {
@@ -476,22 +551,43 @@ export const Results = memo(function Results({
     ? JSON.stringify(expanded?.value, null, 2)
     : cellText(expanded?.value);
   return (
-    <section className="results" aria-label="Result snapshot">
+    <section
+      className="results"
+      aria-label="Result snapshot"
+      data-stale={stale || undefined}
+    >
       <div className="section-toolbar">
-        <div className="inline wrap">
+        <div className="inline results-title">
           <strong>Results</strong>
-          <Badge variant="status">Completed</Badge>
+          {!stale && (
+            <span className="results-completed">
+              <Badge variant="status">Completed</Badge>
+            </span>
+          )}
+          {result.simulated && (
+            <Tip text="The demo makes up these rows. They do not come from a database.">
+              <Badge tone="warning">Sample data</Badge>
+            </Tip>
+          )}
+          {statement !== undefined && (
+            <ResultSource
+              statement={statement}
+              ranAt={ranAt}
+              onView={() => setShowSql(true)}
+            />
+          )}
         </div>
         <div className="inline wrap">
           <Dropdown.Root modal={false}>
             <Dropdown.Trigger asChild>
               <Button>
                 <Download size={14} />
-                Export
+                {stale ? 'Export previous results' : 'Export'}
               </Button>
             </Dropdown.Trigger>
             <Dropdown.Portal container={popoverLayer}>
               <Dropdown.Content className="dropdown">
+                {stale && <Dropdown.Label>Previous results</Dropdown.Label>}
                 <Dropdown.Item onSelect={() => exportResult('csv')}>
                   Download CSV
                 </Dropdown.Item>
@@ -517,6 +613,30 @@ export const Results = memo(function Results({
           </Dropdown.Root>
         </div>
       </div>
+      {statement !== undefined && <StaleNote stale={stale} />}
+      {statement !== undefined && (
+        <Modal open={showSql} onOpenChange={setShowSql} title="Executed SQL">
+          {ranAt && <p>Submitted {formatExact(ranAt)}</p>}
+          {statement !== result.executed_sql && (
+            <>
+              <h3>Submitted SQL</h3>
+              <textarea
+                className="sql-preview-block"
+                aria-label="Submitted SQL"
+                value={statement}
+                readOnly
+              />
+              <h3>Executed by the gateway</h3>
+            </>
+          )}
+          <textarea
+            className="sql-preview-block"
+            aria-label="Executed SQL"
+            value={result.executed_sql}
+            readOnly
+          />
+        </Modal>
+      )}
       {result.affected_rows !== null && (
         <div className="callout success">
           {result.affected_rows.toLocaleString()} row
@@ -549,7 +669,7 @@ export const Results = memo(function Results({
             ref={scroll}
             className="result-scroll"
             role="grid"
-            aria-label="Query results"
+            aria-label={stale ? 'Previous query results' : 'Query results'}
             aria-rowcount={rows.length + 1}
             aria-colcount={visible.length + 1}
             tabIndex={rows.length && visible.length ? undefined : 0}
@@ -635,8 +755,15 @@ export const Results = memo(function Results({
       )}
       <div className="result-status" role="status">
         <span>
-          {result.row_count.toLocaleString()} rows fetched
-          {filter ? ` · ${rows.length} matching` : ''} · {result.elapsed_ms} ms
+          {result.row_count.toLocaleString()}{' '}
+          {result.row_count === 1 ? 'row' : 'rows'} fetched
+          {filter ? ` · ${rows.length} matching` : ''}
+          {latencyText(result.elapsed_ms) && (
+            <>
+              {' · '}
+              <Duration ms={result.elapsed_ms} />
+            </>
+          )}
         </span>
         <span>
           Routed to <strong>{result.routed_to}</strong>
@@ -653,11 +780,11 @@ export const Results = memo(function Results({
         {result.truncated && (
           <span className="warning-text">
             <span className="status-long">
-              Showing first {result.row_count} rows — limit set by policy.
-              Narrow the query to see other rows.
+              Showing first {counted(result.row_count, 'row')} — limit set by
+              policy. Narrow the query to see other rows.
             </span>
             <span className="status-short">
-              First {result.row_count.toLocaleString()} rows (policy limit)
+              First {counted(result.row_count, 'row')} (policy limit)
             </span>
           </span>
         )}

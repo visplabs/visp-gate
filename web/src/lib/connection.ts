@@ -12,7 +12,8 @@ const endpointFields = [
 ] as const;
 export function endpointChanged(
   current: Cluster,
-  patch: Partial<Cluster>,
+  // Only the endpoint's fields are read (a draft's provider may be empty).
+  patch: Partial<Pick<Cluster, (typeof endpointFields)[number]>>,
 ): boolean {
   return endpointFields.some(
     (field) => field in patch && patch[field] !== current[field],

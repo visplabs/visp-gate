@@ -87,14 +87,16 @@ test('production console runs, masks, exports, blocks and requests approval', as
     .click();
   await expect(
     page
-      .getByRole('button', { name: 'Review', exact: true })
+      .getByRole('button', { name: /^Review / })
       .filter({ hasText: 'Verified support correction' }),
   ).toBeVisible();
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: 'Verified support correction' })
     .click();
-  await expect(page.getByText('You requested this query.')).toBeVisible();
+  await expect(
+    page.getByText('You asked for this: you cannot approve it'),
+  ).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Approve', exact: true }),
   ).toHaveCount(0);
@@ -108,19 +110,19 @@ test('approval review executes once and exposes results and timeline', async ({
     .first()
     .click();
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .first()
     .click();
   await page.getByLabel('Review note').fill('Verified WHERE target');
   await page.getByRole('button', { name: 'Approve', exact: true }).click();
   await expect(
-    page.getByRole('button', { name: 'Execute approved query' }),
+    page.getByRole('button', { name: 'Run approved write' }),
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Execute approved query' }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Run approved write' }).click();
+  await page.getByRole('button', { name: 'Run write', exact: true }).click();
   await expect(page.getByText('1 row affected.')).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Execute approved query' }),
+    page.getByRole('button', { name: 'Run approved write' }),
   ).toHaveCount(0);
 });
 test('schema, policy, health, command palette and themes work', async ({
@@ -154,15 +156,15 @@ test('schema, policy, health, command palette and themes work', async ({
   await page.getByLabel('Maximum result rows', { exact: true }).fill('250');
   await page.getByRole('button', { name: 'Review changes' }).click();
   await expect(page.getByText('maximum rows')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Save policy', exact: true }).click();
   await expect(page.getByText('Safety policy saved')).toBeVisible();
   await page.keyboard.press('Control+k');
   await page
-    .getByRole('textbox', { name: 'Search pages and clusters' })
+    .getByRole('combobox', { name: 'Search pages and clusters' })
     .fill('History');
   await page
     .getByRole('dialog')
-    .getByRole('button', { name: 'History', exact: true })
+    .getByRole('option', { name: 'History', exact: true })
     .click();
   await expect(
     page.getByRole('heading', { name: 'Query history' }),
@@ -187,6 +189,12 @@ test('cluster wizard tests a connection and creates the cluster', async ({
   await page
     .getByLabel('Cluster name', { exact: true })
     .fill('support-staging');
+  // No provider is assumed: choose one.
+  await page
+    .getByRole('dialog')
+    .getByRole('combobox', { name: 'Provider', exact: true })
+    .click();
+  await page.getByRole('option', { name: 'aws', exact: true }).click();
   await page.getByRole('button', { name: 'Continue' }).click();
   await page
     .getByLabel('Host', { exact: true })
@@ -211,6 +219,8 @@ test('cluster wizard explains a TLS failure against a no-TLS demo database', asy
   await dialog.getByRole('combobox', { name: 'Project', exact: true }).click();
   await page.getByRole('option', { name: 'Commerce', exact: true }).click();
   await page.getByLabel('Cluster name', { exact: true }).fill('demo-shop');
+  await dialog.getByRole('combobox', { name: 'Provider', exact: true }).click();
+  await page.getByRole('option', { name: 'onprem', exact: true }).click();
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(
     dialog.getByRole('combobox', { name: 'TLS mode', exact: true }),
@@ -338,9 +348,10 @@ test('keyboard run can be cancelled and query tabs retain drafts', async ({
     page.getByRole('button', { name: 'Cancel', exact: true }),
   ).toBeVisible();
   await page.keyboard.press('Escape');
+  // The gateway answers a cancelled query with `upstream` "Query cancelled".
   await expect(
-    page.getByText('Query was cancelled.', { exact: true }),
-  ).toBeVisible();
+    page.locator('.query-failed[data-failure="cancelled"]'),
+  ).toContainText('The query was cancelled');
   await page.getByRole('button', { name: 'New query tab' }).click();
   await page
     .getByRole('textbox', { name: 'SQL editor' })
@@ -384,7 +395,7 @@ test('grant, user, and network administration mutations work', async ({
     .filter({ hasText: 'Platform' });
   await row.getByRole('button', { name: /Actions for/ }).click();
   await page.getByRole('menuitem', { name: 'Revoke', exact: true }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Revoke grant', exact: true }).click();
   await expect(row).toHaveCount(0);
   await page.getByRole('link', { name: 'Users', exact: true }).click();
   await page.getByRole('button', { name: 'Create user' }).click();
@@ -413,7 +424,7 @@ test('grant, user, and network administration mutations work', async ({
     .getByRole('button', { name: 'Actions for Taylor Quinn' })
     .click();
   await page.getByRole('menuitem', { name: 'Disable', exact: true }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Disable user', exact: true }).click();
   await expect(userRow).toContainText('Disabled');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   const input = page.getByRole('textbox', {
@@ -428,7 +439,9 @@ test('grant, user, and network administration mutations work', async ({
   await input.fill('192.168.1.0/24');
   await input.press('Enter');
   await page.getByRole('button', { name: 'Review network changes' }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Update network policy', exact: true })
+    .click();
   await expect(
     page.getByText('Network policy saved', { exact: true }),
   ).toBeVisible();
@@ -444,7 +457,7 @@ test('audit pagination loads on scroll and filters by action', async ({
     .scrollIntoViewIfNeeded();
   await expect.poll(() => dataRows.count()).toBeGreaterThan(50);
   await page
-    .getByRole('textbox', { name: 'Filter audit action' })
+    .getByRole('combobox', { name: 'Filter audit action' })
     .fill('query.execute');
   await expect(
     page.getByRole('row').filter({ hasText: 'query · blocked' }),
@@ -462,12 +475,12 @@ test('approved requests survive account switches and the requester can execute',
     .first()
     .click();
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: reason })
     .click();
   await page.getByRole('button', { name: 'Approve', exact: true }).click();
   await expect(
-    page.getByRole('button', { name: 'Execute approved query' }),
+    page.getByRole('button', { name: 'Run approved write' }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Close approval' }).click();
   await page.getByRole('button', { name: 'User menu' }).click();
@@ -483,16 +496,14 @@ test('approved requests survive account switches and the requester can execute',
     .click();
   await page.getByRole('tab', { name: /^Approved/ }).click();
   await expect(
-    page
-      .getByRole('button', { name: 'Review', exact: true })
-      .filter({ hasText: reason }),
+    page.getByRole('button', { name: /^Review / }).filter({ hasText: reason }),
   ).toBeVisible();
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .filter({ hasText: reason })
     .click();
-  await page.getByRole('button', { name: 'Execute approved query' }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Run approved write' }).click();
+  await page.getByRole('button', { name: 'Run write', exact: true }).click();
   await expect(page.getByText('1 row affected.')).toBeVisible();
 });
 
@@ -501,31 +512,39 @@ test('hardened history and approval states show their badges and execution error
 }) => {
   await page.getByRole('link', { name: 'History', exact: true }).click();
   await page.getByRole('combobox', { name: 'Query status' }).click();
-  await page.getByRole('option', { name: 'running', exact: true }).click();
+  await page.getByRole('option', { name: 'Running', exact: true }).click();
   await expect(
     page.locator('small.muted').filter({ hasText: 'Running' }),
   ).toHaveText('Running');
   await page.getByRole('combobox', { name: 'Query status' }).click();
-  await page.getByRole('option', { name: 'unknown', exact: true }).click();
+  await page
+    .getByRole('option', { name: 'Outcome unknown', exact: true })
+    .click();
+  // No known outcome: that is the state, with no verdict beside it.
   await expect(
-    page.locator('small.muted').filter({ hasText: 'Unknown' }),
-  ).toBeVisible();
+    page.locator('.history-table [data-variant="status"]').first(),
+  ).toHaveText('Outcome unknown');
   await page
     .getByRole('link', { name: 'Approvals', exact: false })
     .first()
     .click();
   await page.getByRole('tab', { name: /^All/ }).click();
-  await expect(page.locator('.badge.info')).toHaveText('Executing');
-  const failed = page.getByRole('listitem').filter({
+  // A running request has not finished: its status, not a verdict.
+  await expect(page.locator('.badge.info')).toHaveText('Running');
+  // Three requests failed: one could not reach its database, one found
+  // that its data had changed after the approval, and one lost its node.
+  const failures = page.getByRole('listitem').filter({
     has: page.locator('.badge.danger').filter({ hasText: 'failed' }),
   });
-  await expect(failed).toContainText('Target database unavailable');
-  await failed.getByRole('button', { name: 'Review', exact: true }).click();
+  await expect(failures).toHaveCount(3);
+  const failed = failures.filter({ hasText: 'Target database unavailable' });
+  await expect(failed).toHaveCount(1);
+  await failed.getByRole('button', { name: /^Review / }).click();
   await expect(
     page.getByRole('region', { name: 'Query approval' }).getByRole('alert'),
   ).toHaveText('Target database unavailable');
   await expect(
-    page.getByRole('button', { name: 'Execute approved query' }),
+    page.getByRole('button', { name: 'Run approved write' }),
   ).toHaveCount(0);
 });
 
@@ -541,6 +560,10 @@ test('connection endpoint edits require password before saving or testing', asyn
     .filter({ hasText: 'commerce-primary' })
     .first()
     .click();
+  // A read without a limit: the guard adds one, and says why.
+  await page
+    .getByRole('textbox', { name: 'SQL editor' })
+    .fill('SELECT id, name, email FROM users');
   await expect(page.getByText('(+1 row to detect truncation)')).toBeVisible();
   await page.getByRole('tab', { name: 'Settings', exact: true }).click();
   await page.getByLabel('Host', { exact: true }).fill('changed.example');
@@ -569,6 +592,7 @@ test('console suggests optimizations and applies fixes without flicker', async (
   page,
 }) => {
   // Navigate in-app: a full page load resets the mock session.
+  await page.getByRole('button', { name: 'Show all 5 steps' }).click();
   await page.getByRole('link', { name: 'Run a first query' }).click();
   const editor = page.getByRole('textbox', { name: 'SQL editor' });
   const panel = page.getByRole('region', { name: 'SQL safety analysis' });
@@ -583,7 +607,7 @@ test('console suggests optimizations and applies fixes without flicker', async (
 
   await hints.getByRole('button', { name: 'List columns' }).click();
   await expect(editor).toHaveText(
-    'SELECT id, name, email, created_at FROM users',
+    'SELECT `id`, `name`, `email`, `created_at` FROM users',
   );
   await expect(
     hints.getByRole('button', { name: 'List columns' }),
@@ -594,11 +618,11 @@ test('console suggests optimizations and applies fixes without flicker', async (
     const labels = new Set<string>();
     const observer = new MutationObserver(() =>
       labels.add(
-        document.querySelector('.safety-panel .verdict strong')?.textContent ??
-          '',
+        document.querySelector('.preflight-bar .preflight-state strong')
+          ?.textContent ?? '',
       ),
     );
-    observer.observe(document.querySelector('.safety-panel')!, {
+    observer.observe(document.querySelector('.preflight-bar')!, {
       subtree: true,
       childList: true,
       characterData: true,
@@ -618,9 +642,14 @@ test('console suggests optimizations and applies fixes without flicker', async (
   const labels = await page.evaluate(() =>
     (window as unknown as { __stop: () => string[] }).__stop(),
   );
-  expect(labels).not.toContain('Analyzing…');
+  expect(labels).not.toContain('Checking…');
+  expect(labels).toContain('Safe to run');
 
   await editor.fill('DELETE FROM users');
-  await expect(panel.getByText('Blocked', { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByRole('group', { name: 'Pre-flight check' })
+      .getByText('Blocked', { exact: true }),
+  ).toBeVisible();
   await expect(hints).toBeHidden();
 });

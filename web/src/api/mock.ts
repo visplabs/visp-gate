@@ -1,19 +1,24 @@
 import { ApiError, type Transport } from './errors';
-import { fixtures, defaultPolicy, demoSchema, now, uuid } from './fixtures';
-import { analyzeDemo } from './mock-guard';
+import {
+  fixtures,
+  defaultPolicy,
+  demoSchema,
+  DEMO_AGENT,
+  PRICING_AGENT,
+  now,
+  uuid,
+} from './fixtures';
+import { analyzeDemo, constantSelect, preflightDemo } from './mock-guard';
 import { createMockDiscovery } from './mock-discovery';
 import { endpointChanged } from '../lib/connection';
 import { isCidr } from '../lib/utils';
+import { isDay } from '../lib/time';
 import { isLoopbackHost } from '../lib/tls';
-import type {
-  Approval,
-  Cluster,
-  HistoryEntry,
-  Policy,
-  QueryResult,
-  User,
-} from './types';
+import type { Cluster, HistoryEntry, Policy, QueryResult, User } from './types';
 import { createAgents } from './mock-agents';
+import { createApprovals } from './mock-approvals';
+import { createNotices } from './mock-notices';
+import { createAuditChain } from './mock-audit';
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const fail = (
   code: string,
@@ -26,9 +31,23 @@ const fail = (
 const required = <T>(value: T | undefined): T =>
   value ?? fail('not_found', 'This item no longer exists.', 404);
 /** A session-isolated, in-memory implementation of the v1 contract. */
+/** The query of `DELETE /users/:id`, read as the server reads it: no query
+ * disables; `permanent=true` or `permanent=false`, given once and alone;
+ * anything else is refused, so a mistyped flag never disables. */
+function deleteForGood(query: URLSearchParams) {
+  const keys = [...query.keys()];
+  if (keys.length === 0) return false;
+  const value = query.get('permanent');
+  if (keys.length !== 1 || (value !== 'true' && value !== 'false'))
+    fail('validation', 'Invalid query parameters');
+  return value === 'true';
+}
 export function createMockTransport({
   delay = 180,
-}: { delay?: number } = {}): Transport {
+  // A new agent token gets its first call this long after it is made, so the
+  // connect screen can show the moment. A mock with no delay answers at once.
+  firstCallMs = delay > 0 ? 4000 : 0,
+}: { delay?: number; firstCallMs?: number } = {}): Transport {
   const state = fixtures();
   const passwords = new Map(
     state.users.map((user) => [user.id, 'demo-password']),
@@ -64,6 +83,17 @@ export function createMockTransport({
               ['read', 'write', 'admin'].indexOf(b) -
               ['read', 'write', 'admin'].indexOf(a),
           )[0] ?? null);
+  /** What a person sees of the history, in the list and in every count: as
+   * the server, an approved write of someone else that they ran only while
+   * they administer its cluster. */
+  const seesRun = (row: HistoryEntry) =>
+    session?.org_role === 'admin' ||
+    row.user_id === session?.id ||
+    (row.executed_by === session?.id &&
+      state.clusters.some(
+        (cluster) =>
+          cluster.id === row.cluster_id && clusterAccess(cluster) === 'admin',
+      ));
   const admin = () => {
     if (session?.org_role !== 'admin')
       fail('forbidden', 'Administrator access is required.', 403);
@@ -108,13 +138,19 @@ export function createMockTransport({
         validateText(value);
       });
   };
-  const audit = (
+  const record = (
     action: string,
     target_type: string,
-    target_id: string,
+    target_id: string | null,
     details: unknown,
-  ) =>
-    state.audit.unshift({
+  ) => {
+    // The list is ordered by time, then by id, and ids are random. Two
+    // events in one millisecond would be listed in either order; here the
+    // later one always gets the later time, so the list is in the order
+    // written.
+    const newest = state.audit[0]?.created_at;
+    const written = now();
+    return state.audit.unshift({
       id: crypto.randomUUID(),
       actor: session ? { id: session.id, email: session.email } : null,
       action,
@@ -122,18 +158,47 @@ export function createMockTransport({
       target_id,
       ip: '10.12.0.24',
       details,
-      created_at: now(),
+      created_at:
+        newest && written <= newest
+          ? new Date(Date.parse(newest) + 1).toISOString()
+          : written,
+      // The next number; an event waits a moment before it is sealed.
+      seq: Math.max(0, ...state.audit.map((event) => event.seq)) + 1,
+      sealed: false,
     });
+  };
+  const chain = createAuditChain({
+    events: () => state.audit,
+    fail,
+    audit: record,
+  });
+  const notices = createNotices({ fail, audit: record, now });
+  // A state change of a request writes its audit row and its notice together.
+  const audit = (
+    action: string,
+    target_type: string,
+    target_id: string,
+    details: unknown,
+  ) => {
+    notices.observe(action);
+    return record(action, target_type, target_id, details);
+  };
+  /** One history row, as the gateway writes it. `run` says what kind of
+   * run it was when it is not a plain query (an approval's dry run or its
+   * approved write), and who ran it. */
   function history(
-    user: User,
+    user: Pick<User, 'id' | 'email'>,
     cluster: Cluster,
     sql: string,
     status: HistoryEntry['status'],
     analysis: ReturnType<typeof analyzeDemo>,
     result?: QueryResult,
     error: string | null = null,
+    task: string | null = null,
+    run: Partial<HistoryEntry> = {},
   ) {
     state.history.unshift({
+      execution_kind: 'execution',
       id: crypto.randomUUID(),
       cluster_id: cluster.id,
       cluster_name: cluster.name,
@@ -142,12 +207,27 @@ export function createMockTransport({
       sql,
       verdict: analysis.verdict,
       status,
-      row_count: result?.row_count ?? null,
+      // A write's count is the rows it changed.
+      row_count: result?.affected_rows ?? result?.row_count ?? null,
       elapsed_ms: result?.elapsed_ms ?? null,
       error,
       created_at: now(),
+      agent_id: null,
+      task,
+      kind: 'query',
+      approval_id: null,
+      executed_by: null,
+      executed_by_email: null,
+      ...run,
     });
-    audit('query.execute', 'cluster', cluster.id, { sql, status });
+    // As the gateway writes it: the SQL is in the history, not in the audit
+    // log. The event is the intent, written before the query runs.
+    audit('query.execute', 'cluster', cluster.id, {
+      query_id: crypto.randomUUID(),
+      history_id: state.history[0]?.id ?? null,
+      status: status === 'blocked' ? 'blocked' : 'running',
+      agent_id: null,
+    });
   }
   function result(
     cluster: Cluster,
@@ -155,11 +235,28 @@ export function createMockTransport({
     query_id: string,
   ): QueryResult {
     const policy = required(policies.get(cluster.id));
-    const analysis = analyzeDemo(sql, policy);
+    const analysis = analyzeDemo(sql, policy, cluster.engine);
     const write = analysis.verdict === 'requires_approval';
     const limit = Number(
       analysis.rewritten_sql?.match(/\blimit\s+(\d+)/i)?.[1] ?? 100,
     );
+    const constant = write ? undefined : constantSelect(sql);
+    if (constant)
+      return {
+        query_id,
+        columns: constant.columns,
+        rows: [constant.row],
+        row_count: 1,
+        truncated: false,
+        affected_rows: null,
+        elapsed_ms: 2,
+        routed_to:
+          cluster.replica_host && policy.route_reads_to_replica
+            ? 'replica'
+            : 'primary',
+        executed_sql: analysis.rewritten_sql ?? sql,
+        analysis,
+      };
     const names = [
       'Maya Patel',
       'Oliver Davis',
@@ -193,6 +290,7 @@ export function createMockTransport({
           ],
       rows: write ? [] : rows,
       row_count: write ? 0 : rows.length,
+      simulated: !write,
       truncated: !write && limit > policy.max_rows,
       affected_rows: write ? 1 : null,
       elapsed_ms: 37,
@@ -204,63 +302,27 @@ export function createMockTransport({
       analysis,
     };
   }
-  // One colleague's pending request and one approved request make the review flow demoable.
   const sampleCluster = required(state.clusters[0]);
-  for (let i = 0; i < 4; i++) {
-    const requester = required(state.users[i === 0 ? 2 : 0]);
-    const sql = "UPDATE users SET name = 'Maya Patel' WHERE id = 42";
-    state.approvals.push({
-      id: uuid(800 + i),
-      cluster_id: sampleCluster.id,
-      cluster_name: sampleCluster.name,
-      requester: {
-        id: requester.id,
-        email: requester.email,
-        name: requester.name,
-      },
-      sql,
-      reason:
-        i === 0
-          ? 'Correct a customer name after a verified support request.'
-          : 'Repair an incorrect display name.',
-      analysis: analyzeDemo(sql, required(policies.get(sampleCluster.id))),
-      status:
-        (['pending', 'approved', 'executing', 'failed'] as const)[i] ??
-        'pending',
-      error: i === 3 ? 'Target database unavailable' : null,
-      sql_truncated: false,
-      reviewer:
-        i === 0
-          ? null
-          : {
-              id: required(state.users[1]).id,
-              email: required(state.users[1]).email,
-              name: required(state.users[1]).name,
-            },
-      review_note: i === 0 ? null : 'Verified the target record.',
-      result: null,
-      created_at: now(),
-      reviewed_at: i === 0 ? null : now(),
-      executed_at: i === 3 ? now() : null,
-      expires_at: new Date(Date.now() + 86400000).toISOString(),
-    });
-  }
   function page<T extends { id: string; created_at: string }>(
     items: T[],
     query: URLSearchParams,
     maxLimit = 200,
+    rank?: (item: T) => string,
   ) {
     const limit = Number(query.get('limit') ?? 50);
     if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit)
       fail('validation', `Limit must be 1..=${maxLimit}`);
     const sorted = [...items].sort(
-      (a, b) =>
-        b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id),
+      rank
+        ? (a, b) => rank(a).localeCompare(rank(b))
+        : (a, b) =>
+            b.created_at.localeCompare(a.created_at) ||
+            b.id.localeCompare(a.id),
     );
     const cursor = query.get('cursor');
     let remaining = sorted;
     if (cursor) {
-      let boundary: { created_at: string; id: string };
+      let boundary: { rank?: string; created_at: string; id: string };
       try {
         boundary = JSON.parse(
           atob(cursor.replaceAll('-', '+').replaceAll('_', '/')),
@@ -270,11 +332,15 @@ export function createMockTransport({
       }
       if (!boundary.created_at || !boundary.id)
         fail('validation', 'Invalid cursor');
-      remaining = sorted.filter(
-        (item) =>
-          item.created_at < boundary.created_at ||
-          (item.created_at === boundary.created_at && item.id < boundary.id),
-      );
+      if (rank && !boundary.rank) fail('validation', 'Invalid cursor');
+      remaining = rank
+        ? sorted.filter((item) => rank(item).localeCompare(boundary.rank!) > 0)
+        : sorted.filter(
+            (item) =>
+              item.created_at < boundary.created_at ||
+              (item.created_at === boundary.created_at &&
+                item.id < boundary.id),
+          );
     }
     const batch = remaining.slice(0, limit),
       last = batch.at(-1);
@@ -282,7 +348,13 @@ export function createMockTransport({
       items: batch,
       next_cursor:
         remaining.length > limit && last
-          ? btoa(JSON.stringify({ created_at: last.created_at, id: last.id }))
+          ? btoa(
+              JSON.stringify({
+                rank: rank?.(last),
+                created_at: last.created_at,
+                id: last.id,
+              }),
+            )
               .replaceAll('+', '-')
               .replaceAll('/', '_')
               .replace(/=+$/, '')
@@ -315,11 +387,47 @@ export function createMockTransport({
       return cluster;
     },
   });
+  /** The demo agents act for the member, on databases the member reaches. */
+  function demoAgents() {
+    const owner = state.users.find((user) => user.org_role === 'member');
+    if (!owner) return [];
+    return [DEMO_AGENT, PRICING_AGENT].flatMap((demo) => {
+      const clusterIds = demo.clusters
+        .map((index) => state.clusters[index]?.id)
+        .filter((id): id is string => !!id);
+      if (clusterIds.length === 0) return [];
+      return [
+        {
+          id: demo.id,
+          name: demo.name,
+          description: demo.description,
+          owner: { id: owner.id, email: owner.email, name: owner.name },
+          cluster_ids: clusterIds.sort((a, b) => a.localeCompare(b)),
+        },
+      ];
+    });
+  }
   const agents = createAgents({
     clusters: () => state.clusters,
     access: (cluster) => clusterAccess(cluster) ?? undefined,
     fail,
     audit: (action, type, id, details) => audit(action, type, id, details),
+    now,
+    firstCallMs,
+    seed: demoAgents(),
+  });
+  const approvals = createApprovals({
+    state,
+    policies,
+    access: clusterAccess,
+    fail,
+    audit,
+    history,
+    result,
+    agentActive: (id) => agents.active(id),
+    wait: async () => {
+      await wait(delay);
+    },
     now,
   });
   async function route(path: string, init: RequestInit = {}): Promise<unknown> {
@@ -332,12 +440,18 @@ export function createMockTransport({
       : {};
     validateText(body);
     if (resource === 'auth' && id === 'login') {
+      // As the server: the email is trimmed and compared in lower case.
+      const email = String(body.email ?? '')
+        .trim()
+        .toLowerCase();
       const user = state.users.find(
-        (user) => user.email === body.email && !user.disabled,
+        (user) => user.email === email && !user.disabled,
       );
       if (!user || passwords.get(user.id) !== body.password)
         fail('unauthenticated', 'Email or password is incorrect.', 401);
       session = user;
+      // As the server: signing in is recorded on the account.
+      if (session) session.last_login_at = now();
       return { user };
     }
     if (!session || session.disabled)
@@ -362,14 +476,26 @@ export function createMockTransport({
         return undefined;
       }
     }
+    /** `from` and `to`, as the server reads them: whole UTC days, both
+     * included. */
+    const dateRange = () => {
+      const from = url.searchParams.get('from'),
+        to = url.searchParams.get('to');
+      if ([from, to].some((day) => day !== null && !isDay(day)))
+        fail('validation', 'Invalid query parameters');
+      if (from && to && from > to) fail('validation', 'Invalid date range');
+      return (date: string) => {
+        const day = new Date(date).toISOString().slice(0, 10);
+        return (!from || day >= from) && (!to || day <= to);
+      };
+    };
     if (resource === 'overview') {
       const accessible = state.clusters.filter((cluster) =>
         clusterAccess(cluster),
       );
+      const since = Date.now() - 86_400_000;
       const entries = state.history.filter(
-        (row) =>
-          accessible.some((cluster) => cluster.id === row.cluster_id) &&
-          (session?.org_role === 'admin' || row.user_id === session?.id),
+        (row) => Date.parse(row.created_at) > since && seesRun(row),
       );
       return {
         discovery: actor.org_role === 'admin' ? discovery.summary() : null,
@@ -378,16 +504,20 @@ export function createMockTransport({
         degraded: accessible.filter((c) => c.health.status === 'degraded')
           .length,
         down: accessible.filter((c) => c.health.status === 'down').length,
-        unknown: 0,
+        unknown: accessible.filter((c) => c.health.status === 'unknown').length,
+        ok_24h: entries.filter((row) => row.status === 'ok').length,
+        unknown_24h: entries.filter((row) => row.status === 'unknown').length,
+        running_24h: entries.filter((row) => row.status === 'running').length,
+        cancelled_24h: entries.filter((row) => row.status === 'cancelled')
+          .length,
+
         queries_24h: entries.length,
         blocked_24h: entries.filter((row) => row.status === 'blocked').length,
         errors_24h: entries.filter((row) => row.status === 'error').length,
-        pending_approvals: state.approvals.filter(
-          (a) =>
-            a.status === 'pending' &&
-            accessible.some((c) => c.id === a.cluster_id),
-        ).length,
-        recent_queries: entries.slice(0, 10),
+        pending_approvals: (await approvals.list(actor, new URLSearchParams()))
+          .counts.pending,
+        // The history list's first page, as `GET /history` gives it.
+        recent_queries: state.history.filter(seesRun).slice(0, 10),
         unhealthy_clusters: accessible.filter(
           (c) => c.health.status !== 'healthy',
         ),
@@ -421,11 +551,13 @@ export function createMockTransport({
       admin();
       if (method === 'GET') return { items: state.users };
       if (method === 'POST') {
-        if (state.users.some((user) => user.email === body.email))
+        // The server stores an email trimmed and in lower case.
+        const email = String(body.email).trim().toLowerCase();
+        if (state.users.some((user) => user.email === email))
           fail('conflict', 'Email already exists.', 409);
         const user: User = {
           id: crypto.randomUUID(),
-          email: String(body.email),
+          email,
           name: String(body.name),
           org_role: body.org_role === 'admin' ? 'admin' : 'member',
           disabled: false,
@@ -440,11 +572,82 @@ export function createMockTransport({
         return user;
       }
       const user = required(state.users.find((user) => user.id === id));
-      if (method === 'DELETE') {
-        user.disabled = true;
-        audit('user.disable', 'user', user.id, {});
+      // As the server: the organization never loses its last active
+      // administrator who has signed in; an invited one does not count until
+      // then (one request cannot reach this: the caller is one who counts).
+      const keepAnAdministrator = () => {
+        if (
+          user.org_role === 'admin' &&
+          !user.disabled &&
+          !state.users.some(
+            (other) =>
+              other.id !== user.id &&
+              other.org_role === 'admin' &&
+              !other.disabled &&
+              other.last_login_at !== null,
+          )
+        )
+          fail('conflict', 'The last administrator cannot be removed.', 409);
+      };
+      if (method === 'DELETE' && deleteForGood(url.searchParams)) {
+        // As the server: only an account that never signed in and that
+        // nothing records goes; anyone else can only be disabled.
+        if (user.id === actor.id)
+          fail('validation', 'Cannot delete your own account');
+        keepAnAdministrator();
+        const recorded =
+          state.history.some(
+            (entry) =>
+              entry.user_id === user.id || entry.executed_by === user.id,
+          ) ||
+          state.approvals.some(
+            (approval) =>
+              approval.requester.id === user.id ||
+              approval.reviewer?.id === user.id,
+          ) ||
+          state.audit.some((event) => event.actor?.id === user.id);
+        if (user.last_login_at)
+          fail(
+            'conflict',
+            'This person has signed in, so the account can only be disabled.',
+            409,
+          );
+        if (recorded)
+          fail(
+            'conflict',
+            'This account has history, so it can only be disabled.',
+            409,
+          );
+        const grants = state.grants.filter((g) => g.user.id === user.id);
+        state.grants = state.grants.filter((g) => g.user.id !== user.id);
+        state.users = state.users.filter((other) => other.id !== user.id);
+        passwords.delete(user.id);
+        audit('user.delete', 'user', user.id, {
+          email: user.email,
+          name: user.name,
+          org_role: user.org_role,
+          grants_removed: grants.length,
+        });
         return undefined;
       }
+      if (method === 'DELETE') {
+        if (user.id === actor.id)
+          fail('validation', 'Cannot disable your own account');
+        keepAnAdministrator();
+        user.disabled = true;
+        audit('user.disable', 'user', user.id, { email: user.email });
+        return undefined;
+      }
+      const removes =
+        body.disabled === true ||
+        (body.org_role !== undefined && body.org_role !== 'admin');
+      if (
+        user.id === actor.id &&
+        (body.disabled === true || body.org_role === 'member')
+      )
+        fail('validation', 'Cannot disable or demote your own account');
+      if (removes) keepAnAdministrator();
+      // Only once every check has passed: a refused change stores nothing.
       if (body.password) {
         passwords.set(user.id, String(body.password));
         delete body.password;
@@ -681,8 +884,12 @@ export function createMockTransport({
         };
       }
       const sql = String(body.sql ?? '');
-      const analysis = analyzeDemo(sql, policy);
-      if (action === 'analyze') return analysis;
+      const analysis = analyzeDemo(sql, policy, cluster.engine);
+      if (action === 'analyze')
+        return {
+          ...analysis,
+          preflight: preflightDemo(analysis, clusterAccess(cluster), policy),
+        };
       if (action === 'query') {
         if (analysis.verdict === 'deny') {
           history(
@@ -713,9 +920,19 @@ export function createMockTransport({
         running.set(query_id, actor.id);
         await wait(Math.max(delay, 750));
         running.delete(query_id);
+        // As the gateway answers (crates/vda-core/src/error.rs): `upstream`,
+        // 502, with the public message, which History also keeps.
         if (cancelled.delete(query_id)) {
-          history(actor, cluster, sql, 'cancelled', analysis);
-          fail('cancelled', 'Query was cancelled.', 409);
+          history(
+            actor,
+            cluster,
+            sql,
+            'cancelled',
+            analysis,
+            undefined,
+            'Query cancelled',
+          );
+          fail('upstream', 'Query cancelled', 502, { reason: 'cancelled' });
         }
         if (cluster.health.status === 'down') {
           history(
@@ -725,30 +942,54 @@ export function createMockTransport({
             'error',
             analysis,
             undefined,
-            cluster.health.error,
+            'Target database unavailable',
           );
-          fail(
-            'upstream',
-            cluster.health.error ?? 'Database is unavailable.',
-            502,
-          );
+          fail('upstream', 'Target database unavailable', 502, {
+            reason: 'unavailable',
+          });
         }
         const value = result(cluster, sql, query_id);
-        history(actor, cluster, sql, 'ok', analysis, value);
+        // What the caller said the query is for, as the gateway keeps it
+        // (`task` in the query body, up to 500 characters).
+        const task =
+          typeof body.task === 'string' ? body.task.slice(0, 500) : null;
+        history(actor, cluster, sql, 'ok', analysis, value, null, task);
         return value;
       }
     }
     if (resource === 'history') {
+      // `kind=query,approved_write`: one kind or several.
+      const kinds = url.searchParams.get('kind')?.split(',');
+      if (
+        kinds?.some(
+          (kind) => !['query', 'dry_run', 'approved_write'].includes(kind),
+        )
+      )
+        fail('validation', 'Invalid history kind');
+      const status = url.searchParams.get('status');
+      if (
+        status &&
+        !['running', 'unknown', 'ok', 'blocked', 'error', 'cancelled'].includes(
+          status,
+        )
+      )
+        fail('validation', 'Invalid history status');
+      const last24h = url.searchParams.get('window');
+      if (last24h !== null && last24h !== '24h')
+        fail('validation', 'Invalid history window');
+      const inRange = dateRange();
       return page(
         state.history.filter(
           (row) =>
-            (session?.org_role === 'admin' || row.user_id === session?.id) &&
+            inRange(row.created_at) &&
+            (!last24h || Date.parse(row.created_at) > Date.now() - 86400000) &&
+            seesRun(row) &&
+            (!kinds || kinds.includes(row.kind ?? 'query')) &&
             (!url.searchParams.get('cluster_id') ||
               row.cluster_id === url.searchParams.get('cluster_id')) &&
             (!url.searchParams.get('user_id') ||
               row.user_id === url.searchParams.get('user_id')) &&
-            (!url.searchParams.get('status') ||
-              row.status === url.searchParams.get('status')),
+            (!status || row.status === status),
         ),
         url.searchParams,
       );
@@ -817,176 +1058,54 @@ export function createMockTransport({
     }
     if (resource === 'approvals') {
       if (!id && method === 'GET') {
+        const { items, counts } = await approvals.list(actor, url.searchParams);
         const listed = page(
-          state.approvals.filter(
-            (a) =>
-              state.clusters.some(
-                (c) =>
-                  c.id === a.cluster_id &&
-                  (a.requester.id === session?.id ||
-                    clusterAccess(c) === 'admin'),
-              ) &&
-              (!url.searchParams.get('status') ||
-                a.status === url.searchParams.get('status')) &&
-              (!url.searchParams.get('cluster_id') ||
-                a.cluster_id === url.searchParams.get('cluster_id')) &&
-              (url.searchParams.get('mine') !== 'true' ||
-                a.requester.id === session?.id),
-          ),
+          items,
           url.searchParams,
           100,
+          url.searchParams.get('reviewable') === 'true'
+            ? (a) =>
+                [
+                  { critical: 0, high: 1, medium: 2, low: 3 }[a.analysis.risk],
+                  a.expires_at,
+                  a.id,
+                ].join('|')
+            : undefined,
         );
+        // Lists are light: the preview, the receipt and the result stay on the request.
         return {
           ...listed,
+          counts,
           items: listed.items.map((approval) => ({
             ...approval,
             sql: [...approval.sql].slice(0, 2000).join(''),
             sql_truncated: [...approval.sql].length > 2000,
             result: null,
+            preview: null,
+            receipt: null,
           })),
         };
       }
-      if (!id) {
-        const cluster = required(
-          state.clusters.find((c) => c.id === body.cluster_id),
-        );
-        const level = clusterAccess(cluster);
-        if (level !== 'write' && level !== 'admin')
-          fail('forbidden', 'Write access is required.', 403);
-        const analysis = analyzeDemo(
-          String(body.sql),
-          required(policies.get(cluster.id)),
-        );
-        if (analysis.verdict === 'deny')
-          fail('query_denied', 'This SQL is blocked.', 422, analysis);
-        if (!String(body.reason ?? '').trim())
-          fail('validation', 'A reason is required.');
-        const approval: Approval = {
-          id: crypto.randomUUID(),
-          cluster_id: cluster.id,
-          cluster_name: cluster.name,
-          requester: { id: actor.id, email: actor.email, name: actor.name },
-          sql: String(body.sql),
-          reason: String(body.reason),
-          analysis,
-          status: 'pending',
-          error: null,
-          sql_truncated: false,
-          reviewer: null,
-          review_note: null,
-          result: null,
-          created_at: new Date(
-            Math.max(
-              Date.now(),
-              ...state.approvals.map((a) => Date.parse(a.created_at) + 1),
-            ),
-          ).toISOString(),
-          reviewed_at: null,
-          executed_at: null,
-          expires_at: new Date(Date.now() + 86400000).toISOString(),
-        };
-        state.approvals.unshift(approval);
-        audit('approval.create', 'approval', approval.id, {});
-        return approval;
-      }
-      const approval = required(state.approvals.find((a) => a.id === id));
-      const cluster = required(
-        state.clusters.find((c) => c.id === approval.cluster_id),
-      );
-      if (
-        !clusterAccess(cluster) ||
-        (approval.requester.id !== actor.id &&
-          clusterAccess(cluster) !== 'admin')
-      )
-        fail('forbidden', 'No access to this request.', 403);
-      if (!action) return approval;
-      if (
-        ['pending', 'approved'].includes(approval.status) &&
-        Date.parse(approval.expires_at) < Date.now()
-      ) {
-        approval.status = 'expired';
-        fail('conflict', 'This approval has expired.', 409);
-      }
-      if (action === 'approve' || action === 'reject') {
-        clusterAdmin(cluster);
-        if (approval.requester.id === actor.id)
-          fail('forbidden', 'You cannot review your own request.', 403);
-        if (approval.status !== 'pending')
-          fail('conflict', 'This request has already been reviewed.', 409);
-        if (action === 'reject' && !String(body.note ?? '').trim())
-          fail('validation', 'A rejection note is required.');
-        approval.status = action === 'approve' ? 'approved' : 'rejected';
-        approval.reviewer = {
-          id: actor.id,
-          email: actor.email,
-          name: actor.name,
-        };
-        approval.review_note = String(body.note ?? '');
-        approval.reviewed_at = now();
-      }
-      if (action === 'execute') {
-        if (
-          approval.requester.id !== actor.id &&
-          approval.reviewer?.id !== actor.id
-        )
-          fail('forbidden', 'Only the requester or reviewer may execute.', 403);
-        if (approval.status !== 'approved')
-          fail('conflict', 'Only an approved request can execute once.', 409);
-        const analysis = analyzeDemo(
-          approval.sql,
-          required(policies.get(cluster.id)),
-        );
-        if (analysis.verdict === 'deny')
-          fail(
-            'query_denied',
-            'Current policy blocks this SQL.',
-            422,
-            analysis,
-          );
-        approval.status = 'executing';
-        await wait(delay);
-        if (cluster.health.status === 'down') {
-          approval.status = 'failed';
-          approval.error = 'Target database unavailable';
-          approval.executed_at = now();
-          history(
-            actor,
-            cluster,
-            approval.sql,
-            'error',
-            analysis,
-            undefined,
-            approval.error,
-          );
-          fail('upstream', approval.error, 502);
-        }
-        approval.result = result(cluster, approval.sql, crypto.randomUUID());
-        approval.status = 'executed';
-        approval.executed_at = now();
-        history(
-          actor,
-          cluster,
-          approval.sql,
-          'ok',
-          approval.analysis,
-          approval.result,
-        );
-      }
-      audit(
-        `approval.${action === 'execute' ? 'executed' : action}`,
-        'approval',
-        approval.id,
-        {
-          note: approval.review_note,
-        },
-      );
-      return approval;
+      return approvals.route(id, action, method, body, actor);
+    }
+    if (resource === 'audit' && id === 'integrity') {
+      admin();
+      if (method !== 'GET') fail('not_found', 'Endpoint not found.', 404);
+      return chain.integrity();
+    }
+    if (resource === 'audit' && id === 'verify') {
+      admin();
+      if (method !== 'POST') fail('not_found', 'Endpoint not found.', 404);
+      return chain.verify(body);
     }
     if (resource === 'audit') {
       admin();
+      chain.seal();
+      const inRange = dateRange();
       return page(
         state.audit.filter(
           (event) =>
+            inRange(event.created_at) &&
             (!url.searchParams.get('action') ||
               event.action === url.searchParams.get('action')) &&
             (!url.searchParams.get('actor_id') ||
@@ -994,6 +1113,10 @@ export function createMockTransport({
         ),
         url.searchParams,
       );
+    }
+    if (resource === 'settings' && id === 'notices') {
+      admin();
+      return notices.route(action, method, body);
     }
     if (resource === 'settings' && id === 'network') {
       admin();
@@ -1019,7 +1142,7 @@ export function createMockTransport({
           allowed_cidrs: cidrs,
           trust_proxy_headers: body.trust_proxy_headers === true,
         };
-        audit('network.updated', 'settings', 'network', network);
+        audit('settings.network', 'settings', 'network', {});
       }
       return network;
     }

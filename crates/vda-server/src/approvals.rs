@@ -11,6 +11,7 @@ use crate::{
     db,
     error::{ApiError, Input},
     network::ClientIp,
+    notices::{self, Event},
     query::QueryInput,
     rbac,
 };
@@ -32,7 +33,7 @@ const APPROVAL_SQL: &str = "SELECT jsonb_build_object( 'id',a.id,'cluster_id',a.
            jsonb_build_object('id',a.agent_id,'name',a.agent_name) END,
          'sql',a.sql,'sql_truncated',false,'reason',a.reason,'analysis',a.analysis,
          'preview',a.preview,
-         'status',a.status,'error',a.error, 'reviewer',CASE WHEN r.id IS NULL THEN NULL ELSE
+         'status',a.status,'error',a.error,'error_code',a.error_code, 'reviewer',CASE WHEN r.id IS NULL THEN NULL ELSE
          jsonb_build_object('id',r.id,'email',r.email,'name',r.name) END,
          'review_note',a.review_note,'result',a.result,'receipt',a.receipt,'created_at',a.created_at,
          'reviewed_at',a.reviewed_at,'executed_at',a.executed_at,'expires_at',a.expires_at) FROM approvals a
@@ -62,10 +63,23 @@ async fn open(
     sql: String,
     reason: String,
     ip: std::net::IpAddr,
+    turn: Option<crate::limits::Held>,
 ) -> Result<Uuid, ApiError> {
     let (c, level) =
-        vda_core::access::require_level_effective(&state.db, actor, cluster_id, AccessLevel::Write)
+        vda_core::access::require_level_effective(&state.db, actor, cluster_id, AccessLevel::Read)
             .await?;
+    if level < AccessLevel::Write {
+        // An agent that can read here is told that its level is the problem,
+        // so it asks its owner instead of looking for another database.
+        return Err(match actor.agent {
+            Some(_) => ApiError::new(
+                StatusCode::FORBIDDEN,
+                "insufficient_access",
+                "Your access level does not allow writes on this database",
+            ),
+            None => ApiError::forbidden(),
+        });
+    }
     if reason.trim().is_empty()
         || reason.len() > 10000
         || sql.trim().is_empty()
@@ -93,19 +107,27 @@ async fn open(
             "Only a statement that changes data needs an approval",
         ));
     }
-    // A write hidden in WITH is not counted or bound: refuse it.
+    // A write after a WITH of reads is counted, but cannot be previewed or
+    // bound: refuse it. (The guard has denied a write inside WITH above: its
+    // rows are not counted.)
     if analysis
         .issues
         .iter()
-        .any(|issue| issue.code == "data_modifying_cte")
+        .any(|issue| issue.code == "write_after_with")
     {
         return Err(unsupported_write(
-            "A write inside WITH cannot be previewed or bound. Send each change as its own statement.",
+            "A write after WITH cannot be previewed or bound. Write the change without WITH.",
         ));
+    }
+    // An agent's proposal holds its turn (see `limits`). A turn that was
+    // lost is not used for target I/O: another call may have it now.
+    if let Some(turn) = &turn {
+        turn.renew(&state.db).await?;
     }
     if actor.agent.is_some() && dialect(&c) == vda_guard::Dialect::Postgres {
         check_agent_reads(state, actor, c.id, &sql, &reason, ip).await?;
     }
+    let id = Uuid::new_v4();
     // The dry run: the write runs and is rolled back. A write that fails here
     // would fail when it runs, so it is not stored. An agent's write is not
     // tried now: nothing an agent sends runs before a person looks at it. A
@@ -116,7 +138,7 @@ async fn open(
         None
     } else {
         Some(
-            vda_core::query::dry_run(
+            vda_core::query::dry_run_for_approval(
                 &state.core,
                 actor,
                 c.id,
@@ -126,12 +148,12 @@ async fn open(
                     task: None,
                 },
                 ip,
+                Some(id),
             )
             .await?,
         )
     };
     let binding = preview.as_ref().and_then(|preview| preview.binding.clone());
-    let id = Uuid::new_v4();
     let owner = db::user(&state.db, actor.user_id).await?;
     let agent = match &actor.agent {
         Some(scope) => {
@@ -144,6 +166,16 @@ async fn open(
         None => None,
     };
     let mut tx = state.db.begin().await?;
+    // The agent's limits on requests are checked again where the request is
+    // stored, under the lock of its turn: the counts read before the read
+    // check hold only while the turn is this call's.
+    if let Some(turn) = &turn {
+        turn.lock(&mut tx).await?;
+        if let Some(refused) = agent_request_limits(&mut *tx, turn.agent).await? {
+            tx.rollback().await?;
+            return Err(refused.error(state, turn.agent).await);
+        }
+    }
     sqlx::query(
         "INSERT INTO approvals(id,cluster_id,requester_id,sql,reason,analysis,status,preview,binding,
          agent_id,agent_name) VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10)",
@@ -168,6 +200,7 @@ async fn open(
     state
         .audit_details(&mut tx, &owner, "approval.create", Some(id), ip, details)
         .await?;
+    notices::enqueue(state, &mut tx, id, Event::Created).await?;
     tx.commit().await?;
     Ok(id)
 }
@@ -177,6 +210,15 @@ fn unsupported_write(message: &str) -> ApiError {
         "unsupported_write",
         message.to_owned(),
     )
+}
+/// The task recorded for an agent's read check: the agent's own task after a
+/// prefix, cut on a character boundary so that the whole stays within the
+/// 500 characters a task may have.
+fn read_check_task(task: &str) -> String {
+    const PREFIX: &str = "Read check for a proposed write: ";
+    let room = 500usize.saturating_sub(PREFIX.chars().count());
+    let task: String = task.trim().chars().take(room).collect();
+    format!("{PREFIX}{}", task.trim_end())
 }
 /// Before an agent's write is tried, the agent must be allowed to run, as a
 /// read, everything the write reads and computes. The dry run runs on the
@@ -213,7 +255,7 @@ async fn check_agent_reads(
         QueryInput {
             sql: read,
             query_id: None,
-            task: Some(format!("Read check for a proposed write: {task}")),
+            task: Some(read_check_task(task)),
         },
         ip,
         false,
@@ -235,6 +277,7 @@ pub async fn create(
         body.sql,
         body.reason,
         ip.0,
+        None,
     )
     .await?;
     Ok(Json(view(&state, id).await?))
@@ -251,6 +294,9 @@ pub struct ApprovalFilters {
     cluster_id: Option<Uuid>,
     #[serde(default)]
     mine: bool,
+    #[serde(default)]
+    reviewable: bool,
+    q: Option<String>,
     limit: Option<i64>,
     cursor: Option<String>,
 }
@@ -264,31 +310,57 @@ const STATUSES: [&str; 8] = [
     "expired",
     "withdrawn",
 ];
+/// The `status` filter of the list: one or more statuses, separated by commas.
+fn statuses(list: &str) -> Result<Vec<String>, ApiError> {
+    list.split(',')
+        .map(|status| {
+            if STATUSES.contains(&status) {
+                Ok(status.to_owned())
+            } else {
+                Err(ApiError::validation("Invalid approval status"))
+            }
+        })
+        .collect()
+}
+pub(crate) const LIST_VISIBLE: &str = "(viewer.org_role='admin' OR a.requester_id=$1 OR EXISTS(
+            SELECT 1 FROM grants g WHERE g.user_id=$1 AND g.level='admin'
+            AND (g.expires_at IS NULL OR g.expires_at>now())
+            AND ((g.scope='cluster' AND g.scope_id=c.id) OR (g.scope='project' AND g.scope_id=c.project_id))))";
+
 /// List accessible approval requests; expiration is also enforced without a scheduler.
 pub async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Query(filters): Query<ApprovalFilters>,
 ) -> Result<Json<Value>, ApiError> {
-    if filters
-        .status
-        .as_ref()
-        .is_some_and(|s| !STATUSES.contains(&s.as_str()))
-    {
-        return Err(ApiError::validation("Invalid approval status"));
-    }
-    sqlx::query(
-"UPDATE approvals SET status='expired' WHERE status IN ('pending','approved') AND expires_at<=now()",
-)
-.execute(&state.db).await?;
+    let status = filters.status.as_deref().map(statuses).transpose()?;
+    expire_due(&state, Due::All).await?;
     let limit = filters.limit.unwrap_or(50);
     if !(1..=100).contains(&limit) {
         return Err(ApiError::validation("Limit must be 1..=100"));
     }
+    // Review queues use (risk, expiry, id). Other lists retain their
+    // existing descending (creation, id) cursor.
+    let ranked = filters.reviewable;
+    let mut priority = 0_i32;
     let cursor = filters
         .cursor
         .as_deref()
-        .map(db::cursor::Cursor::decode)
+        .map(|value| {
+            let key = if ranked {
+                let (rank, key) = value
+                    .split_once('.')
+                    .ok_or_else(|| ApiError::validation("Invalid cursor"))?;
+                priority = match rank.as_bytes() {
+                    [digit @ b'0'..=b'3'] => i32::from(digit - b'0'),
+                    _ => return Err(ApiError::validation("Invalid cursor")),
+                };
+                key
+            } else {
+                value
+            };
+            db::cursor::Cursor::decode(key)
+        })
         .transpose()?;
     // The list is light: rows of a preview and the receipt are on the request.
     let projection = APPROVAL_SQL
@@ -299,25 +371,59 @@ pub async fn list(
         .replace("'result',a.result", "'result',NULL")
         .replace("'preview',a.preview", "'preview',NULL")
         .replace("'receipt',a.receipt", "'receipt',NULL");
-    let sql = format!("{projection} JOIN users viewer ON viewer.id=$1
-        WHERE (viewer.org_role='admin' OR a.requester_id=$1 OR EXISTS(
-            SELECT 1 FROM grants g WHERE g.user_id=$1 AND g.level='admin'
-            AND (g.expires_at IS NULL OR g.expires_at>now())
-            AND ((g.scope='cluster' AND g.scope_id=c.id) OR (g.scope='project' AND g.scope_id=c.project_id))))
-        AND ($2::text IS NULL OR a.status=$2) AND ($3::uuid IS NULL OR a.cluster_id=$3)
-        AND (NOT $4 OR a.requester_id=$1)
-        AND ($5::timestamptz IS NULL OR (a.created_at,a.id)<($5,$6))
-        ORDER BY a.created_at DESC,a.id DESC LIMIT $7");
-    let mut items: Vec<Value> = sqlx::query_scalar(&sql)
+    // Materialize only keys for counts and ordering. Fetch the light projection
+    // for the selected page, even when the filtered set spans many pages.
+    let (time, direction, op) = if ranked {
+        ("expires_at", "ASC", ">")
+    } else {
+        ("created_at", "DESC", "<")
+    };
+    let sql = format!("WITH visible AS (
+        SELECT a.id,a.status,a.requester_id,a.created_at,a.expires_at,
+            CASE WHEN $8 THEN CASE a.analysis->>'risk'
+                WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END
+                ELSE 0 END AS priority
+        FROM approvals a JOIN clusters c ON c.id=a.cluster_id
+        JOIN users viewer ON viewer.id=$1 JOIN users u ON u.id=a.requester_id
+        WHERE {LIST_VISIBLE}
+        AND ($3::uuid IS NULL OR a.cluster_id=$3)
+        AND (a.status <> 'pending' OR a.expires_at>now())
+        AND ($9::text IS NULL OR strpos(lower(concat_ws(' ',a.reason,a.sql,u.name,a.agent_name)),lower($9))>0
+            OR strpos(lower(u.email),lower($9))>0 OR strpos(lower(c.name),lower($9))>0)
+    ), totals AS (
+        SELECT jsonb_build_object('all',count(*),'mine',count(*) FILTER(WHERE requester_id=$1),
+            'pending',count(*) FILTER(WHERE status='pending'),
+            'approved',count(*) FILTER(WHERE status='approved'),
+            'executing',count(*) FILTER(WHERE status='executing'),
+            'done',count(*) FILTER(WHERE status IN ('executed','failed','rejected','withdrawn','expired')),
+            'reviewable',count(*) FILTER(WHERE status='pending' AND requester_id<>$1)) AS counts
+        FROM visible
+    ), batch AS (
+        SELECT id,priority,{time} AS sort_time FROM visible
+        WHERE ($2::text[] IS NULL OR status=ANY($2)) AND (NOT $4 OR requester_id=$1)
+        AND (NOT $8 OR (status='pending' AND requester_id<>$1))
+        AND ($5::timestamptz IS NULL OR (priority,{time},id) {op} ($10,$5,$6))
+        ORDER BY priority {direction},{time} {direction},id {direction} LIMIT $7
+    )
+    SELECT counts,rows.item,b.priority FROM totals LEFT JOIN batch b ON true
+    LEFT JOIN LATERAL ({projection} WHERE a.id=b.id) AS rows(item) ON true
+    ORDER BY b.priority {direction},b.sort_time {direction},b.id {direction}");
+    let rows: Vec<(Value, Option<Value>, Option<i32>)> = sqlx::query_as(&sql)
         .bind(user.id)
-        .bind(filters.status)
+        .bind(status)
         .bind(filters.cluster_id)
         .bind(filters.mine)
         .bind(cursor.as_ref().map(|c| c.created_at))
         .bind(cursor.as_ref().map(|c| c.id))
         .bind(limit + 1)
+        .bind(ranked)
+        .bind(filters.q)
+        .bind(priority)
         .fetch_all(&state.db)
         .await?;
+    let counts = rows.first().ok_or_else(ApiError::internal)?.0.clone();
+    let last_rank = rows.get(limit as usize - 1).and_then(|r| r.2);
+    let mut items: Vec<Value> = rows.into_iter().filter_map(|r| r.1).collect();
     // Bound SQL transfer to 8 KiB (2,000 maximum-width UTF-8 characters),
     // then truncate by Unicode characters independent of metadata DB encoding.
     use base64::Engine;
@@ -332,7 +438,29 @@ pub async fn list(
         item["sql"] = Value::String(sql.chars().take(2000).collect());
         item["sql_truncated"] = Value::Bool(truncated);
     }
-    Ok(Json(db::page(items, limit)?))
+    let next = if ranked && items.len() > limit as usize {
+        items.truncate(limit as usize);
+        let last = items.last().ok_or_else(ApiError::internal)?;
+        let key = db::cursor::Cursor {
+            created_at: serde_json::from_value(last["expires_at"].clone())
+                .map_err(|_| ApiError::internal())?,
+            id: serde_json::from_value(last["id"].clone()).map_err(|_| ApiError::internal())?,
+        };
+        Some(format!(
+            "{}.{}",
+            last_rank.ok_or_else(ApiError::internal)?,
+            key.encode()
+        ))
+    } else {
+        None
+    };
+    let mut page = db::page(items, limit)?;
+    let fields = page.as_object_mut().ok_or_else(ApiError::internal)?;
+    if ranked {
+        fields.insert("next_cursor".into(), json!(next));
+    }
+    fields.insert("counts".into(), counts);
+    Ok(Json(page))
 }
 async fn visible(state: &AppState, user: &User, id: Uuid) -> Result<(Uuid, Uuid), ApiError> {
     let (cluster_id, requester): (Uuid, Uuid) =
@@ -347,14 +475,107 @@ async fn visible(state: &AppState, user: &User, id: Uuid) -> Result<(Uuid, Uuid)
     }
     Ok((cluster_id, requester))
 }
-async fn expire(state: &AppState, id: Uuid) -> Result<(), ApiError> {
-    sqlx::query(
-        "UPDATE approvals SET status='expired' WHERE id=$1 AND status IN ('pending','approved') AND expires_at<=now()",
-    )
+/// Which requests a pass over the expired ones looks at.
+#[derive(Debug, Clone, Copy)]
+pub enum Due {
+    /// Every request.
+    All,
+    /// One request.
+    One(Uuid),
+    /// The requests of one agent.
+    Agent(Uuid),
+}
+/// Mark the requests whose time ran out as expired.
+///
+/// This is the one place that does it, for a list, a single request, an
+/// agent's requests and the scheduler alike. Each request that expires gets
+/// one audit row (`approval.expire`) and, if selected, one notice, in the
+/// transaction that changes it. That holds also when several handlers or
+/// nodes get here at once: the rows are locked in the order of their ids, a
+/// transaction that waited for a row sees its new state and leaves it out,
+/// and so only the transaction that changes a row writes for it.
+pub async fn expire_due(state: &AppState, due: Due) -> Result<(), ApiError> {
+    let (id, agent) = match due {
+        Due::All => (None, None),
+        Due::One(id) => (Some(id), None),
+        Due::Agent(agent) => (None, Some(agent)),
+    };
+    const DUE: &str = "status IN ('pending','approved') AND expires_at<=now()
+        AND ($1::uuid IS NULL OR id=$1) AND ($2::uuid IS NULL OR agent_id=$2)";
+    // Almost every call finds nothing: look first, without a transaction.
+    let any: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM approvals WHERE {DUE})"
+    ))
     .bind(id)
-    .execute(&state.db)
+    .bind(agent)
+    .fetch_one(&state.db)
     .await?;
+    if !any {
+        return Ok(());
+    }
+    let mut tx = state.db.begin().await?;
+    let expired: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "UPDATE approvals a SET status='expired'
+         FROM (SELECT id FROM approvals WHERE {DUE} ORDER BY id FOR UPDATE) due
+         WHERE a.id=due.id AND a.status IN ('pending','approved') RETURNING a.id"
+    ))
+    .bind(id)
+    .bind(agent)
+    .fetch_all(&mut *tx)
+    .await?;
+    for id in expired {
+        state
+            .audit_system(&mut tx, "approval.expire", id, json!({}))
+            .await?;
+        notices::enqueue(state, &mut tx, id, Event::Expired).await?;
+    }
+    tx.commit().await?;
     Ok(())
+}
+/// Mark the requests that a node claimed and never finished as failed with
+/// `outcome_unknown`: nobody knows whether the write ran. Like
+/// [`expire_due`], each request gets one audit row and one notice.
+pub async fn fail_abandoned(state: &AppState) -> Result<(), ApiError> {
+    vda_core::query::reconcile_history(&state.db).await;
+    // The claim's own timeout plus five minutes, so a change of the policy
+    // cannot retire a write that is still running.
+    const ABANDONED: &str = "status='executing' AND
+        COALESCE(execution_started_at,reviewed_at,created_at)<
+        now()-((execution_timeout_ms+300000)*interval '1 millisecond')";
+    let any: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM approvals WHERE {ABANDONED})"
+    ))
+    .fetch_one(&state.db)
+    .await?;
+    if !any {
+        return Ok(());
+    }
+    let mut tx = state.db.begin().await?;
+    let failed: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "UPDATE approvals a SET status='failed',
+         error='execution outcome unknown (node crashed or lost)',
+         error_code='outcome_unknown',executed_at=now()
+         FROM (SELECT id FROM approvals WHERE {ABANDONED} ORDER BY id FOR UPDATE) due
+         WHERE a.id=due.id AND a.status='executing' RETURNING a.id"
+    ))
+    .fetch_all(&mut *tx)
+    .await?;
+    for id in failed {
+        state
+            .audit_system(
+                &mut tx,
+                "approval.failed",
+                id,
+                json!({"code": "outcome_unknown", "recovered": true}),
+            )
+            .await?;
+        notices::enqueue(state, &mut tx, id, Event::Failed).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+async fn expire(state: &AppState, id: Uuid) -> Result<(), ApiError> {
+    expire_due(state, Due::One(id)).await
 }
 /// Return a visible approval request.
 pub async fn get(
@@ -423,6 +644,14 @@ pub async fn preview(
                     .assigned
                     .as_ref()
                     .map(|assigned| assigned.iter().map(|(name, _)| name.clone()).collect());
+                // The check creates a temporary view over `select` (parse
+                // analysis, no planning, no execution of the statement) and
+                // reads the catalog, in a transaction that is rolled back. A
+                // cast of a column is not evaluated then, but code that a
+                // database administrator attached to a type is: a domain's
+                // CHECK runs when a literal is coerced, and can read rows. So
+                // on a cluster whose policy masks any column, every database
+                // error of the check is hidden (`query::database_functions`).
                 vda_core::query::database_functions(
                     &state.core,
                     cluster,
@@ -444,7 +673,7 @@ pub async fn preview(
             )));
         }
     }
-    let preview = vda_core::query::dry_run(
+    let preview = vda_core::query::dry_run_for_approval(
         &state.core,
         &user.actor(),
         cluster,
@@ -454,6 +683,7 @@ pub async fn preview(
             task: None,
         },
         ip.0,
+        Some(id),
     )
     .await?;
     let mut tx = state.db.begin().await?;
@@ -481,6 +711,7 @@ pub async fn preview(
             json!({"affected_rows": preview.affected_rows, "bound_to": preview.bound_to}),
         )
         .await?;
+    notices::enqueue(&state, &mut tx, id, Event::Previewed).await?;
     tx.commit().await?;
     Ok(Json(view(&state, id).await?))
 }
@@ -525,9 +756,9 @@ async fn review(
         .fetch_one(&state.db)
         .await?;
         if !previewed {
-            return Err(ApiError::conflict(
-                "Preview the write before you approve it (POST /approvals/{id}/preview)",
-            ));
+            return Err(ApiError::conflict(format!(
+                "Preview the write before you approve it (POST /approvals/{id}/preview)"
+            )));
         }
     }
     let mut tx = state.db.begin().await?;
@@ -559,6 +790,12 @@ async fn review(
             ip,
         )
         .await?;
+    let event = if approved {
+        Event::Approved
+    } else {
+        Event::Rejected
+    };
+    notices::enqueue(state, &mut tx, id, event).await?;
     tx.commit().await?;
     view(state, id).await
 }
@@ -638,6 +875,7 @@ async fn withdraw_as(
             json!({"agent_id": agent}),
         )
         .await?;
+    notices::enqueue(state, &mut tx, id, Event::Withdrawn).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -723,6 +961,7 @@ async fn execute_inner(
         state,
         requester: original,
         executor: user.clone(),
+        agent: agent_name.and(agent_id),
         cluster,
         sql,
         id,
@@ -738,6 +977,8 @@ struct Execution {
     state: AppState,
     requester: User,
     executor: User,
+    /// The agent whose request this is.
+    agent: Option<Uuid>,
     cluster: Uuid,
     sql: String,
     id: Uuid,
@@ -751,6 +992,7 @@ impl Execution {
             state,
             requester,
             executor,
+            agent,
             cluster,
             sql,
             id,
@@ -765,7 +1007,7 @@ impl Execution {
                 "count"
             }
         });
-        let result = vda_core::query::run_approved_bound(
+        let result = vda_core::query::run_approved_for_request(
             &state.core,
             &requester.actor(),
             cluster,
@@ -777,62 +1019,114 @@ impl Execution {
             ip,
             timeout_ms,
             expected,
+            vda_core::query::Executor {
+                approval_id: id,
+                user_id: executor.id,
+                email: executor.email.clone(),
+                agent_id: agent,
+            },
         )
         .await;
-        let mut tx = state.db.begin().await?;
-        match result {
-            Ok(result) => {
-                sqlx::query(
-                    "UPDATE approvals SET status='executed',result=$2,executed_at=now() WHERE id=$1 AND status='executing'",
-                )
-                .bind(id)
-                .bind(json!(result))
-                .execute(&mut *tx)
-                .await?;
-                let receipt = receipt(&state, &mut tx, id, &executor, bound_to).await?;
-                sqlx::query("UPDATE approvals SET receipt=$2 WHERE id=$1")
+        // Retry only the metadata transaction. The executing -> terminal
+        // transition gates the receipt, audit and outbox even if the metadata
+        // database committed but its acknowledgement was lost.
+        let persist = async || {
+            let mut tx = state.db.begin().await?;
+            match &result {
+                Ok(result) => {
+                    let recorded = sqlx::query(
+                        "UPDATE approvals SET status='executed',result=$2,executed_at=now() WHERE id=$1 AND status='executing'",
+                    )
                     .bind(id)
-                    .bind(&receipt)
+                    .bind(json!(result))
                     .execute(&mut *tx)
-                    .await?;
-                state
-                    .audit_details(
-                        &mut tx,
-                        &requester,
-                        "approval.executed",
-                        Some(id),
-                        ip,
-                        json!({
-                            "affected_rows": result.affected_rows,
-                            "receipt_digest": receipt.get("digest"),
-                        }),
+                    .await?
+                    .rows_affected()
+                        == 1;
+                    if !recorded {
+                        // Recovery or a previous metadata COMMIT already won.
+                        return Ok::<_, ApiError>(());
+                    }
+                    let receipt = receipt(&state, &mut tx, id, &executor, bound_to).await?;
+                    sqlx::query("UPDATE approvals SET receipt=$2 WHERE id=$1")
+                        .bind(id)
+                        .bind(&receipt)
+                        .execute(&mut *tx)
+                        .await?;
+                    state
+                        .audit_details(
+                            &mut tx,
+                            &requester,
+                            "approval.executed",
+                            Some(id),
+                            ip,
+                            json!({
+                                "affected_rows": result.affected_rows,
+                                "receipt_digest": receipt.get("digest"),
+                            }),
+                        )
+                        .await?;
+                    notices::enqueue(&state, &mut tx, id, Event::Executed).await?;
+                }
+                Err(error) => {
+                    let recorded = sqlx::query(
+                        "UPDATE approvals SET status='failed',error=$2,error_code=$3,executed_at=now()
+                         WHERE id=$1 AND status='executing'",
                     )
-                    .await?;
-                tx.commit().await?;
-                view(&state, id).await
+                    .bind(id)
+                    .bind(&error.message)
+                    .bind(error.code)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+                        == 1;
+                    if !recorded {
+                        return Ok(());
+                    }
+                    state
+                        .audit_details(
+                            &mut tx,
+                            &requester,
+                            "approval.failed",
+                            Some(id),
+                            ip,
+                            json!({"code": error.code}),
+                        )
+                        .await?;
+                    notices::enqueue(&state, &mut tx, id, Event::Failed).await?;
+                }
             }
-            Err(error) => {
-                sqlx::query(
-                    "UPDATE approvals SET status='failed',error=$2,executed_at=now() WHERE id=$1 AND status='executing'",
-                )
-                .bind(id)
-                .bind(&error.message)
-                .execute(&mut *tx)
-                .await?;
-                state
-                    .audit_details(
-                        &mut tx,
-                        &requester,
-                        "approval.failed",
-                        Some(id),
-                        ip,
-                        json!({"code": error.code}),
-                    )
-                    .await?;
-                tx.commit().await?;
-                Err(error)
+            tx.commit().await?;
+            Ok(())
+        };
+        for delay in [0, 50, 250] {
+            if delay != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            match persist().await {
+                Ok(()) => {
+                    if let Err(error) = result {
+                        return Err(error);
+                    }
+                    if let Ok(saved) = view(&state, id).await {
+                        if saved.get("status").and_then(Value::as_str) == Some("executed") {
+                            return Ok(saved);
+                        }
+                    }
+                    break;
+                }
+                Err(error) => tracing::warn!(%id, %error, "approval finalization unconfirmed"),
             }
         }
+        // The claim stays consumed. Never invite a replay or issue an
+        // unsigned receipt if metadata remains unavailable.
+        tracing::error!(%id, "approval metadata unavailable after execution");
+        result.map(|result| {
+            json!({
+                "id":id, "status":"executed", "result":result,
+                "receipt":null, "metadata_pending":true
+            })
+        })
     }
 }
 
@@ -876,12 +1170,7 @@ async fn receipt(
 }
 /// Add the digest and the signature to a receipt body.
 fn seal(state: &AppState, mut body: Value) -> Value {
-    use sha2::{Digest, Sha256};
-    let text = canonical(&body).to_string();
-    let digest: String = Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = digest_of(&body);
     let signature = state.core.crypto.sign(digest.as_bytes());
     if let Some(object) = body.as_object_mut() {
         object.insert("digest".into(), Value::String(digest));
@@ -930,9 +1219,13 @@ pub async fn get_receipt(
         && receipt.get("sql") == Some(&json!(sql))
         && receipt.pointer("/cluster/id") == Some(&json!(cluster));
     let signed_here = receipt.get("key_id") == Some(&json!(key_id(&state)));
+    // The content matches its own digest. That needs no key, so it can be
+    // checked also for a receipt signed before the master key changed.
+    let content_matches = digest_matches(&receipt);
     Ok(Json(json!({
         "receipt": receipt,
-        "valid": belongs && intact(&state, &receipt),
+        "valid": belongs && content_matches && intact(&state, &receipt),
+        "digest_matches": content_matches,
         "signed_with_current_key": signed_here,
     })))
 }
@@ -947,20 +1240,35 @@ fn key_id(state: &AppState) -> String {
         .take(16)
         .collect()
 }
-fn intact(state: &AppState, receipt: &Value) -> bool {
+/// The SHA-256 of a receipt body, as `seal` computes it.
+fn digest_of(body: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(canonical(body).to_string().as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+/// The receipt's content is what its digest says, whoever signed it.
+fn digest_matches(receipt: &Value) -> bool {
     let mut body = receipt.clone();
     let Some(object) = body.as_object_mut() else {
         return false;
     };
-    let (Some(Value::String(digest)), Some(Value::String(signature))) =
-        (object.remove("digest"), object.remove("signature"))
-    else {
+    object.remove("signature");
+    let Some(Value::String(digest)) = object.remove("digest") else {
         return false;
     };
     // Keys may come back from `jsonb` in any order; the digest does not care.
-    let resealed = seal(state, body);
-    resealed.get("digest") == Some(&Value::String(digest.clone()))
-        && state.core.crypto.verify(digest.as_bytes(), &signature)
+    digest_of(&body) == digest
+}
+/// The digest matches the content and was signed with this master key.
+fn intact(state: &AppState, receipt: &Value) -> bool {
+    let (Some(Value::String(digest)), Some(Value::String(signature))) =
+        (receipt.get("digest"), receipt.get("signature"))
+    else {
+        return false;
+    };
+    digest_matches(receipt) && state.core.crypto.verify(digest.as_bytes(), signature)
 }
 
 /// How many requests one agent may have waiting at once.
@@ -976,71 +1284,159 @@ pub(crate) async fn propose_for_agent(
     sql: String,
     task: String,
     ip: std::net::IpAddr,
+    turn: crate::limits::Held,
 ) -> Result<Value, ApiError> {
     // Each request costs a person's time, so an agent may have only a few
-    // open at once.
-    let open_requests: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM approvals WHERE agent_id=$1 AND status IN ('pending','approved','executing')
-           AND expires_at>now()",
-    )
-    .bind(identity.agent_id)
-    .fetch_one(&state.db)
-    .await?;
-    let last_hour: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM approvals WHERE agent_id=$1 AND created_at>now()-interval '1 hour'",
-    )
-    .bind(identity.agent_id)
-    .fetch_one(&state.db)
-    .await?;
-    if last_hour >= PROPOSALS_PER_HOUR {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "Too many writes asked for in one hour",
-        )
-        .details(json!({"retry_after_seconds": 600})));
+    // open at once. Checked before the read check, so a refused request
+    // costs nothing, and again where it is stored.
+    if let Some(refused) = agent_request_limits(&state.db, identity.agent_id).await? {
+        return Err(refused.error(state, identity.agent_id).await);
     }
-    if open_requests >= OPEN_REQUESTS_PER_AGENT {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too_many_open_requests",
-            "You have too many writes waiting for a person; wait for them or withdraw one",
-        )
-        .details(json!({"limit": OPEN_REQUESTS_PER_AGENT})));
-    }
-    let id = open(state, &identity.actor, cluster, sql, task, ip).await?;
+    let id = open(state, &identity.actor, cluster, sql, task, ip, Some(turn)).await?;
     status_for_agent(state, identity, id).await
+}
+/// Which limit on an agent's requests one more request would pass.
+enum RequestLimit {
+    PerHour,
+    Open,
+}
+/// The limit one more request of the agent would pass, if any.
+async fn agent_request_limits<'c, E>(db: E, agent: Uuid) -> Result<Option<RequestLimit>, ApiError>
+where
+    E: sqlx::PgExecutor<'c>,
+{
+    let (open_requests, last_hour): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM approvals WHERE agent_id=$1
+                  AND status IN ('pending','approved','executing') AND expires_at>now()),
+                (SELECT count(*) FROM approvals WHERE agent_id=$1
+                  AND created_at>now()-interval '1 hour')",
+    )
+    .bind(agent)
+    .fetch_one(db)
+    .await?;
+    Ok(if last_hour >= PROPOSALS_PER_HOUR {
+        Some(RequestLimit::PerHour)
+    } else if open_requests >= OPEN_REQUESTS_PER_AGENT {
+        Some(RequestLimit::Open)
+    } else {
+        None
+    })
+}
+impl RequestLimit {
+    async fn error(self, state: &AppState, agent: Uuid) -> ApiError {
+        match self {
+            Self::PerHour => ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Too many writes asked for in one hour",
+            )
+            .details(json!({"retry_after_seconds": 600})),
+            Self::Open => {
+                let requests = match open_requests_of(state, agent).await {
+                    Ok(requests) => requests,
+                    Err(error) => return error,
+                };
+                ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "too_many_open_requests",
+                    "You have too many writes waiting for a person; wait for them or withdraw one",
+                )
+                .details(json!({
+                    "limit": OPEN_REQUESTS_PER_AGENT,
+                    "requests": requests,
+                }))
+            }
+        }
+    }
+}
+/// The agent's requests that wait for a person or are running, newest
+/// first: the same requests that count toward `OPEN_REQUESTS_PER_AGENT`.
+pub(crate) async fn open_for_agent(
+    state: &AppState,
+    identity: &AgentIdentity,
+) -> Result<Vec<Value>, ApiError> {
+    open_requests_of(state, identity.agent_id).await
+}
+async fn open_requests_of(state: &AppState, agent: Uuid) -> Result<Vec<Value>, ApiError> {
+    expire_due(state, Due::Agent(agent)).await?;
+    Ok(sqlx::query_scalar(
+        "SELECT jsonb_build_object('approval_id',a.id,'database',a.cluster_id,'status',a.status,
+           'task',a.reason,'created_at',a.created_at,'expires_at',a.expires_at)
+         FROM approvals a WHERE a.agent_id=$1 AND a.status IN ('pending','approved','executing')
+           AND a.expires_at>now()
+         ORDER BY a.created_at DESC,a.id DESC LIMIT $2",
+    )
+    .bind(agent)
+    .bind(OPEN_REQUESTS_LISTED)
+    .fetch_all(&state.db)
+    .await?)
+}
+/// How many open requests `open_for_agent` lists at most.
+const OPEN_REQUESTS_LISTED: i64 = 20;
+/// What an agent reads about a write that failed when it ran. The text in
+/// `error` is for people: it can hold counts from the dry run and database
+/// messages.
+const FAILED_CHANGED: &str = "The data changed after the approval, so the write was not run.";
+const FAILED_UNKNOWN: &str = "Nobody knows whether the write ran. Your owner can see more.";
+const FAILED_OTHER: &str = "The write failed when it ran. Your owner can see why.";
+const FAILED_ABOVE_LIMIT: &str = "The write was not run: it changes more rows than this database's row limit now allows. The request is used up.";
+/// What an agent is told about a failed write, from the code stored for
+/// people: one of four codes, a fixed sentence and a fix. The data changed
+/// (ask again), nobody knows whether it ran (stop), the database's row
+/// limit is now below the approved count (ask the owner; ask again only if the
+/// limit was raised), and any other failure, or none stored (ask the
+/// owner). A failed write is never told to retry, to pick another database
+/// or to rewrite its SQL.
+fn failure(stored: Option<&str>) -> (&'static str, &'static str, vda_core::teach::Fix) {
+    let (code, text) = match stored {
+        Some("effect_changed") => ("effect_changed", FAILED_CHANGED),
+        Some("outcome_unknown") => ("outcome_unknown", FAILED_UNKNOWN),
+        Some("approved_above_limit") => ("approved_above_limit", FAILED_ABOVE_LIMIT),
+        _ => ("write_failed", FAILED_OTHER),
+    };
+    let fix = vda_core::teach::for_error(&ApiError::new(StatusCode::CONFLICT, code, text));
+    (code, text, fix)
 }
 /// What an agent may know about its request: the state, whether a person
 /// has previewed it, the reviewer's note, and after it ran the count of
-/// changed rows. Never rows, never counts before a person approved it.
+/// changed rows. When it failed: one of four codes, a fixed sentence and a
+/// fix. Never rows, never counts before a person approved it.
 pub(crate) async fn status_for_agent(
     state: &AppState,
     identity: &AgentIdentity,
     id: Uuid,
 ) -> Result<Value, ApiError> {
     expire(state, id).await?;
-    let row: Option<Value> = sqlx::query_scalar(
+    type Row = (Value, Option<String>);
+    let row: Option<Row> = sqlx::query_as(
         "SELECT jsonb_build_object('approval_id',a.id,'database',a.cluster_id,'status',a.status,
            'previewed',coalesce((a.preview->>'supported')::boolean,false),'review_note',a.review_note,
-           'executed_rows',a.result->'affected_rows',
-           'error',CASE WHEN a.error IS NULL THEN NULL
-             WHEN a.error LIKE 'The data changed after the approval%' THEN a.error
-             ELSE 'The write failed when it ran. Your owner can see why.' END,
-           'created_at',a.created_at,'expires_at',a.expires_at,'executed_at',a.executed_at)
+           'executed_rows',a.result->'affected_rows','error_code',NULL,'error',NULL,
+           'created_at',a.created_at,'expires_at',a.expires_at,'executed_at',a.executed_at),
+           a.error_code
          FROM approvals a WHERE a.id=$1 AND a.agent_id=$2",
     )
     .bind(id)
     .bind(identity.agent_id)
     .fetch_optional(&state.db)
     .await?;
-    row.ok_or_else(|| {
+    let (mut view, stored) = row.ok_or_else(|| {
         ApiError::new(
             StatusCode::NOT_FOUND,
             "approval_not_found",
             "No request of this agent has this id",
         )
-    })
+    })?;
+    // The stored code is for people; the agent reads one of four.
+    if view.get("status").and_then(Value::as_str) == Some("failed") {
+        let (code, text, fix) = failure(stored.as_deref());
+        if let Some(object) = view.as_object_mut() {
+            object.insert("error_code".into(), json!(code));
+            object.insert("error".into(), json!(text));
+            object.insert("fix".into(), json!(fix));
+        }
+    }
+    Ok(view)
 }
 /// An agent withdraws a request that it made and that has not run.
 pub(crate) async fn withdraw_for_agent(
@@ -1058,7 +1454,50 @@ pub(crate) async fn withdraw_for_agent(
 
 #[cfg(test)]
 mod tests {
-    use super::canonical;
+    use super::{canonical, failure, read_check_task};
+
+    #[test]
+    fn an_agent_reads_one_of_four_outcomes_of_a_failed_write() {
+        for (stored, code, action) in [
+            (Some("effect_changed"), "effect_changed", "propose_write"),
+            (Some("outcome_unknown"), "outcome_unknown", "stop"),
+            (
+                Some("approved_above_limit"),
+                "approved_above_limit",
+                "ask_owner",
+            ),
+            (Some("upstream"), "write_failed", "ask_owner"),
+            (Some("busy"), "write_failed", "ask_owner"),
+            (None, "write_failed", "ask_owner"),
+        ] {
+            let (shown, text, fix) = failure(stored);
+            assert_eq!((shown, fix.action), (code, action), "{stored:?}");
+            assert!(!text.chars().any(|c| c.is_ascii_digit()));
+            assert_eq!(fix.retry_after_seconds, None);
+        }
+        assert!(failure(Some("outcome_unknown"))
+            .1
+            .starts_with("Nobody knows"));
+        // The sentence and the fix agree: the write did not run, the
+        // request is used up, and only a raised limit makes asking again
+        // worth it.
+        let (_, text, fix) = failure(Some("approved_above_limit"));
+        assert!(text.starts_with("The write was not run"), "{text}");
+        assert!(fix.hint.contains("only if"), "{}", fix.hint);
+        assert!(!fix.hint.contains("failed when it ran"), "{}", fix.hint);
+    }
+
+    #[test]
+    fn a_read_check_task_stays_within_the_task_limit() {
+        let long = "é".repeat(500);
+        let task = read_check_task(&long);
+        assert_eq!(task.chars().count(), 500);
+        assert!(vda_core::query::validate_task(&task).is_ok());
+        assert_eq!(
+            read_check_task("Fix note 2"),
+            "Read check for a proposed write: Fix note 2"
+        );
+    }
     use serde_json::{json, Map, Value};
 
     #[test]

@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import type { Cluster } from '../../api/types';
 import { cloudLine } from '../../lib/cloud';
-import { Badge, HealthBadge, Tip } from './index';
+import { useClusterListPath } from '../../lib/remembered-project';
+import { Badge, EnvBadge, HealthBadge, Tip } from './index';
 
 /** Where a cluster runs. Plain text with no colour: colour is kept for risk. */
 export function CloudLabel({
@@ -25,22 +26,20 @@ export function ClusterHeading({
   cluster: Cluster;
   children?: ReactNode;
 }) {
+  const clusterListPath = useClusterListPath();
   return (
     <div className="cluster-heading-compact">
       <Tip text="All clusters">
         <Link
           className="button ghost icon"
-          to="/clusters"
+          to={clusterListPath()}
           aria-label="All clusters"
         >
           <ArrowLeft size={16} />
         </Link>
       </Tip>
       <h1>{cluster.name}</h1>
-      <span className={`environment-word ${cluster.environment}`}>
-        {cluster.environment.charAt(0).toUpperCase() +
-          cluster.environment.slice(1)}
-      </span>
+      <EnvBadge environment={cluster.environment} />
       <CloudLabel cluster={cluster} />
       <HealthBadge
         status={cluster.health.status}

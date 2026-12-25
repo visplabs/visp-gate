@@ -19,6 +19,7 @@ export const SafetyPanel = memo(function SafetyPanel({
   retry,
   suggestions,
   onApplyFix,
+  showVerdict = true,
 }: {
   analysis?: Analysis;
   pending?: boolean;
@@ -30,6 +31,9 @@ export const SafetyPanel = memo(function SafetyPanel({
   suggestions?: Suggestion[];
   /** Enables fix buttons; omitted where SQL cannot be edited (e.g. approvals). */
   onApplyFix?: (fix: Fix) => void;
+  /** False in the console, where the pre-flight bar beside the Run button
+   * says the verdict; the panel then holds the details only. */
+  showVerdict?: boolean;
 }) {
   const verdict = analysis?.verdict;
   const hints =
@@ -62,27 +66,37 @@ export const SafetyPanel = memo(function SafetyPanel({
         <ErrorPanel error={error} retry={retry} />
       ) : (
         <>
-          <div
-            className={`verdict ${analyzing ? 'neutral' : tone}`}
-            aria-live="polite"
-            aria-busy={pending}
-          >
-            <Icon size={21} />
-            <strong>
-              {analyzing
-                ? 'Analyzing…'
-                : verdict === 'allow'
-                  ? 'Safe to run'
-                  : verdict === 'requires_approval'
-                    ? 'Needs approval'
-                    : analysis
-                      ? 'Blocked'
-                      : 'Waiting for SQL'}
-            </strong>
-            {pending && analysis && (
-              <small className="verdict-updating">Updating…</small>
-            )}
-          </div>
+          {showVerdict ? (
+            <div
+              className={`verdict ${analyzing ? 'neutral' : tone}`}
+              aria-live="polite"
+              aria-busy={pending}
+            >
+              <Icon size={21} />
+              <strong>
+                {analyzing
+                  ? 'Analyzing…'
+                  : verdict === 'allow'
+                    ? 'Safe to run'
+                    : verdict === 'requires_approval'
+                      ? 'Needs approval'
+                      : analysis
+                        ? 'Blocked'
+                        : 'Waiting for SQL'}
+              </strong>
+              {pending && analysis && (
+                <small className="verdict-updating">Updating…</small>
+              )}
+            </div>
+          ) : (
+            !analysis && (
+              <p className="muted">
+                {analyzing
+                  ? 'The guard is checking this statement.'
+                  : 'The details of the check appear here.'}
+              </p>
+            )
+          )}
           {analysis && (
             <>
               <div className="risk-row">
@@ -231,6 +245,14 @@ function issueHelp(code: string): string {
       'The policy bounds the result size to protect the database. Narrow your WHERE condition if you need a different set of rows.',
     ddl_disabled:
       'Schema changes are disabled by this cluster policy. Ask the policy owner to review the intended change.',
+    mysql_schema_change:
+      'MySQL commits most schema changes by itself, so the gateway could neither limit nor undo them. No policy or access lets them run here: make the change with a migration tool or the database’s own administration.',
+    explain_analyze_write:
+      'EXPLAIN ANALYZE runs the statement, and the rows a write changes would not be counted. Use EXPLAIN without ANALYZE for the plan, or run or request the write itself.',
+    data_modifying_cte:
+      'The database counts only the outer statement’s rows, so a write inside WITH or a subquery could not be limited. Send each change as its own INSERT, UPDATE or DELETE.',
+    write_after_with:
+      'This write runs and is counted, but an approval request cannot preview it. To request it, write it without WITH.',
     masked_data_serialization:
       'Whole-row serialization prevents reliable column masking. Select individual columns so the gateway can mask protected values.',
   };

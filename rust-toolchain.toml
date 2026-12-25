@@ -1,3 +1,5 @@
 [toolchain]
-channel = "stable"
+# The one place that sets the Rust version: rustup reads it on a developer's
+# machine, in CI, in the Docker build and in the release build.
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]

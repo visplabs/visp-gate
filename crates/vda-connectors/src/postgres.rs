@@ -111,17 +111,32 @@ async fn command(connection: &mut PgConnection, sql: &str) -> Result<(), Connect
     Ok(())
 }
 
+/// Stop the statement on the server when the connection is dropped before
+/// its work finished: the future that ran it was dropped (its task aborted,
+/// its client gone). Closing the connection alone does not stop it; the
+/// server would run it until it ends or times out.
+fn cancel_on_discard(connection: &mut GuardedConnection<sqlx::Postgres>, pool: &PgPool, pid: i32) {
+    let pool = pool.clone();
+    connection.on_discard(move || {
+        // Dropping outside a runtime (e.g. during shutdown) must not panic.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                cancel::postgres(&pool, pid).await;
+            });
+        }
+    });
+}
 pub(crate) async fn execute(
     pool: &PgPool,
     sql: &str,
     limits: &ExecLimits,
-    write_cap: Option<u64>,
+    write_cap: Option<(u64, &crate::CommitState)>,
     token: CancellationToken,
 ) -> Result<QueryResult, ConnectorError> {
     let start = Instant::now();
     let timeout = limits::hard_timeout(limits);
     let acquired = cancel::race(
-        async { pool.acquire().await.map_err(cancel::error) },
+        async { pool.acquire().await.map_err(cancel::connect_error) },
         &token,
         timeout,
     )
@@ -135,8 +150,9 @@ pub(crate) async fn execute(
             .await
             .map_err(cancel::error)?;
         pid.store(id, Ordering::Relaxed);
+        cancel_on_discard(&mut connection, pool, id);
         setup(&mut connection, limits, write_cap.is_some()).await?;
-        let result = if let Some(cap) = write_cap {
+        let result = if let Some((cap, _)) = write_cap {
             write(&mut connection, sql, None, limits, cap).await
         } else {
             read(&mut connection, sql, limits).await
@@ -144,15 +160,11 @@ pub(crate) async fn execute(
         match result {
             Ok(result) if result.truncated && write_cap.is_none() => Ok(result),
             Ok(result) => {
-                command(
-                    &mut connection,
-                    if write_cap.is_some() {
-                        "COMMIT"
-                    } else {
-                        "ROLLBACK"
-                    },
-                )
-                .await?;
+                if let Some((_, commit)) = write_cap {
+                    commit.send(connection.execute("COMMIT")).await?;
+                } else {
+                    command(&mut connection, "ROLLBACK").await?;
+                }
                 // The pool's after_release reset clears session state before reuse.
                 connection.clean();
                 Ok(result)
@@ -167,6 +179,7 @@ pub(crate) async fn execute(
     };
     let remaining = timeout.saturating_sub(start.elapsed());
     let result = cancel::race(operation, &token, remaining).await;
+    let result = cancel::classify(result, write_cap.map(|(_, state)| state));
     if matches!(
         result,
         Err(ConnectorError::Cancelled | ConnectorError::Timeout)
@@ -177,6 +190,9 @@ pub(crate) async fn execute(
         if id != 0 {
             cancel::postgres(pool, id).await;
         }
+        // Sent: the drop need not send it again. Cleared only now, so a drop
+        // while the cancel was still on its way sends it instead.
+        connection.clear_discard_hook();
         // Drop closes unfinished transactions; pool capacity stays reserved until close.
     }
     result.map(|mut result| {
@@ -191,13 +207,13 @@ async fn in_write_transaction<T>(
     pool: &PgPool,
     limits: &ExecLimits,
     token: CancellationToken,
-    commit: bool,
+    commit: Option<&crate::CommitState>,
     body: impl AsyncFnOnce(&mut PgConnection) -> Result<T, ConnectorError>,
 ) -> Result<T, ConnectorError> {
     let start = Instant::now();
     let timeout = limits::hard_timeout(limits);
     let acquired = cancel::race(
-        async { pool.acquire().await.map_err(cancel::error) },
+        async { pool.acquire().await.map_err(cancel::connect_error) },
         &token,
         timeout,
     )
@@ -211,10 +227,15 @@ async fn in_write_transaction<T>(
             .await
             .map_err(cancel::error)?;
         pid.store(id, Ordering::Relaxed);
+        cancel_on_discard(&mut connection, pool, id);
         setup(&mut connection, limits, true).await?;
         match body(&mut connection).await {
             Ok(value) => {
-                command(&mut connection, if commit { "COMMIT" } else { "ROLLBACK" }).await?;
+                if let Some(commit) = commit {
+                    commit.send(connection.execute("COMMIT")).await?;
+                } else {
+                    command(&mut connection, "ROLLBACK").await?;
+                }
                 connection.clean();
                 Ok(value)
             }
@@ -228,6 +249,7 @@ async fn in_write_transaction<T>(
     };
     let remaining = timeout.saturating_sub(start.elapsed());
     let result = cancel::race(operation, &token, remaining).await;
+    let result = cancel::classify(result, commit);
     if matches!(
         result,
         Err(ConnectorError::Cancelled | ConnectorError::Timeout)
@@ -237,6 +259,9 @@ async fn in_write_transaction<T>(
         if id != 0 {
             cancel::postgres(pool, id).await;
         }
+        // Sent: the drop need not send it again. Cleared only now, so a drop
+        // while the cancel was still on its way sends it instead.
+        connection.clear_discard_hook();
     }
     result
 }
@@ -339,7 +364,7 @@ pub(crate) async fn database_functions(
       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
       ORDER BY 1";
-    in_write_transaction(pool, limits, token, false, async |connection| {
+    in_write_transaction(pool, limits, token, None, async |connection| {
         command(
             connection,
             &format!(
@@ -353,6 +378,10 @@ pub(crate) async fn database_functions(
             .await
             .map_err(cancel::error)?;
         if let Some((table, columns)) = target {
+            // Deliberately blind to case on both sides: a column that differs
+            // only by case is checked too. Checking an extra column is
+            // harmless; missing one would let its cast function run in the
+            // preview.
             let columns =
                 columns.map(|columns| columns.iter().map(|c| c.to_lowercase()).collect::<Vec<_>>());
             let casts: Vec<String> = sqlx::query_scalar(CASTS)
@@ -380,7 +409,7 @@ pub(crate) async fn dry_run(
     let start = Instant::now();
     let target_limits = target_limits(limits, cap);
     // Never committed: a dry run changes nothing.
-    in_write_transaction(pool, limits, token, false, async |connection| {
+    in_write_transaction(pool, limits, token, None, async |connection| {
         let keyed = has_row_keys(connection, sql.table).await?;
         let targets = match sql.target_keys.filter(|_| keyed) {
             Some(keys) => Some(target_keys(connection, keys, &target_limits).await?.1),
@@ -407,11 +436,20 @@ pub(crate) async fn bound_write(
     limits: &ExecLimits,
     cap: u64,
     token: CancellationToken,
+    commit: &crate::CommitState,
 ) -> Result<QueryResult, ConnectorError> {
     let start = Instant::now();
+    // The policy's limit was lowered below the approved count after the
+    // approval: the write may not run, whatever the data is now.
+    if expected.affected_rows > cap {
+        return Err(ConnectorError::ApprovedAboveLimit {
+            approved: expected.affected_rows,
+            limit: cap,
+        });
+    }
     let target_limits = target_limits(limits, cap);
     let changed = |reason: &str| ConnectorError::EffectChanged(reason.into());
-    in_write_transaction(pool, limits, token, true, async |connection| {
+    in_write_transaction(pool, limits, token, Some(commit), async |connection| {
         // The target rows are read with FOR UPDATE: from here to the commit
         // nobody else can change them. The write is then limited to exactly
         // these rows, so a row that joins the target set later (through a
@@ -420,8 +458,12 @@ pub(crate) async fn bound_write(
         let (statement, keys) = match (sql.target_keys, sql.bound_write) {
             (Some(keys_sql), Some(bound)) if keyed => {
                 let (keys, targets) = target_keys(connection, keys_sql, &target_limits).await?;
+                // The approved count is within the limit (checked above), so
+                // more targets than the limit means the rows changed.
                 if !targets.complete {
-                    return Err(changed("it now targets more rows than may be changed"));
+                    return Err(changed(
+                        "it now targets more rows than the policy allows to be changed",
+                    ));
                 }
                 if expected
                     .rows_fingerprint
@@ -452,12 +494,33 @@ pub(crate) async fn bound_write(
     })
     .await
 }
+/// Prepare the statement before it runs: PostgreSQL parses it, resolves its
+/// names and types and rewrites views (Parse and Describe), and plans
+/// nothing and by itself reads no table row. Code that a database
+/// administrator attached to a type (a domain's CHECK, a base type's input
+/// function) runs here when the statement coerces a literal to that type
+/// (`'{1}'::a_domain[]`); if it reads rows, its error is labelled as raised
+/// while preparing too (see `vda_core::diagnostics`). To describe a result column of a type
+/// that is not built in, SQLx also runs fixed queries on the type catalog
+/// (`pg_type`, `pg_enum`, `pg_attribute`, `pg_range`) with OIDs bound; their
+/// errors count as raised while preparing too, and can only be about the
+/// catalog. Every statement that `read` and `write` run passes here first,
+/// so an error from here is one raised while preparing.
+///
+/// The connection is settled first. A read that stopped at its budget left
+/// the rest of its response unread, and SQLx reads it before the next
+/// message: a later row's error (one raised while running, which can quote
+/// a value) would otherwise come back as this prepare's error. A Sync and
+/// its ReadyForQuery leave nothing pending; an error on the way is mapped as
+/// one raised while running. Only then is anything labelled as raised while
+/// preparing.
 async fn describe(connection: &mut PgConnection, sql: &str) -> Result<Vec<Column>, ConnectorError> {
+    connection.ping().await.map_err(cancel::error)?;
     Ok(decode::columns(
         connection
             .prepare(sql)
             .await
-            .map_err(cancel::error)?
+            .map_err(cancel::prepare_error)?
             .columns(),
     ))
 }
@@ -550,7 +613,8 @@ pub(crate) async fn explain(
 }
 
 pub(crate) async fn health(pool: &PgPool, report: &mut HealthReport) -> Result<(), ConnectorError> {
-    let mut connection = GuardedConnection::new(pool.acquire().await.map_err(cancel::error)?);
+    let mut connection =
+        GuardedConnection::new(pool.acquire().await.map_err(cancel::connect_error)?);
     let start = Instant::now();
     sqlx::query("SELECT 1")
         .persistent(false)

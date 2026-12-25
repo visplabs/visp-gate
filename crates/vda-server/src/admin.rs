@@ -8,7 +8,7 @@ use crate::{
     rbac,
 };
 use axum::{
-    extract::{Path, Query, State},
+    extract::{rejection::QueryRejection, Path, Query, State},
     http::StatusCode,
     Extension, Json,
 };
@@ -76,17 +76,21 @@ pub(crate) async fn create_user(
     role(&body.org_role)?;
     let hash = crate::auth::hash_password(body.password).await?;
     let id = Uuid::new_v4();
+    let email = body.email.trim().to_lowercase();
     let mut tx = state.db.begin().await?;
     sqlx::query("INSERT INTO users(id,email,name,password_hash,org_role) VALUES ($1,$2,$3,$4,$5)")
         .bind(id)
-        .bind(body.email.trim().to_lowercase())
+        .bind(&email)
         .bind(body.name)
         .bind(hash)
         .bind(body.org_role)
         .execute(&mut *tx)
         .await?;
+    // Events about a person record the email, so the audit log can still name
+    // them after the account is deleted.
+    let details = json!({"email":email});
     state
-        .audit_change(&mut tx, &user, "user.create", Some(id), ip.0)
+        .audit_details(&mut tx, &user, "user.create", Some(id), ip.0, details)
         .await?;
     tx.commit().await?;
     Ok(Json(db::user(&state.db, id).await?))
@@ -126,14 +130,20 @@ pub(crate) async fn update_user(
     };
     let revoke = body.disabled == Some(true) || password.is_some() || body.org_role.is_some();
     let mut tx = state.db.begin().await?;
+    if body.disabled.is_some() || body.org_role.is_some() {
+        lock_the_administrators(&mut tx).await?;
+    }
+    if body.disabled == Some(true) || body.org_role.as_deref().is_some_and(|r| r != "admin") {
+        keep_an_administrator(&mut tx, id).await?;
+    }
     // Agent tokens end only when something is really taken away. The console
     // sends the role and the disabled flag on every save, also when unchanged.
-    let before: Option<(String, bool)> =
-        sqlx::query_as("SELECT org_role,disabled FROM users WHERE id=$1 FOR NO KEY UPDATE")
+    let before: Option<(String, bool, String)> =
+        sqlx::query_as("SELECT org_role,disabled,email FROM users WHERE id=$1 FOR NO KEY UPDATE")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
-    let (old_role, was_disabled) = before.ok_or_else(ApiError::not_found)?;
+    let (old_role, was_disabled, email) = before.ok_or_else(ApiError::not_found)?;
     let end_agents = password.is_some()
         || (body.disabled == Some(true) && !was_disabled)
         || body.org_role.as_ref().is_some_and(|role| *role != old_role);
@@ -153,7 +163,7 @@ pub(crate) async fn update_user(
     }
     // Sessions end as they always did. A real disable, a password reset and a
     // real role change also end the tokens of this person's agents.
-    let mut details = serde_json::json!({});
+    let mut details = json!({"email":email});
     if revoke {
         sqlx::query("DELETE FROM sessions WHERE user_id=$1")
             .bind(id)
@@ -162,7 +172,7 @@ pub(crate) async fn update_user(
     }
     if end_agents {
         let tokens = crate::agents::revoke_for_owner(&mut tx, id).await?;
-        details = serde_json::json!({"agent_tokens_revoked":tokens});
+        details = json!({"email":email,"agent_tokens_revoked":tokens});
     }
     state
         .audit_details(&mut tx, &user, "user.update", Some(id), ip.0, details)
@@ -173,37 +183,151 @@ pub(crate) async fn update_user(
     }
     Ok(Json(db::user(&state.db, id).await?))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeleteUser {
+    #[serde(default)]
+    permanent: bool,
+}
+/// `DELETE /users/:id` disables the account: its history keeps its name.
+/// With `?permanent=true` it removes an account that never signed in and that
+/// nothing records (an invitation made by mistake), or refuses with 409.
 pub(crate) async fn delete_user(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(ip): Extension<ClientIp>,
     Path(id): Path<String>,
+    query: Result<Query<DeleteUser>, QueryRejection>,
 ) -> Result<StatusCode, ApiError> {
     rbac::require_admin(&user)?;
     let id = db::id(&id)?;
+    let Query(options) = query.map_err(|_| ApiError::validation("Invalid query parameters"))?;
+    if options.permanent {
+        return remove_user(&state, &user, ip, id).await;
+    }
     if user.id == id {
         return Err(ApiError::validation("Cannot disable your own account"));
     }
     let mut tx = state.db.begin().await?;
-    let result = sqlx::query("UPDATE users SET disabled=true WHERE id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::not_found());
-    }
+    lock_the_administrators(&mut tx).await?;
+    keep_an_administrator(&mut tx, id).await?;
+    let email: Option<String> =
+        sqlx::query_scalar("UPDATE users SET disabled=true WHERE id=$1 RETURNING email")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let email = email.ok_or_else(ApiError::not_found)?;
     sqlx::query("DELETE FROM sessions WHERE user_id=$1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
     // Like sessions, agent tokens do not come back if the account is enabled again.
     let tokens = crate::agents::revoke_for_owner(&mut tx, id).await?;
-    let details = serde_json::json!({"agent_tokens_revoked":tokens});
+    let details = json!({"email":email,"agent_tokens_revoked":tokens});
     state
         .audit_details(&mut tx, &user, "user.disable", Some(id), ip.0, details)
         .await?;
     tx.commit().await?;
     crate::agents::stop_for_owner(&state, id);
+    Ok(StatusCode::NO_CONTENT)
+}
+/// The key of the one lock that every user write able to change who is an
+/// active organization administrator takes first: a disable, an enable, a
+/// role change either way, a permanent delete. It is a transaction-scoped
+/// advisory lock (`pg_advisory_xact_lock`), released at commit or rollback;
+/// nothing else uses this key ("vispadmn" in ASCII).
+const ADMINISTRATORS_LOCK: i64 = 0x7669_7370_6164_6d6e;
+/// Take the administrators' lock, before any row: such writes then run one
+/// after the other, and each sees what the one before it committed. A write
+/// that takes it locks its target row only after it, once, with the lock it
+/// needs, so it never waits for a row while holding a weaker lock on it.
+/// Signing in does not take it: a first sign-in only ever adds an
+/// administrator who counts, so a removal that misses one refuses too much,
+/// never too little.
+async fn lock_the_administrators(tx: &mut sqlx::PgConnection) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(ADMINISTRATORS_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+/// Under the administrators' lock: refuse a change to `id` that would leave
+/// no active organization administrator who has signed in. An invited one
+/// does not count until their first sign-in: nobody knows yet that they can
+/// get in. The caller has signed in and counts, so an invitation can still be
+/// taken back. The caller's own account never reaches here (400 before).
+async fn keep_an_administrator(tx: &mut sqlx::PgConnection, id: Uuid) -> Result<(), ApiError> {
+    let (target, others): (bool, i64) = sqlx::query_as(
+        "SELECT COALESCE(bool_or(id=$1),false),
+         count(*) FILTER (WHERE id<>$1 AND last_login_at IS NOT NULL)
+         FROM users WHERE org_role='admin' AND NOT disabled",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if target && others == 0 {
+        return Err(ApiError::conflict(
+            "The last administrator cannot be removed.",
+        ));
+    }
+    Ok(())
+}
+/// Remove an account that never signed in. Anyone who signed in may have left
+/// a trace (queries, requests, reviews, audit events, agents), so that account
+/// can only be disabled. The last active administrator who has signed in is
+/// never removed.
+async fn remove_user(
+    state: &AppState,
+    user: &User,
+    ip: ClientIp,
+    id: Uuid,
+) -> Result<StatusCode, ApiError> {
+    if user.id == id {
+        return Err(ApiError::validation("Cannot delete your own account"));
+    }
+    let mut tx = state.db.begin().await?;
+    lock_the_administrators(&mut tx).await?;
+    keep_an_administrator(&mut tx, id).await?;
+    let found: Option<(String, String, String, bool, bool)> = sqlx::query_as(
+        "SELECT email,name,org_role,disabled,last_login_at IS NOT NULL FROM users WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (email, name, org_role, _, signed_in) = found.ok_or_else(ApiError::not_found)?;
+    if signed_in {
+        return Err(ApiError::conflict(
+            "This person has signed in, so the account can only be disabled.",
+        ));
+    }
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM query_history WHERE user_id=$1 OR executed_by=$1)
+          OR EXISTS (SELECT 1 FROM approvals WHERE requester_id=$1 OR reviewer_id=$1 OR executed_by=$1)
+          OR EXISTS (SELECT 1 FROM audit_log WHERE actor_id=$1)
+          OR EXISTS (SELECT 1 FROM agents WHERE owner_id=$1)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if recorded {
+        return Err(ApiError::conflict(
+            "This account has history, so it can only be disabled.",
+        ));
+    }
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM grants WHERE user_id=$1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    // Sessions and grants go with the account (ON DELETE CASCADE).
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let details = json!({"email":email,"name":name,"org_role":org_role,"grants_removed":grants});
+    state
+        .audit_details(&mut tx, user, "user.delete", Some(id), ip.0, details)
+        .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -499,28 +623,87 @@ pub(crate) async fn delete_grant(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The cursor of the audit list: the ID of the last event of a page, and
+/// nothing else. The list is ordered by time and ID, and the time of the
+/// boundary is read from that event in the database, not carried in the
+/// cursor: an audit row can be given a time that no cursor could carry
+/// (`infinity`, a year past what a date type holds), and such a row at the
+/// end of a page must not make the next page fail.
+fn audit_cursor(value: &str) -> Result<Uuid, ApiError> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let invalid = || ApiError::validation("Invalid cursor");
+    if value.len() > 256 {
+        return Err(invalid());
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| invalid())?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+    // A cursor from before this form is a time, `|`, and the ID.
+    text.rsplit('|')
+        .next()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(invalid)
+}
 pub(crate) async fn audit(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Query(page): Query<db::Page>,
 ) -> Result<Json<Value>, ApiError> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     rbac::require_admin(&user)?;
-    let (limit, cursor) = page.bounds()?;
-    let items:Vec<Value>=sqlx::query_scalar(
-"SELECT jsonb_build_object('id',a.id,'actor',CASE WHEN u.id IS NULL THEN NULL ELSE
+    let limit = page.limit()?;
+    let after = page.cursor.as_deref().map(audit_cursor).transpose()?;
+    if let Some(after) = after {
+        let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM audit_log WHERE id=$1)")
+            .bind(after)
+            .fetch_one(&state.db)
+            .await?;
+        if !known {
+            return Err(ApiError::validation("Invalid cursor"));
+        }
+    }
+    // `sealed` says whether the event is in the hash chain yet. `details`
+    // comes as text: it is the one field that anyone who can write to the
+    // table can make unreadable for this server (nested too deep, a number
+    // too large), and one such row must not make the whole list fail.
+    let rows: Vec<(Value, String)> = sqlx::query_as(
+        "SELECT jsonb_build_object('id',a.id,'actor',CASE WHEN u.id IS NULL THEN NULL ELSE
          jsonb_build_object('id',u.id,'email',u.email)
-         END,'action',a.action,'target_type',a.target_type,'target_id',a.target_id,'ip',host(a.ip),'details',a.details,'created_at',a.created_at)
+         END,'action',a.action,'target_type',a.target_type,'target_id',a.target_id,'ip',host(a.ip),'created_at',a.created_at,
+         'seq',a.seq,'sealed',EXISTS(SELECT 1 FROM audit_chain k WHERE k.audit_id=a.id)),
+         a.details::text
          FROM audit_log a LEFT JOIN users u ON u.id=a.actor_id WHERE ($1::text IS NULL OR a.action=$1) AND
-         ($2::uuid IS NULL OR a.actor_id=$2) AND ($3::timestamptz IS NULL OR (a.created_at,a.id)<($3,$4))
-         ORDER BY a.created_at DESC,a.id DESC LIMIT $5",
-)
-        .bind(page.action)
-.bind(page.actor_id)
-.bind(cursor.as_ref().map(|c|c.created_at))
-.bind(cursor.as_ref().map(|c|c.id))
-.bind(limit+1)
-.fetch_all(&state.db).await?;
-    Ok(Json(db::page(items, limit)?))
+         ($2::uuid IS NULL OR a.actor_id=$2) AND ($3::uuid IS NULL OR
+          (a.created_at,a.id)<((SELECT b.created_at FROM audit_log b WHERE b.id=$3),$3))
+         AND ($5::date IS NULL OR a.created_at >= ($5::date::timestamp AT TIME ZONE 'UTC'))
+         AND ($6::date IS NULL OR a.created_at < (($6::date + 1)::timestamp AT TIME ZONE 'UTC'))
+         ORDER BY a.created_at DESC,a.id DESC LIMIT $4",
+    )
+    .bind(page.action)
+    .bind(page.actor_id)
+    .bind(after)
+    .bind(limit + 1)
+    .bind(page.from)
+    .bind(page.to)
+    .fetch_all(&state.db)
+    .await?;
+    let more = rows.len() > limit as usize;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .take(limit as usize)
+        .map(|(mut item, details)| {
+            let details = serde_json::from_str(&details).unwrap_or(Value::String(details));
+            if let Some(object) = item.as_object_mut() {
+                object.insert("details".into(), details);
+            }
+            item
+        })
+        .collect();
+    let next = items
+        .last()
+        .filter(|_| more)
+        .and_then(|last| last["id"].as_str())
+        .map(|id| URL_SAFE_NO_PAD.encode(id));
+    Ok(Json(json!({"items": items, "next_cursor": next})))
 }
 pub(crate) async fn network(
     State(state): State<AppState>,
@@ -573,32 +756,36 @@ pub(crate) async fn overview(
     Extension(user): Extension<User>,
 ) -> Result<Json<Value>, ApiError> {
     let filters = crate::clusters::Filters::default();
+    // Match History, including the caller's own rows on formerly accessible clusters.
     let history_sql = format!(
-"SELECT count(*),count(*) FILTER(WHERE h.status='blocked'),count(*) FILTER(WHERE h.status='error')
-         FROM query_history h JOIN clusters c ON c.id=h.cluster_id JOIN users u ON u.id=$1 WHERE
-         h.created_at>now()-interval '24 hours' AND {}",
-rbac::ACCESS_SQL,
+        "SELECT jsonb_build_object(
+        'queries_24h',count(*),
+        'ok_24h',count(*) FILTER(WHERE status='ok'),
+        'blocked_24h',count(*) FILTER(WHERE status='blocked'),
+        'errors_24h',count(*) FILTER(WHERE status='error'),
+        'running_24h',count(*) FILTER(WHERE status='running'),
+        'unknown_24h',count(*) FILTER(WHERE status='unknown'),
+        'cancelled_24h',count(*) FILTER(WHERE status='cancelled'))
+        FROM query_history h WHERE {} AND h.created_at>now()-interval '24 hours'",
+        crate::query::HISTORY_VISIBLE
     );
     let pending_sql = format!(
-"SELECT count(*) FROM approvals a JOIN clusters c ON c.id=a.cluster_id JOIN users u ON u.id=$1 WHERE a.status='pending' AND a.expires_at>now() AND {}",
-rbac::ACCESS_SQL,
+        "SELECT count(*) FROM approvals a JOIN clusters c ON c.id=a.cluster_id
+        JOIN users viewer ON viewer.id=$1 WHERE a.status='pending' AND a.expires_at>now()
+        AND {}",
+        crate::approvals::LIST_VISIBLE
     );
     let page = db::Page {
         limit: Some(10),
         ..Default::default()
     };
     // The queries are independent, so run them concurrently.
-    let (clusters, (queries, blocked, errors), pending, recent, discovery): (
-        Vec<Value>,
-        (i64, i64, i64),
-        i64,
-        Value,
-        Value,
-    ) = futures::try_join!(
+    let (clusters, counts, pending, recent, discovery): (Vec<Value>, Value, i64, Value, Value) = futures::try_join!(
         crate::clusters::accessible(&state, &user, &filters),
         async {
             Ok::<_, ApiError>(
-                sqlx::query_as(&history_sql)
+                sqlx::query_scalar(&history_sql)
+                    .bind(user.org_role == "admin")
                     .bind(user.id)
                     .fetch_one(&state.db)
                     .await?,
@@ -652,9 +839,13 @@ rbac::ACCESS_SQL,
         "degraded": degraded,
         "down": down,
         "unknown": unknown,
-        "queries_24h": queries,
-        "blocked_24h": blocked,
-        "errors_24h": errors,
+        "queries_24h": counts.get("queries_24h"),
+        "blocked_24h": counts.get("blocked_24h"),
+        "errors_24h": counts.get("errors_24h"),
+        "ok_24h": counts.get("ok_24h"),
+        "running_24h": counts.get("running_24h"),
+        "unknown_24h": counts.get("unknown_24h"),
+        "cancelled_24h": counts.get("cancelled_24h"),
         "pending_approvals": pending,
         "recent_queries": recent.get("items"),
         "unhealthy_clusters": unhealthy,

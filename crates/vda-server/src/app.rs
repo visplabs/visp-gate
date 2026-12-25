@@ -42,14 +42,27 @@ pub struct AppState {
     pub password_workers: Arc<Semaphore>,
     pub dummy_password_hash: String,
     network_cache: Cache<(), NetworkSettings>,
+    /// Test notices sent in the current minute, by anyone, on this node.
+    notice_tests: Cache<(), Arc<AtomicU32>>,
+    /// Checks of the audit chain asked for in the current minute, likewise.
+    audit_verifies: Cache<(), Arc<AtomicU32>>,
+    /// What this node has seen of the audit chain; see `audit_chain`.
+    pub audit_chain: Arc<crate::audit_chain::Seen>,
+    /// Sends notices to the webhook; see `notices::send` for what it refuses.
+    pub notices: crate::notices::send::Sender,
     account_failures: Cache<String, Arc<AtomicU32>>,
-    /// Refused queries in a row, per agent, for the loop breaker in `mcp`.
-    pub(crate) agent_denials: Cache<Uuid, Arc<tokio::sync::Mutex<u32>>>,
-    /// Refused proposals in a row, per agent; the lock also lets one agent
-    /// make one proposal at a time.
-    pub(crate) agent_proposals: Cache<Uuid, Arc<tokio::sync::Mutex<u32>>>,
-    /// Tool calls in the current minute, per agent.
-    pub(crate) agent_calls: Cache<Uuid, Arc<AtomicU32>>,
+    /// The calls of this node that wait for an agent's turn of `run_query`
+    /// queue here, so one at a time asks the database; see `limits`.
+    pub(crate) agent_query_turns: Cache<Uuid, Arc<tokio::sync::Mutex<()>>>,
+    /// Likewise for an agent's turn to propose a write.
+    pub(crate) agent_proposal_turns: Cache<Uuid, Arc<tokio::sync::Mutex<()>>>,
+    /// Calls refused before a tool ran that were recorded as steps in the
+    /// current minute, per agent; see `mcp`.
+    pub(crate) agent_refused_steps: Cache<Uuid, Arc<AtomicU32>>,
+    /// The record of agent steps and sessions; see `steps`.
+    pub steps: crate::steps::Recorder,
+    /// Rows held in this node's memory for `fetch_rows`; see `held`.
+    pub held: Arc<crate::held::HeldResults>,
     login_rates: Cache<(IpAddr, String), Arc<AtomicU32>>,
     pub prometheus: Option<metrics_exporter_prometheus::PrometheusHandle>,
 }
@@ -67,7 +80,7 @@ impl AppState {
             .extend(config.legacy_trusted_proxy_cidrs.0.iter().copied());
         #[cfg(feature = "fake-discovery")]
         let discovery: Arc<dyn vda_discovery::Provider> = if std::env::var_os(
-            "VDA_DISCOVERY_FAKE_FIXTURE",
+            "VISP_GATE_DISCOVERY_FAKE_FIXTURE",
         )
         .is_some()
         {
@@ -87,6 +100,18 @@ impl AppState {
         let dummy_password_hash =
             crate::auth::hash_password("dummy-password-never-used".into()).await?;
         let writer = tokio::spawn(crate::audit::writer(db.clone(), receiver, stop.clone()));
+        let steps = crate::steps::Recorder::start(db.clone(), stop.clone());
+        let cap = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
+        let held = Arc::new(crate::held::HeldResults::new(
+            cap(config.held_results_max_bytes),
+            cap(config.held_results_agent_max_bytes),
+        ));
+        tokio::spawn(crate::held::sweeper(held.clone(), stop.clone()));
+        let notices =
+            crate::notices::send::Sender::new(config.allow_private_targets).map_err(|error| {
+                tracing::error!(%error, "cannot set up TLS for notices");
+                ApiError::internal()
+            })?;
         Ok((
             Self {
                 discovery,
@@ -109,17 +134,31 @@ impl AppState {
                     .max_capacity(1)
                     .time_to_live(Duration::from_secs(30))
                     .build(),
-                agent_calls: Cache::builder()
+                notice_tests: Cache::builder()
+                    .max_capacity(1)
+                    .time_to_live(Duration::from_secs(60))
+                    .build(),
+                notices,
+                audit_verifies: Cache::builder()
+                    .max_capacity(1)
+                    .time_to_live(Duration::from_secs(60))
+                    .build(),
+                audit_chain: Arc::default(),
+                agent_refused_steps: Cache::builder()
                     .max_capacity(20000)
                     .time_to_live(Duration::from_secs(60))
                     .build(),
-                agent_denials: Cache::builder()
-                    .max_capacity(20000)
-                    .time_to_live(Duration::from_secs(crate::mcp::DENIAL_WINDOW_SECONDS))
-                    .build(),
+                steps,
+                held,
                 // Idle, not total, time: an entry is not dropped while calls
-                // keep coming, so the lock is not replaced while it is held.
-                agent_proposals: Cache::builder()
+                // keep coming. A lock replaced while it is held lets one more
+                // call of this node ask the database, which still gives the
+                // turn to one call at a time.
+                agent_query_turns: Cache::builder()
+                    .max_capacity(20000)
+                    .time_to_idle(Duration::from_secs(crate::mcp::DENIAL_WINDOW_SECONDS))
+                    .build(),
+                agent_proposal_turns: Cache::builder()
                     .max_capacity(20000)
                     .time_to_idle(Duration::from_secs(crate::mcp::DENIAL_WINDOW_SECONDS))
                     .build(),
@@ -149,9 +188,55 @@ impl AppState {
             .await
             .map_err(|error: Arc<ApiError>| (*error).clone())
     }
+    /// Drop the rows held for agents from a database whose policy, masking,
+    /// endpoint or agent login changed, or that was deleted. A held result
+    /// also carries the cluster's `updated_at`, so the rows on other nodes
+    /// are refused when they are asked for.
+    pub fn forget_held(&self, cluster: Uuid) {
+        self.held
+            .drop_where("changed", |held| held.database == cluster);
+    }
     /// Immediately invalidate a local settings cache after an update.
     pub async fn invalidate_network(&self) {
         self.network_cache.invalidate(&()).await;
+    }
+    /// Count one test notice against the limit of this node. A test notice
+    /// makes the gateway call an outside host and report how it answered, so
+    /// it is bounded for the whole organization, not per administrator.
+    pub async fn check_notice_test_rate(&self) -> Result<(), ApiError> {
+        let sent = self
+            .notice_tests
+            .get_with((), async { Arc::new(AtomicU32::new(0)) })
+            .await
+            .fetch_add(1, Ordering::Relaxed);
+        if sent >= crate::notices::TESTS_PER_MINUTE {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Too many test notices in one minute",
+            )
+            .details(serde_json::json!({"retry_after_seconds": 60})));
+        }
+        Ok(())
+    }
+    /// Count one check of the audit chain against the limit of this node.
+    /// A check reads up to ten thousand rows, so it is bounded for the whole
+    /// organization, not per administrator.
+    pub async fn check_audit_verify_rate(&self) -> Result<(), ApiError> {
+        let asked = self
+            .audit_verifies
+            .get_with((), async { Arc::new(AtomicU32::new(0)) })
+            .await
+            .fetch_add(1, Ordering::Relaxed);
+        if asked >= crate::audit_chain::VERIFIES_PER_MINUTE {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Too many checks of the audit chain in one minute",
+            )
+            .details(serde_json::json!({"retry_after_seconds": 60})));
+        }
+        Ok(())
     }
     /// Fixed-window, bounded per-IP and per-IP/email login throttling.
     pub async fn check_login_rate(&self, ip: IpAddr, email: &str) -> Result<(), ApiError> {
@@ -204,6 +289,31 @@ impl AppState {
     ) -> Result<(), ApiError> {
         self.audit_details(tx, user, action, id, ip, serde_json::json!({}))
             .await
+    }
+    /// Append an event that no person caused, such as a request that ran
+    /// out of time, inside the transaction that makes the change.
+    pub async fn audit_system(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        action: &str,
+        id: Uuid,
+        details: serde_json::Value,
+    ) -> Result<(), ApiError> {
+        crate::audit::persist_on(
+            tx,
+            &Event {
+                id: Uuid::new_v4(),
+                actor_id: None,
+                action: action.into(),
+                target_type: action.split('.').next().map(str::to_owned),
+                target_id: Some(id),
+                ip: None,
+                details,
+                created_at: chrono::Utc::now(),
+            },
+        )
+        .await?;
+        Ok(())
     }
     /// Like [`Self::audit_change`], with what changed. Never put a secret in `details`.
     pub async fn audit_details(
@@ -331,11 +441,27 @@ pub fn router(state: AppState) -> Router {
             "/agents/{id}/tokens/{token_id}",
             delete(crate::agents::revoke_token),
         )
+        .route("/agents/{id}/sessions", get(crate::steps::sessions))
+        .route(
+            "/agents/{id}/sessions/{session_id}/steps",
+            get(crate::steps::steps),
+        )
         .route("/audit", get(crate::admin::audit))
+        .route("/audit/integrity", get(crate::audit_chain::integrity))
+        .route("/audit/verify", post(crate::audit_chain::verify))
         .route(
             "/settings/network",
             get(crate::admin::network).put(crate::admin::set_network),
         )
+        .route(
+            "/settings/notices",
+            get(crate::notices::api::get).put(crate::notices::api::put),
+        )
+        .route(
+            "/settings/notices/secret",
+            post(crate::notices::api::rotate_secret),
+        )
+        .route("/settings/notices/test", post(crate::notices::api::test))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             audit_mutation,
@@ -437,6 +563,8 @@ async fn audit_mutation(State(state): State<AppState>, req: Request, next: Next)
             "/approvals",
             "/settings",
             "/discovery",
+            // `POST /audit/verify` writes its own `audit.verify` event.
+            "/audit",
         ]
         .iter()
         .any(|segment| path.contains(segment));

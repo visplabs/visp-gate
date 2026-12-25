@@ -1,9 +1,0 @@
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ include "vda.name" . }}
-spec:
-  selector:
-    {{- include "vda.labels" . | nindent 4 }}
-  ports:
-    - {name: http, port: {{ .Values.service.port }}, targetPort: http}

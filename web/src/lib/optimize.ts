@@ -1,18 +1,5 @@
 import type { Analysis, Engine, SchemaTree, Suggestion } from '../api/types';
-
-const SIMPLE = /^[a-z_][a-z0-9_]*$/;
-const RESERVED = new Set(
-  'all and as asc by case check column current_date current_time date default desc distinct else end false from group having in index is join key limit not null offset on or order primary range rank references row rows select table then time timestamp to true union user values when where window'.split(
-    ' ',
-  ),
-);
-
-export function quoteIdent(name: string, engine: Engine): string {
-  if (SIMPLE.test(name) && !RESERVED.has(name)) return name;
-  return engine === 'mysql'
-    ? `\`${name.replaceAll('`', '``')}\``
-    : `"${name.replaceAll('"', '""')}"`;
-}
+import { quoteName } from './workspace';
 
 function columnsFor(table: string, schema: SchemaTree): string[] | undefined {
   const [schemaName, tableName] = table.includes('.')
@@ -44,7 +31,7 @@ export function expandStar(
   const match = /^(\s*select\s+)\*(\s+from\s)/i.exec(sql);
   if (!columns || !match) return;
   const prefix = match[1] ?? '';
-  const list = columns.map((c) => quoteIdent(c, engine)).join(', ');
+  const list = columns.map((c) => quoteName(c, engine)).join(', ');
   return prefix + list + sql.slice(prefix.length + 1);
 }
 

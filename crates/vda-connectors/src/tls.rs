@@ -4,6 +4,7 @@ use secrecy::ExposeSecret;
 use sqlx::{
     mysql::{MySqlConnectOptions, MySqlSslMode},
     postgres::{PgConnectOptions, PgSslMode},
+    ConnectOptions,
 };
 
 fn pg_mode(mode: TlsMode) -> PgSslMode {
@@ -31,7 +32,10 @@ pub(crate) fn postgres(spec: &ConnectionSpec) -> PgConnectOptions {
         .password(spec.password.expose_secret())
         .application_name(&spec.application_name)
         .ssl_mode(pg_mode(spec.tls))
-        .statement_cache_capacity(0);
+        .statement_cache_capacity(0)
+        // The driver would log every statement's SQL text at DEBUG and a
+        // slow one at WARN; the text holds literals a caller wrote.
+        .disable_statement_logging();
     if spec.tls == TlsMode::VerifyFull {
         if let Some(pem) = &spec.ca_cert_pem {
             options = options.ssl_root_cert_from_pem(pem.as_bytes().to_vec());
@@ -47,7 +51,10 @@ pub(crate) fn mysql(spec: &ConnectionSpec) -> MySqlConnectOptions {
         .username(&spec.username)
         .password(spec.password.expose_secret())
         .ssl_mode(mysql_mode(spec.tls))
-        .statement_cache_capacity(0);
+        .statement_cache_capacity(0)
+        // The driver would log every statement's SQL text at DEBUG and a
+        // slow one at WARN; the text holds literals a caller wrote.
+        .disable_statement_logging();
     if spec.tls == TlsMode::VerifyFull {
         if let Some(pem) = &spec.ca_cert_pem {
             options = options.ssl_ca_from_pem(pem.as_bytes().to_vec());
@@ -58,6 +65,36 @@ pub(crate) fn mysql(spec: &ConnectionSpec) -> MySqlConnectOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The driver logs no statement of a target database, at any level and
+    /// however slow: the SQL text holds literals a caller wrote.
+    #[test]
+    fn target_statements_are_never_logged_by_the_driver() {
+        let spec = ConnectionSpec {
+            engine: crate::Engine::Postgres,
+            host: "db.example".into(),
+            port: 5432,
+            database: "shop".into(),
+            username: "gate".into(),
+            password: secrecy::SecretString::from("secret".to_owned()),
+            tls: TlsMode::Require,
+            ca_cert_pem: None,
+            application_name: "visp-gate".into(),
+        };
+        for options in [
+            format!("{:?}", postgres(&spec)),
+            format!("{:?}", mysql(&spec)),
+        ] {
+            let settings = options
+                .split_once("log_settings")
+                .map(|(_, rest)| rest.chars().take(120).collect::<String>())
+                .unwrap_or_default();
+            assert!(
+                settings.contains("statements_level: Off")
+                    && settings.contains("slow_statements_level: Off"),
+                "{settings}"
+            );
+        }
+    }
     #[test]
     fn modes_preserve_verification_and_encryption() {
         for (input, pg, mysql) in [

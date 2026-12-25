@@ -1,13 +1,13 @@
 [package]
 name = "vda-server"
-description = "visp-db-access server: safe production database access gateway"
+description = "visp-gate server: safe production database access gateway"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "visp-db-access"
+name = "visp-gate"
 path = "src/main.rs"
 
 [features]
@@ -48,6 +48,13 @@ clap.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 moka.workspace = true
+hmac.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

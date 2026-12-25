@@ -4,7 +4,7 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-//! Runs against an isolated temporary schema only when VDA_TEST_DATABASE_URL is set.
+//! Runs against an isolated temporary schema only when VISP_GATE_TEST_DATABASE_URL is set.
 use axum::{
     body::{to_bytes, Body},
     extract::ConnectInfo,
@@ -77,8 +77,8 @@ async fn login(router: &Router, email: &str) -> String {
 
 #[tokio::test]
 async fn authenticated_crud_policy_authorization_and_four_eyes() {
-    let Ok(url) = std::env::var("VDA_TEST_DATABASE_URL") else {
-        eprintln!("skipped: VDA_TEST_DATABASE_URL is not set");
+    let Ok(url) = std::env::var("VISP_GATE_TEST_DATABASE_URL") else {
+        eprintln!("skipped: VISP_GATE_TEST_DATABASE_URL is not set");
         return;
     };
     let admin_db = sqlx::PgPool::connect(&url).await.unwrap();
@@ -210,7 +210,7 @@ async fn authenticated_crud_policy_authorization_and_four_eyes() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    if let Ok(target_url) = std::env::var("VDA_TEST_POSTGRES_URL") {
+    if let Ok(target_url) = std::env::var("VISP_GATE_TEST_POSTGRES_URL") {
         let target = sqlx::PgPool::connect(&target_url).await.unwrap();
         let options = target.connect_options();
         let table = format!("vda_pipeline_{}", Uuid::new_v4().simple());
@@ -390,11 +390,33 @@ async fn authenticated_crud_policy_authorization_and_four_eyes() {
             )
             .await
         });
-        for _ in 0..100 {
-            if state.core.active.contains_key(&query_id) {
+        // The id enters `core.active` before the read takes the cluster's only
+        // permit, so wait for proof that it holds the permit: the read is
+        // queued on our lock in the target database, which it reaches only
+        // after acquiring the permit. No other session asks for this table yet.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks WHERE relation = $1::regclass AND NOT granted
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            )
+            .bind(&table)
+            .fetch_one(&target)
+            .await
+            .unwrap();
+            if waiting > 0 {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            assert!(
+                !running.is_finished(),
+                "the first read finished before it waited on the table lock: {:?}",
+                running.await.unwrap()
+            );
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the first read did not wait on the table lock within 15 s, so it never held the permit"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(state.core.active.contains_key(&query_id));
         let (status, busy, _) = request(
@@ -567,6 +589,7 @@ async fn authenticated_crud_policy_authorization_and_four_eyes() {
     state.core.tasks.close();
     state.core.tasks.wait().await;
     state.stop.cancel();
+    state.steps.finish().await;
     writer.await.unwrap();
     let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log")
         .fetch_one(&db)
@@ -574,7 +597,7 @@ async fn authenticated_crud_policy_authorization_and_four_eyes() {
         .unwrap();
     assert!(audit_count > 10);
     // Snapshot identities survive target deletion while FK references are cleared.
-    if std::env::var_os("VDA_TEST_POSTGRES_URL").is_some() {
+    if std::env::var_os("VISP_GATE_TEST_POSTGRES_URL").is_some() {
         let (history_count, deleted_refs): (i64, i64) = sqlx::query_as(
             "SELECT count(*),count(*) FILTER(WHERE cluster_ref IS NULL) FROM query_history",
         )

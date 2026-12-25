@@ -20,16 +20,16 @@ jobs:
         options: --health-cmd "mysqladmin ping -h localhost -ptest-password" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       CARGO_TARGET_DIR: target-server
-      VDA_TEST_DATABASE_URL: postgres://vda:test-password@localhost:5432/vda
-      VDA_TEST_POSTGRES_URL: postgres://vda:test-password@localhost:5432/vda
-      VDA_TEST_PG_URL: postgres://vda:test-password@localhost:5432/vda
-      VDA_TEST_MYSQL_URL: mysql://vda:test-password@localhost:3306/vda
-      VDA_TEST_PG_PASSWORD: test-password
-      VDA_TEST_MYSQL_PASSWORD: test-password
+      VISP_GATE_TEST_DATABASE_URL: postgres://vda:test-password@localhost:5432/vda
+      VISP_GATE_TEST_POSTGRES_URL: postgres://vda:test-password@localhost:5432/vda
+      VISP_GATE_TEST_PG_URL: postgres://vda:test-password@localhost:5432/vda
+      VISP_GATE_TEST_MYSQL_URL: mysql://vda:test-password@localhost:3306/vda
+      VISP_GATE_TEST_PG_PASSWORD: test-password
+      VISP_GATE_TEST_MYSQL_PASSWORD: test-password
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: {components: 'rustfmt, clippy'}
+      - name: Install Rust (version in rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with: {cache-directories: target-server}
       - run: cargo fmt --all -- --check
@@ -49,14 +49,14 @@ jobs:
         if: matrix.features != ''
         env:
           PGPASSWORD: test-password
-          VDA_DATABASE_URL: postgres://vda:test-password@localhost:5432/vda
-          VDA_BIND: 127.0.0.1:8080
-          VDA_COOKIE_SECURE: 'false'
-          VDA_ALLOW_PRIVATE_TARGETS: 'true'
-          VDA_BOOTSTRAP_ADMIN_EMAIL: admin@local.test
-          VDA_BOOTSTRAP_ADMIN_PASSWORD: local-admin-password
-          VDA_DISCOVERY_FAKE_FIXTURE: /tmp/vda-rds-discovery.json
-          VDA_SMOKE_TARGET_PORT: '5432'
+          VISP_GATE_DATABASE_URL: postgres://vda:test-password@localhost:5432/vda
+          VISP_GATE_BIND: 127.0.0.1:8080
+          VISP_GATE_COOKIE_SECURE: 'false'
+          VISP_GATE_ALLOW_PRIVATE_TARGETS: 'true'
+          VISP_GATE_BOOTSTRAP_ADMIN_EMAIL: admin@local.test
+          VISP_GATE_BOOTSTRAP_ADMIN_PASSWORD: local-admin-password
+          VISP_GATE_DISCOVERY_FAKE_FIXTURE: /tmp/vda-rds-discovery.json
+          VISP_GATE_SMOKE_TARGET_PORT: '5432'
         run: |
           psql -h localhost -U vda -d vda -v ON_ERROR_STOP=1 -c 'CREATE DATABASE shop'
           psql -h localhost -U vda -d shop -v ON_ERROR_STOP=1 -f deploy/demo/postgres.sql
@@ -68,10 +68,10 @@ jobs:
           GRANT SELECT ON ALL TABLES IN SCHEMA public TO shop_reader;
           GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO shop_writer;
           SQL
-          jq '(.resources[] | select(.identifier == "local-shop-aurora") | .port) = 5432' scripts/fixtures/rds-discovery.json > "$VDA_DISCOVERY_FAKE_FIXTURE"
-          VDA_MASTER_KEY="$(target-server/debug/visp-db-access gen-key)"
-          export VDA_MASTER_KEY
-          target-server/debug/visp-db-access serve > /tmp/vda-smoke-server.log 2>&1 &
+          jq '(.resources[] | select(.identifier == "local-shop-aurora") | .port) = 5432' scripts/fixtures/rds-discovery.json > "$VISP_GATE_DISCOVERY_FAKE_FIXTURE"
+          VISP_GATE_MASTER_KEY="$(target-server/debug/visp-gate gen-key)"
+          export VISP_GATE_MASTER_KEY
+          target-server/debug/visp-gate serve > /tmp/vda-smoke-server.log 2>&1 &
           gateway_pid=$!
           trap 'kill "$gateway_pid" 2>/dev/null || true; wait "$gateway_pid" 2>/dev/null || true' EXIT
           ready=false
@@ -82,17 +82,76 @@ jobs:
           done
           if [[ $ready != true ]]; then cat /tmp/vda-smoke-server.log; exit 1; fi
           bash scripts/e2e-smoke.sh
+          # The demo walkthrough (docs/DEMO.md) against the same gateway: a
+          # scripted agent at the agent door. It fails when the gate does
+          # not behave as the demo says.
+          psql -h localhost -U vda -d shop -v ON_ERROR_STOP=1 -f deploy/demo/postgres-gate.sql
+          VISP_GATE_DEMO_ADMIN_EMAIL="$VISP_GATE_BOOTSTRAP_ADMIN_EMAIL" VISP_GATE_DEMO_ADMIN_PASSWORD="$VISP_GATE_BOOTSTRAP_ADMIN_PASSWORD" \
+            VISP_GATE_DEMO_REVIEWER_PASSWORD=local-reviewer-password VISP_GATE_DEMO_TARGET_HOST=127.0.0.1 \
+            VISP_GATE_DEMO_TARGET_PASSWORD=demo-local-only VISP_GATE_DEMO_TOKEN_FILE=/tmp/vda-demo-agent-token \
+            bash scripts/demo-seed.sh
+          VISP_GATE_AGENT_TOKEN_FILE=/tmp/vda-demo-agent-token bash scripts/demo-agent.sh
+  replica-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Rust (version in rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: {node-version: '22', cache: npm, cache-dependency-path: web/package-lock.json}
+      - name: Build real console and install Chromium
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - run: cargo build --locked -p vda-server
+      - name: Live write and replica routing with disposable PostgreSQL
+        run: |
+          if ! command -v nginx; then sudo apt-get update && sudo apt-get install -y nginx; fi
+          pg_bin=$(pg_config --bindir)
+          export PATH="$pg_bin:$PATH"
+          bash scripts/replica-smoke.sh
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The demo without a clone: the file that each release carries, made
+      # twice to show it comes out the same, and both Compose files checked.
+      - name: Demo Compose files
+        id: demo
+        run: |
+          bash scripts/demo-compose.sh "$RUNNER_TEMP/demo-a.yml"
+          bash scripts/demo-compose.sh "$RUNNER_TEMP/demo-b.yml"
+          cmp "$RUNNER_TEMP/demo-a.yml" "$RUNNER_TEMP/demo-b.yml"
+          mkdir "$RUNNER_TEMP/demo"
+          mv "$RUNNER_TEMP/demo-a.yml" "$RUNNER_TEMP/demo/visp-gate-demo.yml"
+          docker compose -f "$RUNNER_TEMP/demo/visp-gate-demo.yml" config -q
+          docker compose -f deploy/demo/docker-compose.yml config -q
+          image=$(sed -n 's|^    image: \(ghcr.io/.*/visp-gate:.*\)$|\1|p' deploy/demo/docker-compose.yml)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
+      # Loaded under the name the demo files use, so the demo below runs this
+      # build and pulls nothing of the gateway.
       - uses: docker/build-push-action@v6
         with:
           context: .
           push: false
+          load: true
+          tags: ${{ steps.demo.outputs.image }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # The demo as a visitor starts it, from a directory with nothing but
+      # visp-gate-demo.yml in it. The gateway exited at start in two releases
+      # and nothing here noticed.
+      - name: Demo smoke (visp-gate-demo.yml)
+        working-directory: ${{ runner.temp }}/demo
+        timeout-minutes: 20
+        run: bash "$GITHUB_WORKSPACE/scripts/demo-smoke.sh" visp-gate-demo.yml
   web:
     runs-on: ubuntu-latest
     steps:
@@ -108,10 +167,12 @@ jobs:
       - run: npm run format:check
         working-directory: web
       # Packages that ship in the console must have no known vulnerability;
-      # build and test tooling may not carry a high or critical one.
+      # build and test tooling may not carry a high or critical one. The only
+      # exceptions for tooling, each with a reason and a date, live in
+      # web/scripts/audit-dev.mjs; it fails on anything else and on a stale one.
       - run: npm audit --omit=dev
         working-directory: web
-      - run: npm audit --audit-level=high
+      - run: npm run audit:dev
         working-directory: web
       - run: npm test
         working-directory: web
@@ -121,9 +182,11 @@ jobs:
       # fetched on demand.
       - run: ./node_modules/.bin/playwright install --with-deps chromium
         working-directory: web
+      # 741 tests on 2 workers take about 30 minutes (~400 ran in the first
+      # 15 on a GitHub runner); the margin covers a slow runner.
       - run: npm run test:e2e
         working-directory: web
-        timeout-minutes: 15
+        timeout-minutes: 45
       - uses: actions/upload-artifact@v4
         if: failure()
         with: {name: playwright-results, path: web/test-results, retention-days: 7, if-no-files-found: ignore}
@@ -169,16 +232,18 @@ jobs:
         ports: ['3306:3306']
         options: --health-cmd "mysqladmin ping -h localhost -ptest-password" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
-      VDA_TEST_DATABASE_URL: postgres://vda:test-password@localhost:5432/vda
-      VDA_TEST_POSTGRES_URL: postgres://vda:test-password@localhost:5432/vda
-      VDA_TEST_PG_URL: postgres://vda:test-password@localhost:5432/vda
-      VDA_TEST_MYSQL_URL: mysql://vda:test-password@localhost:3306/vda
-      VDA_TEST_PG_PASSWORD: test-password
-      VDA_TEST_MYSQL_PASSWORD: test-password
+      VISP_GATE_TEST_DATABASE_URL: postgres://vda:test-password@localhost:5432/vda
+      VISP_GATE_TEST_POSTGRES_URL: postgres://vda:test-password@localhost:5432/vda
+      VISP_GATE_TEST_PG_URL: postgres://vda:test-password@localhost:5432/vda
+      VISP_GATE_TEST_MYSQL_URL: mysql://vda:test-password@localhost:3306/vda
+      VISP_GATE_TEST_PG_PASSWORD: test-password
+      VISP_GATE_TEST_MYSQL_PASSWORD: test-password
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with: {toolchain: stable, components: llvm-tools-preview}
+      - name: Install Rust (version in rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustup component add llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with: {tool: cargo-llvm-cov}

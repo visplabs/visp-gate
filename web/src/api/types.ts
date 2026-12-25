@@ -84,7 +84,7 @@ export interface Policy {
   allow_writes: boolean; // default false in production
   require_approval_for_writes: boolean; // default true
   max_affected_rows: number; // default 1000
-  allow_ddl: boolean; // default false
+  allow_ddl: boolean; // default false; never on MySQL (issue `mysql_schema_change`)
   route_reads_to_replica: boolean; // default true
   masked_columns: string[]; // patterns: "email", "users.ssn", "*.password*"
   blocked_tables: string[]; // patterns: "secrets.*", "audit_trail"
@@ -128,6 +128,48 @@ export interface Suggestion {
   fix?: Fix;
 }
 
+/** The state of the pre-flight check, as the bar names it. */
+export type PreflightState = 'safe' | 'needs_approval' | 'blocked';
+/** The one next step. `run`, `request_approval` and `apply_fix` are a button;
+ * with `edit_sql`, `ask_admin` and `change_policy` there is none: read `hint`. */
+export type PreflightAction =
+  | 'run'
+  | 'request_approval'
+  | 'apply_fix'
+  | 'edit_sql'
+  | 'ask_admin'
+  | 'change_policy';
+/** What the guard adds to the SQL that runs. */
+export interface GuardChange {
+  /** The limit as it runs, such as `LIMIT 1001`. */
+  clause: string;
+  /** The limit as it was written, when the guard lowered one. */
+  replaces?: string;
+  /** One sentence: what the guard does and why. */
+  text: string;
+}
+/** What the caller can do with a statement before running it. The server
+ * makes it from the same lessons that it teaches agents, worded for a
+ * person, and with the caller's access level. */
+export interface Preflight {
+  state: PreflightState;
+  action: PreflightAction;
+  /** The next step in a few words: the button's text when there is one. */
+  label: string;
+  /** Why, in one or two plain sentences. */
+  hint: string;
+  /** The code that decided a state other than `safe`. */
+  code?: string;
+  /** With `apply_fix`: the edit that resolves the block. */
+  fix?: Fix;
+  guard_change?: GuardChange;
+}
+/** The answer of `POST /clusters/:id/analyze`: the analysis and its
+ * pre-flight. A server from before the pre-flight sends the analysis alone. */
+export interface Checked extends Analysis {
+  preflight?: Preflight;
+}
+
 export interface Column {
   name: string;
   type_name: string;
@@ -140,6 +182,8 @@ export interface QueryResult {
   row_count: number;
   truncated: boolean;
   affected_rows: number | null;
+  /** Set only by the demo transport: the rows are made-up sample data. */
+  simulated?: boolean;
   elapsed_ms: number;
   executed_sql: string;
   routed_to: 'primary' | 'replica';
@@ -147,6 +191,9 @@ export interface QueryResult {
 }
 
 export interface HistoryEntry {
+  execution_kind?: 'preview' | 'execution' | null;
+  /** The request a preview (dry run) or an approved write ran for. */
+  approval_id?: string | null;
   id: string;
   cluster_id: string;
   cluster_name: string;
@@ -159,6 +206,33 @@ export interface HistoryEntry {
   elapsed_ms: number | null;
   error: string | null;
   created_at: string;
+  /** The agent that ran it for its owner (`user_id`); null for a person. */
+  agent_id?: string | null;
+  /** What the caller said the query is for. An agent always says. */
+  task?: string | null;
+  /** What was tried: a query (a read, or a write run directly), a dry run
+   * (a write rolled back to preview an approval request) or an approved
+   * write. Rows from before the gateway said so are all `query`. */
+  kind?: 'query' | 'dry_run' | 'approved_write';
+  /** The person who ran an approved write; `user_id` is its requester. */
+  executed_by?: string | null;
+  executed_by_email?: string | null;
+}
+
+/** `GET /approvals`: a page, and the counts of the whole selection (the
+ * cluster and the search), whatever part of it the page lists. */
+export interface ApprovalPage extends Page<Approval> {
+  counts: Record<
+    | 'all'
+    | 'mine'
+    | 'pending'
+    | 'approved'
+    | 'executing'
+    /** Executed, failed, rejected, withdrawn or expired. */
+    | 'done'
+    | 'reviewable',
+    number
+  >;
 }
 
 export interface Approval {
@@ -179,13 +253,18 @@ export interface Approval {
     | 'expired'
     | 'withdrawn';
   error: string | null;
+  /** The code of the error that stopped the write, such as `effect_changed`;
+   * null until a write fails. */
+  error_code: string | null;
   sql_truncated: boolean;
-  /** The agent that asked, for its owner (the requester). */
-  agent?: { id: string | null; name: string } | null;
-  /** What the dry run showed; null in lists and for old requests. */
-  preview?: Record<string, unknown> | null;
-  /** The signed record of a write that ran. */
-  receipt?: Record<string, unknown> | null;
+  /** The agent that asked, for its owner (the requester). The id is null
+   * once the agent is deleted; the name stays. */
+  agent: { id: string | null; name: string } | null;
+  /** What the dry run showed. Null in lists, for an agent's request until a
+   * person previews it, and for requests from before previews existed. */
+  preview: Preview | null;
+  /** The signed record of a write that ran. Null in lists and until it ran. */
+  receipt: Receipt | null;
   reviewer: { id: string; email: string; name: string } | null;
   review_note: string | null;
   result: QueryResult | null;
@@ -193,6 +272,81 @@ export interface Approval {
   reviewed_at: string | null;
   executed_at: string | null;
   expires_at: string;
+}
+
+/** A few rows of a preview, already masked. */
+export interface RowSample {
+  columns: string[];
+  /** Columns whose values are not shown (masked, or computed from something
+   * that may not be shown). */
+  hidden: string[];
+  /** The hidden columns that the policy protects (a subset of `hidden`).
+   * Absent on previews stored before the server sent it. */
+  masked?: string[];
+  /** At most 20 rows. */
+  rows: unknown[][];
+  /** How many rows there were in all. */
+  total: number;
+}
+/** What a write would do, seen by running it and rolling it back. The server
+ * leaves out the fields that have no value. */
+export interface Preview {
+  /** False when the write is not previewed (MySQL); `reason` says why. */
+  supported: boolean;
+  reason?: string;
+  kind?: StatementKind;
+  target?: string;
+  affected_rows?: number;
+  /** The rows it changes, as they are now (UPDATE, DELETE). */
+  before?: RowSample;
+  /** The rows as the write leaves them (INSERT, UPDATE). */
+  after?: RowSample;
+  /** The approval runs only on these exact rows, or only if it changes the
+   * same number of rows. */
+  bound_to?: 'rows' | 'count';
+  /** The columns the statement writes (UPDATE, and INSERT with a column list
+   * of written-out values); left out when not known. */
+  written?: string[];
+  /** What the preview could not show. */
+  notes: string[];
+}
+export interface ReceiptPerson {
+  id: string;
+  email: string;
+}
+/** The signed record of a write that ran. */
+export interface Receipt {
+  version: number;
+  approval_id: string;
+  cluster: { id: string; name: string; engine: Engine };
+  sql: string;
+  reason: string;
+  requested_by: ReceiptPerson;
+  agent: { id: string | null; name: string } | null;
+  approved_by: ReceiptPerson;
+  review_note: string | null;
+  executed_by: ReceiptPerson;
+  requested_at: string;
+  approved_at: string;
+  executed_at: string;
+  /** Null when there was no preview (MySQL, or an old request). */
+  previewed_rows: number | null;
+  affected_rows: number | null;
+  /** Null when nothing was bound (MySQL, or an old request). */
+  bound_to: 'rows' | 'count' | null;
+  key_id: string;
+  digest: string;
+  signature: string;
+}
+/** `GET /approvals/:id/receipt` */
+export interface ReceiptCheck {
+  receipt: Receipt;
+  /** The digest and signature match, and the receipt is this request's. */
+  valid: boolean;
+  /** The content matches its own digest; needs no key. */
+  digest_matches: boolean;
+  /** False for a receipt signed before the master key changed. */
+  signed_with_current_key: boolean;
 }
 
 export interface Grant {
@@ -216,6 +370,69 @@ export interface AuditEvent {
   ip: string | null;
   details: unknown;
   created_at: string;
+  /** The number of the event in the order it was written. Gaps are normal. */
+  seq: number;
+  /** Whether the event is in the hash chain yet. */
+  sealed: boolean;
+}
+/** The last link of the audit hash chain. */
+export interface AuditChainHead {
+  position: number;
+  hash: string;
+  key_id: string;
+  sealed_at: string;
+}
+export type AuditProblemKind =
+  | 'row_changed'
+  | 'row_missing'
+  | 'row_inserted'
+  | 'chain_broken'
+  | 'chain_truncated'
+  | 'checkpoint_mismatch';
+/** The first place where the audit log no longer matches its chain. */
+export interface AuditProblem {
+  kind: AuditProblemKind;
+  position: number;
+  audit_id: string | null;
+  seq: number | null;
+  message: string;
+}
+/** Links that were sealed with another master key than the current one. */
+export interface AuditSegment {
+  key_id: string;
+  first_position: number;
+  last_position: number;
+}
+/** `GET /audit/integrity`. */
+export interface AuditIntegrity {
+  head: AuditChainHead | null;
+  key_id: string;
+  sealed: number;
+  unsealed: number;
+  oldest_unsealed_at: string | null;
+  oldest_unsealed_seconds: number | null;
+  verification: {
+    status: 'pending' | 'intact' | 'partial' | 'broken';
+    checked_at: string | null;
+    key_id: string | null;
+    links: number;
+    verified: number;
+    unverifiable: AuditSegment[];
+    problem: AuditProblem | null;
+    running: { position: number; started_at: string | null } | null;
+  };
+}
+/** `POST /audit/verify`. */
+export interface AuditVerification {
+  status: 'intact' | 'partial' | 'broken';
+  key_id: string;
+  from_position: number;
+  to_position: number;
+  links: number;
+  verified: number;
+  unverifiable: AuditSegment[];
+  problem: AuditProblem | null;
+  head: AuditChainHead | null;
 }
 
 export interface SchemaTree {
@@ -354,6 +571,63 @@ export interface Agent {
   created_at: string;
   updated_at: string;
 }
+/** A run of calls of one agent token with no gap longer than 30 minutes. */
+export interface AgentSession {
+  id: string;
+  agent_id: string;
+  token: { id: string; hint: string };
+  started_at: string;
+  last_step_at: string;
+  steps: number;
+  /** Steps that did not end in `ok`. */
+  refusals: number;
+  first_task: string | null;
+  /** The gap has not passed since the last step: another call would join. */
+  active: boolean;
+}
+export type AgentTool =
+  | 'list_databases'
+  | 'search_schema'
+  | 'describe_table'
+  | 'check_sql'
+  | 'run_query'
+  | 'fetch_rows'
+  | 'propose_write'
+  | 'get_approval'
+  | 'withdraw';
+/** One tool call of an agent. It holds SQL text, never result rows. */
+export interface AgentStep {
+  /** The step's number in its session, from 1, with no gap. */
+  n: number;
+  id: string;
+  tool: AgentTool;
+  /** Null when the call had no valid task. */
+  task: string | null;
+  /** The cluster id; null for a tool that names no database. */
+  database: string | null;
+  sql: string | null;
+  /** The SQL was longer than a step keeps (16 KiB) and is cut. */
+  sql_truncated: boolean;
+  verdict: Verdict | null;
+  /** `ok`, or the code of the error the agent got. */
+  outcome: string;
+  /** The fix the agent was given, and `told`: the same for a person. */
+  fix: { action: string; hint: string; told: string } | null;
+  row_count: number | null;
+  elapsed_ms: number;
+  history_id: string | null;
+  approval_id: string | null;
+  created_at: string;
+}
+export interface AgentSteps {
+  session: AgentSession;
+  items: AgentStep[];
+  /** The marker for the next call: the number of the last step read. */
+  after: number;
+  /** More steps wait after `after` than this answer holds. */
+  more: boolean;
+}
+
 export interface NewAgentToken {
   id: string;
   token: string;
@@ -378,3 +652,53 @@ export type AgentLogin =
       stale: boolean;
       needs_password: boolean;
     };
+export type NoticeFormat = 'webhook' | 'slack';
+export type NoticeEvent =
+  | 'approval.created'
+  | 'approval.previewed'
+  | 'approval.approved'
+  | 'approval.rejected'
+  | 'approval.withdrawn'
+  | 'approval.executed'
+  | 'approval.failed'
+  | 'approval.expired';
+/** Notices to approvers, as an organization administrator reads them. The
+ * webhook address and the signing secret are never part of it. */
+export interface NoticeSettings {
+  enabled: boolean;
+  format: NoticeFormat;
+  url_set: boolean;
+  url_host: string | null;
+  secret_set: boolean;
+  events: NoticeEvent[];
+  include_reason: boolean;
+  include_row_count: boolean;
+  /** Whether a notice can link to its request (the public URL is set). */
+  links: boolean;
+  delivery: {
+    pending: number;
+    dead: number;
+    last_success_at: string | null;
+    last_error: string | null;
+    last_error_at: string | null;
+  };
+}
+/** The body of `PUT /settings/notices`. `url` left out keeps the stored
+ * address; an empty string removes it. */
+export interface NoticeUpdate {
+  enabled: boolean;
+  format: NoticeFormat;
+  url?: string;
+  events: NoticeEvent[];
+  include_reason: boolean;
+  include_row_count: boolean;
+}
+export interface NoticeSecret {
+  secret: string;
+  rotated: boolean;
+}
+export interface NoticeTest {
+  delivered: boolean;
+  status: number | null;
+  error: string | null;
+}

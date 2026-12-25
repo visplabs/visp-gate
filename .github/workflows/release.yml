@@ -14,18 +14,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: version
-        name: Check the tag matches the crate, chart and changelog versions
+        name: Check the tag matches the crate, chart, demo and changelog versions
         run: |
           version="${GITHUB_REF_NAME#v}"
           crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          chart=$(sed -n 's/^appVersion: //p' deploy/helm/visp-db-access/Chart.yaml)
-          image=$(sed -n "s/^  tag: '\(.*\)'/\1/p" deploy/helm/visp-db-access/values.yaml)
-          for found in "$crate" "$chart" "$image"; do
+          chart=$(sed -n 's/^appVersion: //p' deploy/helm/visp-gate/Chart.yaml)
+          image=$(sed -n "s/^  tag: '\(.*\)'/\1/p" deploy/helm/visp-gate/values.yaml)
+          demo=$(sed -n 's|^    image: ghcr.io/.*/visp-gate:\(.*\)$|\1|p' deploy/demo/docker-compose.yml)
+          for found in "$crate" "$chart" "$image" "$demo"; do
             if [[ $found != "$version" ]]; then
               echo "::error::Tag $GITHUB_REF_NAME does not match version $found"; exit 1
             fi
           done
           grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no $version section"; exit 1; }
+          # The release job attaches this file; fail before the image is pushed.
+          bash scripts/demo-compose.sh "$RUNNER_TEMP/visp-gate-demo.yml"
+          docker compose -f "$RUNNER_TEMP/visp-gate-demo.yml" config -q
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   binary:
@@ -37,22 +41,46 @@ jobs:
         with: {node-version: '22', cache: npm, cache-dependency-path: web/package-lock.json}
       - run: npm ci && npm run build
         working-directory: web
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --locked --release -p vda-server
+      # Built in the manylinux image (AlmaLinux 8, glibc 2.28) and not on the
+      # runner: a binary can need a glibc as new as the one it was built with.
+      # rustup installs the version in rust-toolchain.toml. The hash is in
+      # rustup-init.sha256 beside the file; change it with the version.
+      - name: Build the binary for glibc 2.28 or newer
+        env:
+          BUILD_IMAGE: quay.io/pypa/manylinux_2_28_x86_64:2026.12.19-1@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7
+          RUSTUP_INIT_VERSION: 1.29.4
+          RUSTUP_INIT_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+        run: |
+          # The variables in quotes belong to the shell in the container.
+          # shellcheck disable=SC2016
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e RUSTUP_INIT_VERSION -e RUSTUP_INIT_SHA256 \
+            -v "$PWD:/src" -w /src "$BUILD_IMAGE" bash -euo pipefail -c '
+            curl --proto "=https" --tlsv1.2 --retry 5 -fsSL -o /tmp/rustup-init \
+              "https://static.rust-lang.org/rustup/archive/$RUSTUP_INIT_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+            echo "$RUSTUP_INIT_SHA256  /tmp/rustup-init" | sha256sum -c -
+            chmod +x /tmp/rustup-init
+            /tmp/rustup-init -y --profile minimal --default-toolchain none
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rustup toolchain install
+            cargo build --locked --release -p vda-server'
+      - name: Check that the binary runs on glibc 2.28
+        run: bash scripts/check-glibc.sh target/release/visp-gate
       - name: Package
         run: |
-          name="visp-db-access-${{ needs.check.outputs.version }}-x86_64-linux-gnu"
+          name="visp-gate-${{ needs.check.outputs.version }}-x86_64-linux-gnu"
           mkdir "$name"
-          cp target/release/visp-db-access LICENSE NOTICE README.md CHANGELOG.md "$name/"
+          cp target/release/visp-gate LICENSE NOTICE README.md CHANGELOG.md "$name/"
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: binary
-          path: visp-db-access-*.tar.gz*
+          path: visp-gate-*.tar.gz*
 
   image:
-    needs: check
+    # Waits for the binary's glibc check, so that a failed check publishes
+    # nothing.
+    needs: [check, binary]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -95,6 +123,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
+          # The demo in one file, for a start without a clone (docs/DEMO.md).
+          bash scripts/demo-compose.sh visp-gate-demo.yml
           awk -v v="$VERSION" '
             $0 ~ "^## \\[" v "\\]" {on=1; next}
             on && /^## \[/ {exit}
@@ -104,7 +134,9 @@ jobs:
           # The backticks are Markdown, not a command.
           # shellcheck disable=SC2016
           printf '\nDocker image: `%s:%s`\n' "$IMAGE" "$VERSION" >> notes.md
+          # shellcheck disable=SC2016
+          printf '\nDemo without a clone: download `visp-gate-demo.yml`, then `docker compose -f visp-gate-demo.yml up`.\n' >> notes.md
           prerelease=""
           [[ $VERSION == *-* ]] && prerelease="--prerelease"
           gh release create "$GITHUB_REF_NAME" --title "v$VERSION" --notes-file notes.md \
-            $prerelease visp-db-access-*.tar.gz*
+            $prerelease visp-gate-*.tar.gz* visp-gate-demo.yml

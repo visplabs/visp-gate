@@ -1,8 +1,8 @@
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { holdUnsaved, leaveUnsaved } from './unsaved-guard';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import * as Popover from '@radix-ui/react-popover';
 import {
   Activity,
   Database,
@@ -26,14 +26,38 @@ import {
   Bot,
 } from 'lucide-react';
 import type { Cluster, Project, Grant, Page } from '../api/types';
-import { useAction, useResource } from '../lib/query';
+import {
+  REVIEW_READS,
+  useAction,
+  usePrefetch,
+  useResource,
+} from '../lib/query';
 import { useUser } from '../features/auth/session';
 import { useTheme } from '../lib/theme';
 import { BrandMark } from './ui/brand';
 import { CommandPalette } from './command-palette';
 import { SessionRecovery } from './session-recovery';
 import { PopoverLayerContext } from '../lib/popover-layer';
-import { Button, Field, Modal, Picker, RouteBoundary, Skeleton } from './ui';
+import { PageTitleContext, rememberConsolePage } from '../lib/page-title';
+import { markSession } from '../lib/sign-in-reason';
+import { useMedia } from '../lib/media';
+import { isApplePlatform, modifierLabel } from '../lib/platform';
+import { initials } from '../lib/utils';
+import { clusterListPath } from '../lib/workspace';
+import {
+  rememberProject,
+  useRememberedProject,
+} from '../lib/remembered-project';
+import {
+  AccountName,
+  Button,
+  Field,
+  focusPage,
+  Modal,
+  pageOf,
+  RouteBoundary,
+  Skeleton,
+} from './ui';
 const navigation = [
   { to: '/overview', text: 'Overview', icon: Activity },
   { to: '/clusters', text: 'Clusters', icon: Database },
@@ -49,6 +73,9 @@ const administration = [
   { to: '/settings', text: 'Settings', icon: Settings },
 ];
 const noClusters: Cluster[] = [];
+const reviewReads = Object.values(REVIEW_READS);
+const focusableSelector =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 export function Shell() {
   const cache = useQueryClient();
   const [popoverLayer, setPopoverLayer] = useState<HTMLElement | null>(null);
@@ -60,9 +87,14 @@ export function Shell() {
     [mobileOpen, setMobileOpen] = useState(false),
     [shortcuts, setShortcuts] = useState(false),
     [password, setPassword] = useState(false);
+  const phone = useMedia('(max-width: 600px)');
+  useEffect(() => {
+    if (!phone) setMobileOpen(false);
+  }, [phone]);
   const { theme, setTheme } = useTheme();
   const projects = useResource<{ items: Project[] }>('/projects');
   const clusters = useResource<{ items: Cluster[] }>('/clusters');
+  usePrefetch(reviewReads, location.pathname === '/overview');
   const grantDirectory = useResource<Page<Grant>>(
     '/grants?limit=1',
     user?.org_role !== 'admin',
@@ -77,21 +109,42 @@ export function Shell() {
       ),
     [isAdmin, canManageAccess],
   );
+  // Gone, or not this person's: the hook gives `all` then.
+  const chosen = useRememberedProject();
   const palettePages = useMemo(
     () => [
-      ...navigation,
+      ...navigation.map((item) =>
+        item.to === '/clusters'
+          ? { ...item, to: clusterListPath(chosen) }
+          : item,
+      ),
       ...adminLinks,
       ...(isAdmin ? [] : [{ to: '/settings', text: 'Settings' }]),
     ],
-    [adminLinks, isAdmin],
+    [adminLinks, isAdmin, chosen],
   );
   const overview = useResource<{ pending_approvals: number }>('/overview');
-  const [project, setProject] = useState('all');
+  const mod = modifierLabel();
   const logout = useAction(''),
     changePassword = useAction('Password changed');
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      // Another dialog, or a list that holds the keyboard (an open select):
+      // no palette over it, where it could not take the keys. A list that
+      // only suggests for the field being typed in (the SQL editor's
+      // completions, Audit's action suggestions) leaves the keys with that
+      // field, so the palette opens.
+      const dialog = [
+        ...document.querySelectorAll('[role="dialog"]:not(.palette-dialog)'),
+      ].some((element) => element.getClientRects().length > 0);
+      const list =
+        event.target instanceof Element &&
+        !!event.target.closest('[role="listbox"]:not(#command-results)');
+      if (mobileOpen || dialog || list) return;
+      // The shortcut's own modifier: on a Mac, Ctrl K belongs to the text
+      // field (it deletes to the end of the line).
+      const modifier = isApplePlatform() ? event.metaKey : event.ctrlKey;
+      if (modifier && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setCommand((value) => !value);
       }
@@ -100,7 +153,9 @@ export function Shell() {
         !(
           event.target instanceof HTMLElement &&
           (event.target.matches('input,textarea,select') ||
-            event.target.isContentEditable)
+            event.target.isContentEditable ||
+            // Not over the open palette (its Close button has the focus).
+            !!event.target.closest('.palette-dialog'))
         )
       ) {
         event.preventDefault();
@@ -109,80 +164,193 @@ export function Shell() {
     };
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
-  }, []);
+  }, [mobileOpen]);
+  const closeMobileNav = () => {
+    setMobileOpen(false);
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>('.mobile-menu')?.focus(),
+    );
+  };
   useEffect(() => {
     if (!mobileOpen) return;
     document.querySelector<HTMLElement>('.sidebar nav a')?.focus();
-    const close = (event: KeyboardEvent) => {
+    const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        setMobileOpen(false);
-        document.querySelector<HTMLElement>('.mobile-menu')?.focus();
+        closeMobileNav();
+        return;
       }
+      if (event.key !== 'Tab') return;
+      // Keep focus on visible controls inside the drawer.
+      const focusable = [
+        ...document.querySelectorAll<HTMLElement>(
+          `.sidebar :is(${focusableSelector})`,
+        ),
+      ].filter((element) => element.getClientRects().length > 0);
+      if (focusable.length === 0) return;
+      const index = focusable.indexOf(document.activeElement as HTMLElement);
+      const next = event.shiftKey
+        ? index <= 0
+          ? focusable.length - 1
+          : index - 1
+        : index === -1 || index === focusable.length - 1
+          ? 0
+          : index + 1;
+      event.preventDefault();
+      focusable[next]?.focus();
     };
-    window.addEventListener('keydown', close);
-    return () => window.removeEventListener('keydown', close);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, [mobileOpen]);
   const current = clusters.data?.items.find(
     (cluster) =>
       location.pathname.includes(cluster.id) ||
       new URLSearchParams(location.search).get('cluster_id') === cluster.id,
   );
+  // The header shows the scope of the page on screen. The cluster list is
+  // filtered by project; a cluster page belongs to one project; every other
+  // page is workspace-wide and shows all projects.
+  const onClusterList = location.pathname === '/clusters';
+  const listProject = onClusterList
+    ? (new URLSearchParams(location.search).get('project_id') ?? 'all')
+    : null;
+  const workspaceWide = listProject === null && !current;
+  const project = listProject ?? current?.project_id ?? chosen;
+  // On a page that is not about one project, the switcher names no project:
+  // it is a way to open a project's clusters, not a filter of this page.
+  const projectName = workspaceWide
+    ? 'Projects'
+    : (projects.data?.items.find((item) => item.id === project)?.name ??
+      'All projects');
+  // A link that names a project shows it; only a choice (this switcher,
+  // the list's own filter) is remembered.
+  const clustersLink = clusterListPath(chosen);
+  const projectChoices = [
+    { value: 'all', label: 'All projects' },
+    ...(projects.data?.items.map((item) => ({
+      value: item.id,
+      label: item.name,
+    })) ?? []),
+  ];
+  const openProject = (value: string) => {
+    rememberProject(user?.id, value);
+    navigate(clusterListPath(value));
+  };
   const detailTab =
     new URLSearchParams(location.search).get('tab') ?? 'console';
   const workspace =
     location.pathname === '/console' ||
     (/^\/clusters\/[^/]+$/.test(location.pathname) && detailTab === 'console');
-  const page =
-    current && location.pathname.startsWith('/clusters/')
-      ? ((
+  // A cluster page names its tab once the cluster is known, and only
+  // "Cluster" before: never the list it is not.
+  const page = location.pathname.startsWith('/clusters/')
+    ? !current
+      ? 'Cluster'
+      : ((
           {
             console: 'Console',
             schema: 'Schema',
             health: 'Health',
             access: 'Access',
             policy: 'Policy',
+            'agent-login': 'Agent login',
             settings: 'Settings',
           } as Record<string, string>
         )[detailTab] ?? 'Cluster')
-      : ([...navigation, ...administration].find((item) =>
-          location.pathname.startsWith(item.to),
-        )?.text ?? 'Cluster');
+    : [...navigation, ...administration].find((item) =>
+        location.pathname.startsWith(item.to),
+      )?.text;
+  // A new page takes the focus at its heading, which a screen reader then
+  // reads, so the person starts at the top of what they opened, not on the
+  // link that is gone (see `focusPage`). Not on the first page of a visit:
+  // the page is compared with the one shown before, so an effect that runs
+  // twice (React's strict mode) does not count as a change. The bare
+  // address `/` is no page: it only sends on to the overview, so a visit
+  // that starts there starts on the overview, and one that passes it
+  // compares the overview with the page before.
+  const shownPage = pageOf(location);
+  const lastPage = useRef<string | null>(
+    location.pathname === '/' ? null : shownPage,
+  );
   useEffect(() => {
-    document.title = `${page}${current ? ` · ${current.name}` : ''} — visp`;
-  }, [page, current]);
+    if (location.pathname === '/' || lastPage.current === shownPage) return;
+    const first = lastPage.current === null;
+    lastPage.current = shownPage;
+    if (!first) return focusPage({ take: true });
+  }, [shownPage, location.pathname]);
+  // The help pages open in this tab too: their back link returns to the
+  // console page shown last, which the gateway's no-referrer policy would
+  // otherwise hide from them.
+  useEffect(() => {
+    rememberConsolePage(
+      `${location.pathname}${location.search}${location.hash}`,
+    );
+  }, [location.pathname, location.search, location.hash]);
+  // A page that knows better (an agent's name, "Cluster not found") says it.
+  const [pageTitle, setPageTitle] = useState<string | null>(null);
+  useEffect(() => {
+    document.title = pageTitle
+      ? `${pageTitle} — visp gate`
+      : page
+        ? `${page}${current ? ` · ${current.name}` : ''} — visp gate`
+        : 'visp gate';
+  }, [page, current, pageTitle]);
   return (
     <PopoverLayerContext.Provider value={popoverLayer}>
       <div
         className={`app ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-nav-open' : ''}`}
       >
-        <a className="skip-link" href="#main-content">
+        <a
+          className="skip-link"
+          href="#main-content"
+          // Focus moves without changing the address: a hash change is a
+          // navigation the router would have to let through or hold.
+          onClick={(event) => {
+            const main = document.getElementById('main-content');
+            if (!main) return;
+            event.preventDefault();
+            main.focus();
+            main.scrollIntoView({ block: 'start' });
+          }}
+        >
           Skip to content
         </a>
         {mobileOpen && (
           <button
             className="nav-backdrop"
-            aria-label="Close navigation"
-            onClick={() => setMobileOpen(false)}
+            aria-hidden="true"
+            tabIndex={-1}
+            onClick={closeMobileNav}
           />
         )}
-        <aside
+        <div
           className="sidebar"
+          role={mobileOpen ? 'dialog' : 'complementary'}
+          aria-label={mobileOpen ? 'Workspace navigation' : undefined}
+          aria-modal={mobileOpen || undefined}
           onClick={(event) => {
-            if ((event.target as HTMLElement).closest('a'))
-              setMobileOpen(false);
+            if (mobileOpen && (event.target as HTMLElement).closest('a'))
+              closeMobileNav();
           }}
         >
-          <NavLink className="brand" to="/overview" aria-label="visp overview">
+          <NavLink
+            className="brand"
+            to="/overview"
+            aria-label="visp gate overview"
+          >
             <BrandMark size={28} />
             <span>
-              <strong>visp</strong>
+              <strong>visp gate</strong>
             </span>
           </NavLink>
           <div className="workspace-label">Workspace</div>
           <nav aria-label="Main navigation">
             {navigation.map((item) => (
-              <NavLink to={item.to} key={item.to} title={item.text}>
+              <NavLink
+                to={item.to === '/clusters' ? clustersLink : item.to}
+                key={item.to}
+                title={item.text}
+              >
                 <item.icon size={16} strokeWidth={1.5} />
                 <span>{item.text}</span>
                 {item.to === '/approvals' &&
@@ -214,80 +382,110 @@ export function Shell() {
             </nav>
           )}
           <div className="sidebar-bottom">
-            <Button
-              variant="ghost"
-              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              onClick={() => setCollapsed((value) => !value)}
-            >
-              {collapsed ? (
-                <PanelLeftOpen size={18} />
-              ) : (
-                <PanelLeftClose size={18} />
-              )}
-              <span>Collapse sidebar</span>
-            </Button>
+            {phone ? (
+              <Button variant="ghost" onClick={closeMobileNav}>
+                <X size={18} /> Close navigation
+              </Button>
+            ) : (
+              <Button
+                variant="ghost"
+                aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                onClick={() => setCollapsed((value) => !value)}
+              >
+                {collapsed ? (
+                  <PanelLeftOpen size={18} />
+                ) : (
+                  <PanelLeftClose size={18} />
+                )}
+                <span>Collapse sidebar</span>
+              </Button>
+            )}
           </div>
-        </aside>
-        <div className="main-shell">
+        </div>
+        <div className="main-shell" inert={mobileOpen && phone}>
           <header className="topbar">
             <Button
               variant="ghost"
               className="mobile-menu"
-              aria-label={mobileOpen ? 'Close navigation' : 'Open navigation'}
+              aria-label="Open navigation"
               aria-expanded={mobileOpen}
-              onClick={() => setMobileOpen((value) => !value)}
+              onClick={() =>
+                mobileOpen ? closeMobileNav() : setMobileOpen(true)
+              }
             >
               {mobileOpen ? <X size={20} /> : <Menu size={20} />}
             </Button>
-            <Popover.Root>
-              <Popover.Trigger asChild>
-                <Button variant="ghost" className="project-switcher">
-                  {projects.data?.items.find((item) => item.id === project)
-                    ?.name ?? 'All projects'}
+            <Dropdown.Root modal={false}>
+              <Dropdown.Trigger asChild>
+                <Button
+                  variant="ghost"
+                  className="project-switcher"
+                  aria-label={
+                    workspaceWide
+                      ? 'Projects: open a project’s clusters'
+                      : `Project: ${projectName}`
+                  }
+                  title={
+                    workspaceWide
+                      ? 'Open a project’s clusters'
+                      : current
+                        ? `This cluster is in ${projectName}`
+                        : `Showing ${projectName}`
+                  }
+                >
+                  <span className="project-switcher-name">{projectName}</span>
                   <ChevronDown size={14} />
                 </Button>
-              </Popover.Trigger>
-              <Popover.Portal>
-                <Popover.Content className="popover" align="start">
-                  <Picker
-                    value={project}
-                    onChange={(value) => {
-                      setProject(value);
-                      navigate(
-                        value === 'all'
-                          ? '/clusters'
-                          : `/clusters?project_id=${encodeURIComponent(value)}`,
-                      );
-                    }}
-                    label="Project"
-                    options={[
-                      { value: 'all', label: 'All projects' },
-                      ...(projects.data?.items.map((item) => ({
-                        value: item.id,
-                        label: item.name,
-                      })) ?? []),
-                    ]}
-                  />
-                </Popover.Content>
-              </Popover.Portal>
-            </Popover.Root>
+              </Dropdown.Trigger>
+              <Dropdown.Portal container={popoverLayer}>
+                <Dropdown.Content
+                  className="dropdown project-menu"
+                  align="start"
+                >
+                  {workspaceWide ? (
+                    // This page has no project to tick: each item opens one.
+                    <>
+                      <Dropdown.Label className="dropdown-label">
+                        Open clusters in…
+                      </Dropdown.Label>
+                      {projectChoices.map((item) => (
+                        <Dropdown.Item
+                          key={item.value}
+                          onSelect={() => openProject(item.value)}
+                        >
+                          {item.label}
+                        </Dropdown.Item>
+                      ))}
+                    </>
+                  ) : (
+                    <Dropdown.RadioGroup
+                      value={project}
+                      onValueChange={openProject}
+                    >
+                      {projectChoices.map((item) => (
+                        <Dropdown.RadioItem key={item.value} value={item.value}>
+                          {item.label}
+                          {project === item.value && <span>✓</span>}
+                        </Dropdown.RadioItem>
+                      ))}
+                    </Dropdown.RadioGroup>
+                  )}
+                </Dropdown.Content>
+              </Dropdown.Portal>
+            </Dropdown.Root>
             <div className="topbar-right">
               <Button
                 className="search-trigger"
-                aria-label="Jump to a page or cluster (⌘ / Ctrl K)"
+                aria-label={`Jump to a page or cluster (${mod} K)`}
                 onClick={() => setCommand(true)}
               >
                 <Search size={15} />
-                <kbd>⌘ K</kbd>
+                <kbd>{mod} K</kbd>
               </Button>
               <Dropdown.Root modal={false}>
                 <Dropdown.Trigger asChild>
                   <button className="avatar" aria-label="User menu">
-                    {user?.name
-                      .split(' ')
-                      .map((part) => part[0])
-                      .join('')
-                      .slice(0, 2)}
+                    {initials(user?.name ?? '')}
                   </button>
                 </Dropdown.Trigger>
                 <Dropdown.Portal container={popoverLayer}>
@@ -319,25 +517,37 @@ export function Shell() {
                     <Dropdown.Item
                       onSelect={() => navigate('/settings?tab=preferences')}
                     >
-                      Preferences
+                      Profile
                     </Dropdown.Item>
                     <Dropdown.Item onSelect={() => setShortcuts(true)}>
                       Keyboard shortcuts <kbd>?</kbd>
+                    </Dropdown.Item>
+                    <Dropdown.Item onSelect={() => navigate('/help')}>
+                      Documentation
                     </Dropdown.Item>
                     <Dropdown.Item onSelect={() => setPassword(true)}>
                       <KeyRound size={15} />
                       Change password
                     </Dropdown.Item>
                     <Dropdown.Item
+                      // Unsaved changes on the page are asked about first.
                       onSelect={() =>
-                        logout.mutate(
-                          { path: '/auth/logout' },
-                          {
-                            onSuccess: () => {
-                              cache.clear();
-                              navigate('/login', { replace: true });
+                        leaveUnsaved(() =>
+                          logout.mutate(
+                            { path: '/auth/logout' },
+                            {
+                              onSuccess: () => {
+                                cache.clear();
+                                rememberConsolePage(null);
+                                markSession(false);
+                                navigate('/login', {
+                                  replace: true,
+                                  state: { reason: 'signed_out' },
+                                });
+                              },
+                              onError: holdUnsaved,
                             },
-                          },
+                          ),
                         )
                       }
                     >
@@ -351,7 +561,7 @@ export function Shell() {
           </header>
           <SessionRecovery />
           <main
-            className={`page ${workspace ? 'workspace-page' : ''} ${current ? 'environment-frame' : ''}`}
+            className={`page ${workspace ? 'workspace-page' : ''} ${current ? 'environment-frame' : ''} ${current && location.pathname.startsWith('/clusters/') ? 'cluster-page' : ''}`}
             data-environment={current?.environment}
             id="main-content"
             tabIndex={-1}
@@ -360,12 +570,14 @@ export function Shell() {
               <Suspense
                 fallback={
                   <>
-                    <h1>Loading workspace</h1>
+                    <h1 data-loading-page>Loading workspace</h1>
                     <Skeleton />
                   </>
                 }
               >
-                <Outlet />
+                <PageTitleContext.Provider value={setPageTitle}>
+                  <Outlet />
+                </PageTitleContext.Provider>
               </Suspense>
             </RouteBoundary>
           </main>
@@ -387,16 +599,16 @@ export function Shell() {
           open={shortcuts}
           onOpenChange={setShortcuts}
           title="Keyboard shortcuts"
-          description="Use ⌘ on macOS or Ctrl on Windows and Linux."
+          description={`Shortcuts use the ${mod === '⌘' ? 'Command (⌘)' : 'Ctrl'} key on this computer.`}
         >
           <dl className="review-policy">
             <dt>Jump to a page or action</dt>
             <dd>
-              <kbd>⌘ / Ctrl K</kbd>
+              <kbd>{mod} K</kbd>
             </dd>
             <dt>Run SQL / request approval</dt>
             <dd>
-              <kbd>⌘ / Ctrl Enter</kbd>
+              <kbd>{mod} Enter</kbd>
             </dd>
             <dt>Cancel running query / close dialog</dt>
             <dd>
@@ -404,7 +616,7 @@ export function Shell() {
             </dd>
             <dt>New query tab</dt>
             <dd>
-              <kbd>⌘ / Ctrl Alt T</kbd>
+              <kbd>{mod} Alt T</kbd>
             </dd>
             <dt>Results</dt>
             <dd>Arrow keys to move, Enter to inspect</dd>
@@ -422,6 +634,10 @@ export function Shell() {
           open={password}
           onOpenChange={setPassword}
           title="Change password"
+          // Opened from the user menu, which is gone by then.
+          returnFocusTo={() =>
+            document.querySelector<HTMLElement>('[aria-label="User menu"]')
+          }
         >
           <form
             onSubmit={(event) => {
@@ -435,6 +651,7 @@ export function Shell() {
               );
             }}
           >
+            <AccountName email={user?.email} />
             <Field label="Current password">
               <input
                 name="current_password"

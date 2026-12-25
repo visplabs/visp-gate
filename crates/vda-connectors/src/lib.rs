@@ -7,6 +7,7 @@
 //! affected-row caps, and server-side cancellation.
 
 mod cancel;
+pub use cancel::CommitState;
 mod decode;
 mod limits;
 mod mysql;
@@ -205,15 +206,65 @@ pub struct SchemaTree {
     pub schemas: Vec<SchemaInfo>,
 }
 
+/// What the database said about a statement it refused: its primary message
+/// only. The detail, hint and position of a PostgreSQL error are never kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseError {
+    /// The SQLSTATE on PostgreSQL, the error number on MySQL; `None` when the
+    /// failure did not come with one (a decoding error, for example).
+    pub code: Option<String>,
+    pub message: String,
+    /// Whether the database refused the statement while preparing it: while
+    /// parsing it and resolving its names, which by itself reads no table
+    /// row. Such a message is about the statement's text and the catalog,
+    /// unless code a database administrator attached to a type ran then (a
+    /// domain's CHECK on a literal) and read rows. One raised while running
+    /// can quote a value read from a row.
+    pub while_preparing: bool,
+    /// What failed, without the database's text: `database` when the
+    /// database refused the statement, else the driver's kind of error
+    /// (`decode`, `protocol`, `type_not_found`, …). Logged in place of the
+    /// message.
+    pub kind: &'static str,
+}
+impl std::fmt::Display for DatabaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl From<String> for DatabaseError {
+    fn from(message: String) -> Self {
+        Self {
+            code: None,
+            message,
+            while_preparing: false,
+            kind: "other",
+        }
+    }
+}
+impl From<&str> for DatabaseError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 /// Stable connector failures consumed by the server query pipeline.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectorError {
+    /// COMMIT was attempted but the target did not confirm its outcome.
+    #[error("write outcome unknown")]
+    OutcomeUnknown,
     /// Transport, authentication or invalid pool configuration.
     #[error("connection failed: {0}")]
     Connect(String),
+    /// The database refused the gateway's connection or login (a wrong
+    /// password, too many connections, an unknown database), with its
+    /// message. No statement ran, so the message holds no row value.
+    #[error("the database refused the connection: {0}")]
+    Refused(String),
     /// Query or decoding failure reported by the database.
     #[error("database error: {0}")]
-    Database(String),
+    Database(DatabaseError),
     /// Server or client execution deadline exceeded.
     #[error("query timed out")]
     Timeout,
@@ -223,6 +274,10 @@ pub enum ConnectorError {
     /// Write exceeded its affected-row budget and was rolled back.
     #[error("affected rows {actual} exceed limit {limit}; transaction rolled back")]
     TooManyAffectedRows { actual: u64, limit: u64 },
+    /// An approved write was not run: it was approved for more rows than the
+    /// affected-row limit allows now. Nothing ran.
+    #[error("approved for {approved} rows, above the limit of {limit}; not run")]
+    ApprovedAboveLimit { approved: u64, limit: u64 },
     /// A pool connection was unavailable before its deadline.
     #[error("pool exhausted")]
     PoolExhausted,
@@ -437,9 +492,39 @@ impl TargetPool {
         max_affected_rows: u64,
         cancel: CancellationToken,
     ) -> Result<QueryResult, ConnectorError> {
+        self.execute_bound_write_tracked(
+            sql,
+            expected,
+            limits,
+            max_affected_rows,
+            cancel,
+            &CommitState::default(),
+        )
+        .await
+    }
+
+    /// Like [`Self::execute_bound_write`], with a fresh per-operation marker for an outer deadline.
+    pub async fn execute_bound_write_tracked(
+        &self,
+        sql: WriteSql<'_>,
+        expected: &Expected,
+        limits: &ExecLimits,
+        max_affected_rows: u64,
+        cancel: CancellationToken,
+        commit: &CommitState,
+    ) -> Result<QueryResult, ConnectorError> {
         match self {
             Self::Postgres(pool) => {
-                postgres::bound_write(pool, sql, expected, limits, max_affected_rows, cancel).await
+                postgres::bound_write(
+                    pool,
+                    sql,
+                    expected,
+                    limits,
+                    max_affected_rows,
+                    cancel,
+                    commit,
+                )
+                .await
             }
             Self::Mysql(_) => Err(ConnectorError::Unsupported("bound writes on MySQL")),
         }
@@ -456,12 +541,32 @@ impl TargetPool {
         max_affected_rows: u64,
         cancel: CancellationToken,
     ) -> Result<QueryResult, ConnectorError> {
+        self.execute_write_tracked(
+            sql,
+            limits,
+            max_affected_rows,
+            cancel,
+            &CommitState::default(),
+        )
+        .await
+    }
+
+    /// Like [`Self::execute_write`], with a fresh per-operation marker for an outer deadline.
+    pub async fn execute_write_tracked(
+        &self,
+        sql: &str,
+        limits: &ExecLimits,
+        max_affected_rows: u64,
+        cancel: CancellationToken,
+        commit: &CommitState,
+    ) -> Result<QueryResult, ConnectorError> {
         match self {
             Self::Postgres(pool) => {
-                postgres::execute(pool, sql, limits, Some(max_affected_rows), cancel).await
+                postgres::execute(pool, sql, limits, Some((max_affected_rows, commit)), cancel)
+                    .await
             }
             Self::Mysql(pool) => {
-                mysql::execute(pool, sql, limits, Some(max_affected_rows), cancel).await
+                mysql::execute(pool, sql, limits, Some((max_affected_rows, commit)), cancel).await
             }
         }
     }

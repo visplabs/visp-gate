@@ -51,8 +51,10 @@ test('setup checklist uses API state and deep-links the first-run steps', async 
   await installAuditTransport(page, { path: '/', kind: 'empty' });
   await signIn(page);
   const setup = page.getByRole('region', { name: 'Workspace setup' });
-  await expect(setup).toContainText('0 of 4 complete');
-  await setup.getByRole('link', { name: 'Add a cluster', exact: true }).click();
+  await expect(setup).toContainText('0 of 5 done');
+  await setup
+    .getByRole('link', { name: 'Add a database', exact: true })
+    .click();
   await expect(
     page.getByRole('dialog', { name: 'Add a cluster' }),
   ).toBeVisible();
@@ -63,12 +65,12 @@ test('command palette fuzzy actions, keyboard selection and shortcut help', asyn
   await signIn(page);
   await page.keyboard.press('Control+k');
   await page
-    .getByRole('textbox', { name: 'Search pages and clusters' })
+    .getByRole('combobox', { name: 'Search pages and clusters' })
     .fill('clstr');
   await expect(
     page
       .getByRole('dialog')
-      .getByRole('button', { name: 'Clusters', exact: true }),
+      .getByRole('option', { name: 'Clusters', exact: true }),
   ).toBeVisible();
   await page.keyboard.press('Enter');
   await expect(page.locator('h1')).toContainText('Clusters');
@@ -79,7 +81,7 @@ test('command palette fuzzy actions, keyboard selection and shortcut help', asyn
   await page.keyboard.press('Escape');
   await page.keyboard.press('Control+k');
   await page
-    .getByRole('textbox', { name: 'Search pages and clusters' })
+    .getByRole('combobox', { name: 'Search pages and clusters' })
     .fill('Add cluster');
   await page.keyboard.press('Enter');
   await expect(
@@ -196,9 +198,11 @@ test('mobile approval review has no horizontal page overflow and respects four-e
   await signIn(page);
   await go(page, '/approvals');
   await page
-    .getByRole('button', { name: 'Review', exact: true })
+    .getByRole('button', { name: /^Review / })
     .first()
     .click();
+  // On a phone the note opens from the one-row decision bar.
+  await page.getByRole('button', { name: 'Add note', exact: true }).click();
   await page.getByLabel('Review note').fill('Verified target rows');
   await expect(
     page.getByRole('button', { name: 'Approve', exact: true }),
@@ -208,7 +212,11 @@ test('mobile approval review has no horizontal page overflow and respects four-e
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  await expect(page.getByRole('dialog').getByText(/Expires in/)).toBeVisible();
+  await expect(
+    page
+      .getByRole('region', { name: 'Query approval' })
+      .getByText(/Expires in/),
+  ).toBeVisible();
   await page.screenshot({
     path: 'screenshots/audit/after/mobile-approval-review.png',
     fullPage: true,
@@ -229,7 +237,7 @@ test('approval actions expire promptly in both themes and viewport sizes', async
       await signIn(page);
       await go(page, '/approvals');
       await page
-        .getByRole('button', { name: 'Review', exact: true })
+        .getByRole('button', { name: /^Review / })
         .first()
         .click();
       await expect(
@@ -242,7 +250,7 @@ test('approval actions expire promptly in both themes and viewport sizes', async
         page.getByRole('button', { name: 'Approve', exact: true }),
       ).toHaveCount(0);
       await expect(
-        page.getByRole('button', { name: 'Execute approved query' }),
+        page.getByRole('button', { name: 'Run approved write' }),
       ).toHaveCount(0);
       const mode = `${width}-${theme}`,
         axe = await new AxeBuilder({ page }).analyze();
@@ -268,7 +276,7 @@ test('approval actions expire promptly in both themes and viewport sizes', async
       );
     }
 });
-test('date range filters loaded history and CSV export is explicit', async ({
+test('date range filters history before paging and CSV export is explicit', async ({
   page,
 }) => {
   await signIn(page);
@@ -276,7 +284,9 @@ test('date range filters loaded history and CSV export is explicit', async ({
   await page.getByRole('button', { name: 'Date range', exact: true }).click();
   await page.getByRole('button', { name: 'Custom', exact: true }).click();
   await page.getByLabel('From date', { exact: true }).fill('2099-01-01');
-  await expect(page.getByText('No queries yet', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('No queries match these filters', { exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Export loaded rows as CSV' }),
   ).toBeDisabled();
@@ -355,6 +365,7 @@ for (const width of [1440, 390])
         '/audit',
         '/settings',
         '/settings?tab=preferences',
+        '/settings?tab=notices',
         '/settings?tab=discovery',
         '/clusters?tab=discovered',
         '/ui?kitchen-sink',
@@ -432,7 +443,7 @@ test('reviewing the current policy completes setup from an audit event', async (
   await signIn(page);
   await go(page, `/clusters/${cluster}?tab=policy`);
   await page.getByRole('button', { name: 'Save reviewed policy' }).click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Save policy', exact: true }).click();
   await expect(
     page.getByText('Safety policy saved', { exact: true }),
   ).toBeVisible();
@@ -461,7 +472,9 @@ test('bulk grant revocation confirms scope and removes selected grants', async (
   await expect(page.getByRole('dialog')).toContainText(
     'Each revocation is checked separately',
   );
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Revoke grants', exact: true })
+    .click();
   await expect(
     page.getByRole('heading', { name: 'No explicit grants' }),
   ).toBeVisible();

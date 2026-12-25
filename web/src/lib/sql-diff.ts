@@ -30,15 +30,6 @@ export function sqlDiff(
       .map((text) => ({ kind: 'same' as const, text })),
   ];
 }
-export function expiryLabel(expiresAt: string, now: number): string {
-  const minutes = Math.ceil((Date.parse(expiresAt) - now) / 60000);
-  if (!Number.isFinite(minutes)) return 'Expiry unavailable';
-  if (minutes <= 0) return 'Expired';
-  return minutes >= 60
-    ? `Expires in ${Math.floor(minutes / 60)}h ${minutes % 60}m`
-    : `Expires in ${minutes}m`;
-}
-
 /** Compare SQL tokens without losing whitespace inside literals, identifiers or comments. */
 export function guardedSqlChanged(before: string, after: string): boolean {
   const tokens = (sql: string) => {

@@ -1,8 +1,11 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { UnsavedChangesGuard } from '../../components/unsaved-guard';
 import { useUser } from '../auth/session';
+import { usePageTitle } from '../../lib/page-title';
 import { AboutConsole } from './about';
 import { PersonalSettings } from './preferences';
+import { NoticeSettingsPanel } from './notices';
 import { DiscoverySources } from '../discovery/sources';
 import { useAction, useResource } from '../../lib/query';
 import {
@@ -13,6 +16,7 @@ import {
   Skeleton,
   TabBar,
   SwitchRow,
+  FormError,
 } from '../../components/ui';
 import { isCidr } from '../../lib/utils';
 type Network = { allowed_cidrs: string[]; trust_proxy_headers: boolean };
@@ -20,34 +24,48 @@ export function SettingsPage() {
   const [params, setParams] = useSearchParams();
   const user = useUser(),
     admin = user?.org_role === 'admin';
+  const asked = params.get('tab');
   const tab =
-    admin && params.get('tab') !== 'preferences'
-      ? params.get('tab') === 'discovery'
-        ? 'discovery'
+    admin && asked !== 'preferences'
+      ? asked === 'discovery' || asked === 'notices'
+        ? asked
         : 'general'
       : 'preferences';
+  const tabs = [
+    ...(admin
+      ? [
+          { value: 'general', label: 'General' },
+          { value: 'notices', label: 'Notices' },
+          { value: 'discovery', label: 'Cloud discovery' },
+        ]
+      : []),
+    { value: 'preferences', label: 'Profile' },
+  ];
+  // The browser tab names the settings tab: "Notices · Settings".
+  const label = tabs.find((item) => item.value === tab)?.label;
+  usePageTitle(tab === 'general' || !label ? null : `${label} · Settings`);
+  // One h1 for the page; each tab's content starts at h2 (I4 E23).
   return (
-    <TabBar
-      value={tab}
-      onChange={(value) => setParams({ tab: value })}
-      items={[
-        ...(admin
-          ? [
-              { value: 'general', label: 'General' },
-              { value: 'discovery', label: 'Cloud discovery' },
-            ]
-          : []),
-        { value: 'preferences', label: 'Profile and preferences' },
-      ]}
-    >
-      {tab === 'preferences' ? (
-        <PersonalSettings />
-      ) : tab === 'discovery' ? (
-        <DiscoverySources />
-      ) : (
-        <GeneralSettings />
-      )}
-    </TabBar>
+    <div className="settings-root">
+      <div className="page-heading">
+        <h1>Settings</h1>
+      </div>
+      <TabBar
+        value={tab}
+        onChange={(value) => setParams({ tab: value })}
+        items={tabs}
+      >
+        {tab === 'preferences' ? (
+          <PersonalSettings />
+        ) : tab === 'discovery' ? (
+          <DiscoverySources />
+        ) : tab === 'notices' ? (
+          <NoticeSettingsPanel />
+        ) : (
+          <GeneralSettings />
+        )}
+      </TabBar>
+    </div>
   );
 }
 function GeneralSettings() {
@@ -56,7 +74,7 @@ function GeneralSettings() {
     <>
       <div className="page-heading">
         <div>
-          <h1>Workspace settings</h1>
+          <h2>Workspace settings</h2>
           <p>
             Organization-wide network protection and application information.
           </p>
@@ -82,7 +100,7 @@ function NetworkForm({ original }: { original: Network }) {
   return (
     <div className="settings-page">
       <section className="settings-section">
-        <h2>Network allowlist</h2>
+        <h3>Network allowlist</h3>
         <p className="muted">
           Restrict the client networks that can reach database queries.
         </p>
@@ -109,9 +127,9 @@ function NetworkForm({ original }: { original: Network }) {
           would lock out your current IP.
         </div>
         {invalid && (
-          <p className="error-text" role="alert">
+          <FormError>
             Remove or correct the highlighted CIDRs before saving.
-          </p>
+          </FormError>
         )}
         <Button
           variant="primary"
@@ -121,10 +139,13 @@ function NetworkForm({ original }: { original: Network }) {
           Review network changes
         </Button>
       </section>
+      <UnsavedChangesGuard when={changed} what="network changes" />
       <Confirm
         open={confirm}
         onOpenChange={setConfirm}
         title="Update organization network policy?"
+        confirmLabel="Update network policy"
+        busyLabel="Saving…"
         description="These rules affect everyone. Confirm that your trusted networks and reverse proxy settings are correct."
         busy={save.isPending}
         onConfirm={() =>
