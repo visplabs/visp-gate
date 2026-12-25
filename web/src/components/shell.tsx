@@ -476,8 +476,9 @@ export function Shell() {
             <div className="topbar-right">
               <Button
                 className="search-trigger"
-                // The keys come first: they are the words on the button.
-                aria-label={`${mod} K, jump to a page or cluster`}
+                // No brackets round the keys, the words on the button: a
+                // checker (axe) leaves out what is in brackets.
+                aria-label={`Jump to a page or cluster, ${mod} K`}
                 onClick={() => setCommand(true)}
               >
                 <Search size={15} />

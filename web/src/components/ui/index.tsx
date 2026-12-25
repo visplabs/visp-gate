@@ -1055,6 +1055,7 @@ export function Field({
   children,
   hint,
   group = false,
+  titleFor,
 }: {
   label: string;
   children: ReactNode;
@@ -1063,6 +1064,8 @@ export function Field({
    * would name and click-activate the first button instead of labelling the
    * group. */
   group?: boolean;
+  /** The id of the box in a group that a click on the title goes to. */
+  titleFor?: string;
 }) {
   const id = useId();
   const control =
@@ -1077,7 +1080,13 @@ export function Field({
   return (
     <div className="field">
       <Wrapper className={group ? 'field-group' : undefined}>
-        <span aria-hidden={group || undefined}>{label}</span>
+        {titleFor ? (
+          <label htmlFor={titleFor} aria-hidden>
+            {label}
+          </label>
+        ) : (
+          <span aria-hidden={group || undefined}>{label}</span>
+        )}
         {control}
       </Wrapper>
       {hint && <small id={id}>{hint}</small>}
@@ -1102,10 +1111,11 @@ export function ChipInput({
   invalid?: boolean;
   describedBy?: string;
 }) {
+  const inputId = useId();
   return (
-    // A group: a click on a <label> would press its first button, which
-    // removes a value.
-    <Field label={label} hint={help} group>
+    // A group: a click on a <label> around it all would press its first
+    // button, which removes a value. The title leads to the box instead.
+    <Field label={label} hint={help} group titleFor={inputId}>
       <div className="chips" role="group" aria-label={label}>
         {value.map((chip, i) => {
           const wrong = !!validate && !validate(chip);
@@ -1131,6 +1141,7 @@ export function ChipInput({
           );
         })}
         <input
+          id={inputId}
           aria-label={`Add ${label}`}
           aria-invalid={invalid || undefined}
           aria-describedby={describedBy}

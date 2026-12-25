@@ -2716,7 +2716,7 @@ for (const [width, height, theme] of [
     }
   });
 
-test('D26: a click on the words over a list removes nothing from it', async ({
+test('D26: a click on the words over a list leads to its box and removes nothing', async ({
   page,
 }) => {
   await signIn(page);
@@ -2728,6 +2728,9 @@ test('D26: a click on the words over a list removes nothing from it', async ({
   const remove = masked.getByRole('button', { name: /^Remove / });
   await expect(remove).toHaveCount(3);
   await page.getByText('Masked columns', { exact: true }).click();
+  await expect(
+    masked.getByRole('textbox', { name: 'Add Masked columns' }),
+  ).toBeFocused();
   await expect(remove).toHaveCount(3);
   await expect(page.locator('.save-bar')).toHaveCount(0);
 });

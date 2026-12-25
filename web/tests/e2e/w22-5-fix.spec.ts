@@ -38,7 +38,7 @@ export function createMockTransport(options) {
     });
   });
 /** `path` is the page itself: `/` only leads to `/overview`, and the page is
- * drawn afresh when the address changes, which forgets a click made before. */
+ * drawn afresh when the path changes, which forgets a click made before. */
 async function go(page: Page, path: string) {
   await page.evaluate((path) => {
     history.pushState({}, '', path);
