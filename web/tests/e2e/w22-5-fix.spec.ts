@@ -37,6 +37,8 @@ export function createMockTransport(options) {
 }`,
     });
   });
+/** `path` is the page itself: `/` only leads to `/overview`, and the page is
+ * drawn afresh when the address changes, which forgets a click made before. */
 async function go(page: Page, path: string) {
   await page.evaluate((path) => {
     history.pushState({}, '', path);
@@ -402,7 +404,7 @@ test.describe('W22.5 fix: Overview, who ran it', () => {
       });
       for (const size of SIZES) {
         await page.setViewportSize(size);
-        await go(page, '/');
+        await go(page, '/overview');
         await page
           .getByRole('group', { name: 'Recent query scope' })
           .getByRole('button', { name: 'Everyone' })
@@ -492,7 +494,7 @@ test.describe('W22.5 fix: Overview, who ran it', () => {
     await signIn(page);
     for (const size of SIZES) {
       await page.setViewportSize(size);
-      await go(page, '/');
+      await go(page, '/overview');
       await page
         .getByRole('group', { name: 'Recent query scope' })
         .getByRole('button', { name: 'Everyone' })

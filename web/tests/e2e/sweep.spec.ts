@@ -2517,6 +2517,11 @@ test('D10: one tab click is one step back; the skip link moves focus only', asyn
   const before = await page.evaluate(() => history.length);
   await page.getByRole('tab', { name: 'Schema', exact: true }).click();
   await expect(page).toHaveURL(/tab=schema/);
+  // The address changes before the tab does, and a click on the tab that is
+  // still chosen does nothing.
+  await expect(
+    page.getByRole('tab', { name: 'Schema', exact: true, selected: true }),
+  ).toBeVisible();
   expect(await page.evaluate(() => history.length)).toBe(before + 1);
   await page.getByRole('tab', { name: 'Policy', exact: true }).click();
   await page.getByLabel('Maximum result rows', { exact: true }).fill('250');
