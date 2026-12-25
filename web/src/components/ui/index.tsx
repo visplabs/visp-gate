@@ -24,6 +24,7 @@ import {
   useState,
   isValidElement,
   cloneElement,
+  type ReactElement,
   type ReactNode,
   type CSSProperties,
   type ButtonHTMLAttributes,
@@ -730,6 +731,19 @@ function focusQuietly(element: HTMLElement) {
   element.focus();
   quietFocus = null;
 }
+type DescribedProps = { 'aria-describedby'?: string };
+/** A tooltip's trigger that keeps only its own description. Radix adds the
+ * tip's id to any `aria-describedby` it finds, on the trigger and on its
+ * child, so the id is taken off here, after Radix has merged the props. */
+function OwnDescription({
+  element,
+  ...props
+}: DescribedProps & { element: ReactElement<DescribedProps> }) {
+  return cloneElement(element, {
+    ...props,
+    'aria-describedby': element.props['aria-describedby'],
+  });
+}
 export function Tip({
   text,
   children,
@@ -743,8 +757,9 @@ export function Tip({
    * on a phone); Escape, leaving it, blur or another tip opening closes
    * it. */
   steady?: boolean;
-  /** The trigger's own words already say the tip's text to a screen
-   * reader: the tip is for the eyes only, so it is not heard twice. */
+  /** The trigger's own words or description already say the tip's text to
+   * a screen reader: the tip is for the eyes only, so it is not heard
+   * twice. */
   said?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -788,7 +803,6 @@ export function Tip({
       <Tooltip.Trigger
         asChild
         ref={trigger}
-        {...(said ? { 'aria-describedby': undefined } : {})}
         onFocus={(event) => {
           dismissed.current = false;
           // Radix skips opening when the event is already handled.
@@ -801,7 +815,11 @@ export function Tip({
           }
         }}
       >
-        {children}
+        {said && isValidElement<DescribedProps>(children) ? (
+          <OwnDescription {...children.props} element={children} />
+        ) : (
+          children
+        )}
       </Tooltip.Trigger>
       <Tooltip.Portal>
         <Tooltip.Content className="tooltip" sideOffset={5}>

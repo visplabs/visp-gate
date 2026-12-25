@@ -142,6 +142,8 @@ test.describe('I1 E20 Format', () => {
     await page.keyboard.press('Tab');
     await expect(formatButton(page)).toBeFocused();
     await expect(page.getByRole('tooltip')).toHaveText(UNAVAILABLE);
+    // Heard once: the tip does not say it again.
+    await expectUnavailable(page);
     await page.keyboard.press('Escape');
     await expect(page.getByRole('tooltip')).toHaveCount(0);
     await formatButton(page).hover();
