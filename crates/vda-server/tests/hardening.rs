@@ -10899,8 +10899,11 @@ async fn an_upgrade_that_meets_a_long_transaction_on_history_fails_cleanly() {
     backup.rollback().await.unwrap();
     let waited = tokio::time::timeout(Duration::from_secs(20), reader).await;
     // The node exits with the error, and its connection closes: the
-    // migration lock that SQLx still holds on it goes too.
+    // migration lock that SQLx still holds on it goes too. `close` can leave
+    // open a connection that comes back to the pool at that moment; dropping
+    // the pool closes it. Else every later migration of any test waits for ever.
     upgrading.close().await;
+    drop(upgrading);
     others.close().await;
     assert!(upgrade_waits, "the upgrade never waited for the backup");
     assert!(reader_queued, "the query never queued behind the upgrade");
