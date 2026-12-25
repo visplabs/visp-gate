@@ -4083,7 +4083,7 @@ test('D15: a year still being typed is not judged', async ({ page }) => {
   await page.getByLabel('Through date', { exact: true }).fill('2026-01-10');
   const from = page.getByLabel('From date', { exact: true });
   // Not a click: the date applied above makes the button longer, which moves
-  // the popover, and a click made just then lands on the day, not the month.
+  // the popover, and a click made just then misses the month.
   await from.focus();
   // Month, day, then the year a digit at a time: 0002, 0020, 0202, 2026.
   await page.keyboard.type('0105');
