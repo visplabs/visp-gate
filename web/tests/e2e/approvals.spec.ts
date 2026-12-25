@@ -809,7 +809,7 @@ test('closing an approval preserves focus moved to the user menu during navigati
   // Move focus in the same event turn, before the router commits the change.
   await close.evaluate((button: HTMLButtonElement) => {
     button.click();
-    document.querySelector<HTMLElement>('[aria-label="User menu"]')?.focus();
+    document.querySelector<HTMLElement>('.avatar')?.focus();
   });
   await expect(close).toHaveCount(0);
   await expect(menu).toBeFocused();

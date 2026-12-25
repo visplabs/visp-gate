@@ -282,7 +282,7 @@ export function Clusters() {
                   onClick={() => setFiltersOpen(!filtersOpen)}
                 >
                   <SlidersHorizontal size={16} aria-hidden />
-                  Filters
+                  Filters{' '}
                   {active > 0 && (
                     <span className="filters-count" aria-hidden>
                       {active}

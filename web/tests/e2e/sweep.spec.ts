@@ -4118,7 +4118,7 @@ test('D15: a date half deleted keeps the range that was applied', async ({
     name: 'No queries match these filters',
   });
   await expect(none).toBeVisible();
-  const range = page.getByRole('button', { name: 'Date range', exact: true });
+  const range = page.getByRole('button', { name: /date range$/i });
   await range.click();
   await page.getByRole('button', { name: 'Custom', exact: true }).click();
   const through = page.getByLabel('Through date', { exact: true });
@@ -5498,9 +5498,20 @@ test.describe('E21: times inside the Approvals list rows', () => {
       ))!;
       const askedExact = (await asked.getAttribute('title'))!;
       expect(askedExact).toMatch(/, 2026, \d\d:\d\d:\d\d EST$/);
-      // The name: the action, the reason, then when it was asked, the
-      // words and the exact time.
-      let name = `Review ${reason} Asked ${askedWords} (${askedExact})`;
+      const words = async (part: string) =>
+        (await row.locator(part).allTextContents()).join(' ');
+      // The name: the action, then all the words of the row in their order,
+      // each time with its exact time.
+      let name = [
+        'Review',
+        await words('.ar-row-line:has(> .ar-row-reason) > :first-child'),
+        reason,
+        await words('.ar-row-who > :not(.ar-row-age)'),
+        `Asked ${askedWords} (${askedExact})`,
+        await words('.ar-row-meta > .env-mark'),
+        await words('.ar-row-cluster'),
+        await words('.risk-gauge'),
+      ].join(' ');
       const end = row.locator('.ar-row-end time');
       if (await end.count()) {
         const endWords = (await row
@@ -5527,7 +5538,7 @@ test.describe('E21: times inside the Approvals list rows', () => {
     await expect(
       rows.filter({ hasText: 'Expires in' }).first(),
     ).toHaveAccessibleName(
-      /^Review .+ Asked (Just now|\d+ (min|hr) ago) \(Dec 5, 2026, \d\d:\d\d:\d\d EST\) Expires in (1 day|\d+ hr( \d+ min)?) \(Dec 6, 2026, \d\d:\d\d:\d\d EST\)$/,
+      /^Review Held .+ Asked (Just now|\d+ (min|hr) ago) \(Dec 5, 2026, \d\d:\d\d:\d\d EST\) .+ risk Expires in (1 day|\d+ hr( \d+ min)?) \(Dec 6, 2026, \d\d:\d\d:\d\d EST\)$/,
     );
     // No more tab stops: one per row, the row itself.
     await expect(page.locator('.ar-row [tabindex]')).toHaveCount(0);

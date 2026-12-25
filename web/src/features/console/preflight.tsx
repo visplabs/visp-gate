@@ -156,7 +156,7 @@ export const PreflightBar = memo(function PreflightBar({
           <Button
             variant="ghost"
             size="small"
-            aria-label="Open safety analysis"
+            aria-label="Details: open safety analysis"
             onClick={onDetails}
           >
             Details

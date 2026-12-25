@@ -36,7 +36,7 @@ test('policy converts fractional seconds to milliseconds and resets a customized
   await rows.fill('250');
   await page
     .getByRole('button', {
-      name: 'Reset Maximum result rows to default',
+      name: 'Reset to default: Maximum result rows',
       exact: true,
     })
     .click();

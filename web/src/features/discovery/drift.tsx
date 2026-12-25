@@ -187,7 +187,6 @@ export function ClusterDriftBanner({ cluster }: { cluster: Cluster }) {
           <Button
             variant="ghost"
             className="inline-link"
-            aria-label="Review AWS changes"
             onClick={() => setReviewing(resource)}
           >
             {resource.drift.includes('endpoint_changed')

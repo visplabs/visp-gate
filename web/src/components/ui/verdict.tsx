@@ -106,12 +106,12 @@ export function ActorBadge({
         <span className="actor-kind">
           <Bot size={13} strokeWidth={2.25} aria-hidden />
           Agent
-        </span>
+        </span>{' '}
         {name && (
           <span className="actor-name" title={name}>
             {name}
           </span>
-        )}
+        )}{' '}
         {client && <span className="actor-client">{client}</span>}
       </span>
     );

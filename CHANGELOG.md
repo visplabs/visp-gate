@@ -16,6 +16,13 @@ change the API and storage schema; migrations run automatically at startup.
   of logs for each container, raise
   `resources.limits.ephemeral-storage`.
 
+### Fixed
+
+- Console: voice control finds a button or a link by the words on it. The
+  search button, the user menu, an agent's name, a row in Approvals, a date
+  range and some others had a name for assistive technology that left those
+  words out. A screen reader now hears every word of an Approvals row.
+
 ## [0.4.1] - 2026-12-25
 
 Only the Linux download changes; the gateway and the console work as in 0.4.0.

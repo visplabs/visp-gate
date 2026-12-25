@@ -476,7 +476,8 @@ export function Shell() {
             <div className="topbar-right">
               <Button
                 className="search-trigger"
-                aria-label={`Jump to a page or cluster (${mod} K)`}
+                // The keys come first: they are the words on the button.
+                aria-label={`${mod} K, jump to a page or cluster`}
                 onClick={() => setCommand(true)}
               >
                 <Search size={15} />
@@ -484,7 +485,10 @@ export function Shell() {
               </Button>
               <Dropdown.Root modal={false}>
                 <Dropdown.Trigger asChild>
-                  <button className="avatar" aria-label="User menu">
+                  <button
+                    className="avatar"
+                    aria-label={`${initials(user?.name ?? '')} User menu`.trim()}
+                  >
                     {initials(user?.name ?? '')}
                   </button>
                 </Dropdown.Trigger>
@@ -635,9 +639,7 @@ export function Shell() {
           onOpenChange={setPassword}
           title="Change password"
           // Opened from the user menu, which is gone by then.
-          returnFocusTo={() =>
-            document.querySelector<HTMLElement>('[aria-label="User menu"]')
-          }
+          returnFocusTo={() => document.querySelector<HTMLElement>('.avatar')}
         >
           <form
             onSubmit={(event) => {
