@@ -101,7 +101,7 @@ jobs:
       - name: Install Rust (version in rust-toolchain.toml)
         run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: {node-version: '22', cache: npm, cache-dependency-path: web/package-lock.json}
       - name: Build real console and install Chromium
         working-directory: web
@@ -156,7 +156,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: {node-version: '22', cache: npm, cache-dependency-path: web/package-lock.json}
       - run: npm ci
         working-directory: web
