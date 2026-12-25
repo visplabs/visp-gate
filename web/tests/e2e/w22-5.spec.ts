@@ -10,6 +10,8 @@ async function signIn(page: Page) {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('heading', { name: 'Workspace overview' }).waitFor();
 }
+/** `path` is the page itself: `/` only leads to `/overview`, and the page is
+ * drawn afresh when the path changes, which forgets a click made before. */
 async function go(page: Page, path: string) {
   await page.evaluate((path) => {
     history.pushState({}, '', path);
@@ -89,7 +91,7 @@ test.describe('W22.5 Overview', () => {
     await signIn(page);
     for (const size of SIZES) {
       await page.setViewportSize(size);
-      await go(page, '/');
+      await go(page, '/overview');
       await page
         .getByRole('group', { name: 'Recent query scope' })
         .getByRole('button', { name: 'Everyone' })

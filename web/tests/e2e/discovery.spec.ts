@@ -158,13 +158,15 @@ test('discovery screens, themes, history and drift review', async ({
     .filter({ hasText: 'commerce-primary' });
   await imported.getByRole('link').click();
   await expect(
-    page.getByRole('button', { name: 'Review AWS changes' }),
+    page.getByRole('button', { name: 'Endpoint changed in AWS — review' }),
   ).toBeVisible();
   await page.screenshot({
     path: 'screenshots/discovery-cluster-banner.png',
     animations: 'disabled',
   });
-  await page.getByRole('button', { name: 'Review AWS changes' }).click();
+  await page
+    .getByRole('button', { name: 'Endpoint changed in AWS — review' })
+    .click();
   await expect(
     page.getByRole('button', { name: 'Apply', exact: true }),
   ).toBeDisabled();

@@ -531,41 +531,32 @@ function RequestRow({
       type="button"
       id={`row-${approval.id}`}
       className="ar-row"
-      // Its name: "Review", its reason, then when it was asked and when it
-      // expires (or ended), each with the exact time (DESIGN.md, "Dates
-      // and times"), which tells one row from another. The button's own id
-      // stands for its label, "Review".
-      aria-label="Review"
-      aria-labelledby={`row-${approval.id} request-${approval.id} asked-${approval.id} end-${approval.id}`}
-      aria-describedby={`where-${approval.id}`}
+      // Its name is "Review" and all the words of the row, so that a person
+      // can say any of them. The reason and the exact times (DESIGN.md,
+      // "Dates and times") tell one row from another.
       aria-pressed={selected}
       data-environment={cluster?.environment}
       onClick={onSelect}
     >
+      <span className="sr-only">Review </span>
       <span className="ar-row-line">
         <RequestState status={approval.status} />
-        <strong className="ar-row-reason" id={`request-${approval.id}`}>
-          {approval.reason}
-        </strong>
+        <strong className="ar-row-reason">{approval.reason}</strong>
       </span>
       <span className="ar-row-line ar-row-who">
         <Requester approval={approval} />
-        <span className="ar-row-age" id={`asked-${approval.id}`}>
+        <span className="ar-row-age">
           <span className="sr-only">Asked </span>
           <RelativeTime value={approval.created_at} inControl />
         </span>
       </span>
       <span className="ar-row-line ar-row-meta">
         {cluster && <EnvBadge environment={cluster.environment} />}
-        <span
-          className="ar-row-cluster"
-          id={`where-${approval.id}`}
-          title={approval.cluster_name}
-        >
+        <span className="ar-row-cluster" title={approval.cluster_name}>
           {approval.cluster_name}
         </span>
         <RiskMeter risk={approval.analysis.risk} compact />
-        <RequestEnd approval={approval} id={`end-${approval.id}`} />
+        <RequestEnd approval={approval} />
       </span>
       {approval.error && (
         <span className="ar-row-line ar-row-error">{approval.error}</span>
@@ -575,11 +566,11 @@ function RequestRow({
 }
 
 /** In a list row: when it expires while it can still run, else how it ended. */
-function RequestEnd({ approval, id }: { approval: Approval; id: string }) {
+function RequestEnd({ approval }: { approval: Approval }) {
   // The state badge already says "Approved — not run yet" or "Running".
   if (awaitsAction(approval))
     return (
-      <span className="ar-row-end" id={id}>
+      <span className="ar-row-end">
         <ExpiryTime value={approval.expires_at} inControl />
       </span>
     );
@@ -588,7 +579,7 @@ function RequestEnd({ approval, id }: { approval: Approval; id: string }) {
   if (!ended) return null;
   // "Ran just now", "Failed 3 min ago".
   return (
-    <span className="ar-row-end" id={id}>
+    <span className="ar-row-end">
       {ended.label} <RelativeTime value={ended.at} sentence inControl />
     </span>
   );

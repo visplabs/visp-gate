@@ -284,6 +284,13 @@ test('date range filters history before paging and CSV export is explicit', asyn
   await page.getByRole('button', { name: 'Date range', exact: true }).click();
   await page.getByRole('button', { name: 'Custom', exact: true }).click();
   await page.getByLabel('From date', { exact: true }).fill('2099-01-01');
+  // The button's name starts with the range it shows.
+  await expect(
+    page.getByRole('button', {
+      name: '2099-01-01 – Now, date range',
+      exact: true,
+    }),
+  ).toHaveText('2099-01-01 – Now');
   await expect(
     page.getByText('No queries match these filters', { exact: true }),
   ).toBeVisible();

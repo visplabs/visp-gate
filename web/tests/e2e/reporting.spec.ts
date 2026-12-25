@@ -46,25 +46,17 @@ test('search, live totals and load more cover requests beyond row 50', async ({
   const list = page.getByRole('list', { name: 'Approval inbox' });
   await expect(list.getByRole('button')).toHaveCount(50);
   await expect(page.locator('.ar-count')).toContainText('50 of 51');
-  // The name is built from the parts of the row it points at.
-  const names = await list.getByRole('button').evaluateAll((nodes) =>
-    nodes.map((node) =>
-      node
-        .getAttribute('aria-labelledby')!
-        .split(' ')
-        .map((id) => {
-          const part = document.getElementById(id)!;
-          return part === node
-            ? node.getAttribute('aria-label')
-            : part.textContent;
-        })
-        .join(' '),
-    ),
-  );
-  expect(names.every((name) => name.startsWith('Review Batch request'))).toBe(
-    true,
-  );
-  expect(new Set(names).size).toBe(50);
+  // Each row's name is all its words, and its reason tells it apart.
+  const reasons = await list.locator('.ar-row-reason').allTextContents();
+  expect(new Set(reasons).size).toBe(50);
+  for (const reason of reasons) {
+    expect(reason).toMatch(/^Batch request \d+$/);
+    await expect(
+      list.getByRole('button', {
+        name: new RegExp(`^Review Held ${reason} .+ Asked `),
+      }),
+    ).toHaveCount(1);
+  }
   const more = page.getByRole('button', { name: 'Load more', exact: true });
   await more.click();
   await expect(list.getByRole('button')).toHaveCount(51);

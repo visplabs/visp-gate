@@ -13,6 +13,8 @@ async function signIn(page: Page) {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('heading', { name: 'Workspace overview' }).waitFor();
 }
+/** `path` is the page itself: `/` only leads to `/overview`, and the page is
+ * drawn afresh when the path changes, which forgets a click made before. */
 async function go(page: Page, path: string) {
   await page.evaluate((path) => {
     history.pushState({}, '', path);
@@ -95,7 +97,7 @@ test.describe('W22.1-r1', () => {
     await expect(expanded).toContainText('Tried by');
     await expect(expanded).not.toContainText('Run by');
     // Overview, everyone's activity: Not run, never Held.
-    await go(page, '/');
+    await go(page, '/overview');
     await everyone(page);
     const first = activity(page).locator('li').first();
     await expect(first).toContainText('Not run', { timeout: 20_000 });
@@ -130,7 +132,7 @@ test.describe('W22.1-r1', () => {
     await signIn(page);
     // A preview leaves a dry run in history, as the admin's.
     await api(page, `/approvals/${REQUEST}/preview`, post);
-    await go(page, '/');
+    await go(page, '/overview');
     await everyone(page);
     await expect(activity(page).locator('li').first()).toBeVisible({
       timeout: 20_000,

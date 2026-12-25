@@ -47,16 +47,17 @@ export function DateRange({
   const [open, setOpen] = useState(false),
     [custom, setCustom] = useState(false);
   const errorId = useId();
+  const range = from || to ? `${from || 'Start'} – ${to || 'Now'}` : null;
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
         <Button
-          aria-label="Date range"
+          aria-label={range ? `${range}, date range` : 'Date range'}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}
         >
           <CalendarDays size={16} />
-          {from || to ? `${from || 'Start'} – ${to || 'Now'}` : 'Date range'}
+          {range ?? 'Date range'}
         </Button>
       </Popover.Trigger>
       {error && <FormError id={errorId}>{error}</FormError>}

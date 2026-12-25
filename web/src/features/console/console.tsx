@@ -779,7 +779,7 @@ export function ConsoleWorkspace({
               {formatBlocked ? (
                 // Shown but unavailable, with the reason: `aria-disabled`
                 // keeps it focusable, so the reason shows on the focus too.
-                <Tip text={formatBlocked}>
+                <Tip text={formatBlocked} said>
                   <Button
                     aria-label="Format SQL"
                     aria-disabled="true"

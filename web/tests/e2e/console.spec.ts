@@ -385,8 +385,12 @@ test('grant, user, and network administration mutations work', async ({
   await page
     .getByRole('option', { name: 'Jordan Lee (member@visp.dev)' })
     .click();
-  await page.getByRole('combobox', { name: 'Access scope' }).click();
+  await page.getByRole('combobox', { name: 'Project', exact: true }).click();
   await page.getByRole('option', { name: 'Platform', exact: true }).click();
+  // Named by the label on the screen, as the others are.
+  await expect(
+    page.getByRole('combobox', { name: 'Expires after', exact: true }),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Grant access' }).click();
   await expect(page.getByText('Access granted', { exact: true })).toBeVisible();
   const row = page

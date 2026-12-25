@@ -98,7 +98,7 @@ function PolicyForm({
           <span>{label}</span>
         )}
         <small>{help}</small>
-        {customized(key, 'Reset to default', `Reset ${label} to default`)}
+        {customized(key, 'Reset to default', `Reset to default: ${label}`)}
       </div>
       <div className="policy-control">{control}</div>
     </div>

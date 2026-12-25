@@ -334,7 +334,7 @@ export function AddGrant({
             <Field label={scope === 'project' ? 'Project' : 'Cluster'}>
               <Picker
                 value={scopeId}
-                label="Access scope"
+                label={scope === 'project' ? 'Project' : 'Cluster'}
                 onChange={setScopeId}
                 options={scopeOptions}
                 emptyText={
@@ -362,7 +362,7 @@ export function AddGrant({
         <Field label="Expires after">
           <Picker
             value={expiry}
-            label="Expiry"
+            label="Expires after"
             onChange={setExpiry}
             options={[
               { value: '1', label: '1 hour' },

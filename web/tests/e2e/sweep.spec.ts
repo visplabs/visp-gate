@@ -2517,6 +2517,11 @@ test('D10: one tab click is one step back; the skip link moves focus only', asyn
   const before = await page.evaluate(() => history.length);
   await page.getByRole('tab', { name: 'Schema', exact: true }).click();
   await expect(page).toHaveURL(/tab=schema/);
+  // The address changes before the tab does, and a click on the tab that is
+  // still chosen does nothing.
+  await expect(
+    page.getByRole('tab', { name: 'Schema', exact: true, selected: true }),
+  ).toBeVisible();
   expect(await page.evaluate(() => history.length)).toBe(before + 1);
   await page.getByRole('tab', { name: 'Policy', exact: true }).click();
   await page.getByLabel('Maximum result rows', { exact: true }).fill('250');
@@ -2710,6 +2715,25 @@ for (const [width, height, theme] of [
       expect(box.y + box.height).toBeGreaterThanOrEqual(height - 1);
     }
   });
+
+test('D26: a click on the words over a list leads to its box and removes nothing', async ({
+  page,
+}) => {
+  await signIn(page);
+  await go(page, `/clusters/${PRODUCTION}?tab=policy`);
+  const masked = page.getByRole('group', {
+    name: 'Masked columns',
+    exact: true,
+  });
+  const remove = masked.getByRole('button', { name: /^Remove / });
+  await expect(remove).toHaveCount(3);
+  await page.getByText('Masked columns', { exact: true }).click();
+  await expect(
+    masked.getByRole('textbox', { name: 'Add Masked columns' }),
+  ).toBeFocused();
+  await expect(remove).toHaveCount(3);
+  await expect(page.locator('.save-bar')).toHaveCount(0);
+});
 
 test('D26: a list of patterns the server would refuse says why', async ({
   page,
@@ -4118,7 +4142,7 @@ test('D15: a date half deleted keeps the range that was applied', async ({
     name: 'No queries match these filters',
   });
   await expect(none).toBeVisible();
-  const range = page.getByRole('button', { name: 'Date range', exact: true });
+  const range = page.getByRole('button', { name: /date range$/i });
   await range.click();
   await page.getByRole('button', { name: 'Custom', exact: true }).click();
   const through = page.getByLabel('Through date', { exact: true });
@@ -5498,9 +5522,20 @@ test.describe('E21: times inside the Approvals list rows', () => {
       ))!;
       const askedExact = (await asked.getAttribute('title'))!;
       expect(askedExact).toMatch(/, 2026, \d\d:\d\d:\d\d EST$/);
-      // The name: the action, the reason, then when it was asked, the
-      // words and the exact time.
-      let name = `Review ${reason} Asked ${askedWords} (${askedExact})`;
+      const words = async (part: string) =>
+        (await row.locator(part).allTextContents()).join(' ');
+      // The name: the action, then all the words of the row in their order,
+      // each time with its exact time.
+      let name = [
+        'Review',
+        await words('.ar-row-line:has(> .ar-row-reason) > :first-child'),
+        reason,
+        await words('.ar-row-who > :not(.ar-row-age)'),
+        `Asked ${askedWords} (${askedExact})`,
+        await words('.ar-row-meta > .env-mark'),
+        await words('.ar-row-cluster'),
+        await words('.risk-gauge'),
+      ].join(' ');
       const end = row.locator('.ar-row-end time');
       if (await end.count()) {
         const endWords = (await row
@@ -5527,7 +5562,7 @@ test.describe('E21: times inside the Approvals list rows', () => {
     await expect(
       rows.filter({ hasText: 'Expires in' }).first(),
     ).toHaveAccessibleName(
-      /^Review .+ Asked (Just now|\d+ (min|hr) ago) \(Dec 5, 2026, \d\d:\d\d:\d\d EST\) Expires in (1 day|\d+ hr( \d+ min)?) \(Dec 6, 2026, \d\d:\d\d:\d\d EST\)$/,
+      /^Review Held .+ Asked (Just now|\d+ (min|hr) ago) \(Dec 5, 2026, \d\d:\d\d:\d\d EST\) .+ risk Expires in (1 day|\d+ hr( \d+ min)?) \(Dec 6, 2026, \d\d:\d\d:\d\d EST\)$/,
     );
     // No more tab stops: one per row, the row itself.
     await expect(page.locator('.ar-row [tabindex]')).toHaveCount(0);
