@@ -23,15 +23,14 @@ async fn main() -> anyhow::Result<()> {
         )?;
         return Ok(());
     }
-    let filter =
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    if cli.config.log_format == "json" {
-        tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .json()
-            .init();
-    } else {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
+    {
+        use tracing_subscriber::util::SubscriberInitExt;
+        vda_server::config::logger(
+            cli.config.log_format == "json",
+            std::env::var("RUST_LOG").ok().as_deref(),
+            std::io::stdout,
+        )
+        .init();
     }
     cli.config.validate()?;
     let master = cli
@@ -71,7 +70,19 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(code);
     }
     let db = vda_server::db::connect(url.expose_secret(), cli.config.metadata_pool_size).await?;
-    vda_server::db::migrate(&db).await?;
+    if let Err(error) = vda_server::db::migrate(&db).await {
+        // With what an operator needs: which migration, why, and that a
+        // restart retries. On stderr always, as every other fatal startup
+        // error, whatever RUST_LOG says and wherever stdout goes; and in the
+        // log too when the log takes it, so that JSON logging sees it.
+        let (migration, hint) = vda_server::db::migration_failure(&error);
+        let _ = writeln!(
+            std::io::stderr(),
+            "Error: metadata migration failed: {error}\n{hint}"
+        );
+        tracing::error!(migration, %error, hint, "metadata migration failed");
+        std::process::exit(1);
+    }
     match cli.command.unwrap_or(Command::Serve) {
         Command::Migrate => {
             tracing::info!("metadata migrations applied");

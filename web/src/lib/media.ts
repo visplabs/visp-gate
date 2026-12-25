@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState, type RefObject } from 'react';
 /** Keep modal presentation synchronized with viewport changes, without duplicating detail trees. */
 export function useMedia(query: string): boolean {
   const [matches, setMatches] = useState(
@@ -12,4 +12,19 @@ export function useMedia(query: string): boolean {
     return () => media.removeEventListener('change', change);
   }, [query]);
   return matches;
+}
+/** The width of an element, as it changes; null before it is measured. */
+export function useWidth(ref: RefObject<HTMLElement | null>): number | null {
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    setWidth(element.getBoundingClientRect().width);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setWidth(entry.contentRect.width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref]);
+  return width;
 }

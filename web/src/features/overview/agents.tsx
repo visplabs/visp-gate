@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { counted } from '../../lib/utils';
 import { Bot, ChevronRight, Plus } from 'lucide-react';
 import { useMemo } from 'react';
 import type { Agent, AgentSession, Cluster, Page } from '../../api/types';
@@ -13,16 +14,13 @@ import {
   levelText,
 } from '../agents/facts';
 import { sessionPath } from '../agents/session-trail';
-import { InlineTime } from '../agents/sessions';
+import { RelativeTime } from '../../components/ui/time';
 
 /** How many agents the overview shows before it points to the list. */
 export const AGENT_CAP = 4;
 /** The agents list as the overview reads it: one page, shared with the
  * names in Recent activity. */
 export const AGENTS_PATH = '/agents?limit=200';
-
-const plural = (n: number, one: string, many = `${one}s`) =>
-  `${n.toLocaleString('en')} ${n === 1 ? one : many}`;
 
 /** The newest session of one agent, as `GET /agents/:id/sessions` gives it. */
 function LastSession({ agent }: { agent: Agent }) {
@@ -57,12 +55,13 @@ function LastSession({ agent }: { agent: Agent }) {
           </>
         ) : (
           <>
-            Last session <InlineTime value={session.last_step_at} />
+            Last session{' '}
+            <RelativeTime value={session.last_step_at} sentence inControl />
           </>
         )}
       </span>
       <span className="ov-agent-session-what">
-        {plural(session.steps, 'step')}
+        {counted(session.steps, 'step')}
         {session.refusals > 0 && `, ${session.refusals} refused`}
         {session.first_task && (
           <>
@@ -109,7 +108,12 @@ function AgentRow({
             <EnvBadge environment={only.environment} />
           </span>
         ) : (
-          <span>{plural(agent.cluster_ids.length, 'database')}</span>
+          <span>
+            {/* As the Agents list says it. */}
+            {agent.cluster_ids.length
+              ? counted(agent.cluster_ids.length, 'database')
+              : 'No databases'}
+          </span>
         )}
         <span className="ov-owner">{levelText[agent.max_level]}</span>
       </div>
@@ -122,8 +126,9 @@ function AgentRow({
 }
 
 /** The agents and what each did last: who acts through the gate, before
- * what the gate did. Everything comes from the agents and sessions APIs. */
-export function AgentActivity() {
+ * what the gate did. Everything comes from the agents and sessions APIs.
+ * With `primary`, "Connect an agent" is the page's one primary action. */
+export function AgentActivity({ primary = false }: { primary?: boolean }) {
   const user = useUser();
   const agents = useResource<Page<Agent>>(AGENTS_PATH),
     clusters = useResource<{ items: Cluster[] }>('/clusters');
@@ -166,7 +171,10 @@ export function AgentActivity() {
             or any MCP client its own token. Every call it makes goes through
             the guard and is on record.
           </p>
-          <Link className="button primary" to="/agents?connect=1">
+          <Link
+            className={`button ${primary ? 'primary' : 'secondary'}`}
+            to="/agents?connect=1"
+          >
             Connect an agent
           </Link>
         </div>
@@ -184,8 +192,9 @@ export function AgentActivity() {
           </ul>
           {more && (
             <Link className="ov-more" to="/agents">
-              All {listed.length}
-              {agents.data?.next_cursor ? '+' : ''} agents
+              {agents.data?.next_cursor
+                ? `All ${listed.length}+ agents`
+                : `All ${counted(listed.length, 'agent')}`}
               <ChevronRight size={14} aria-hidden />
             </Link>
           )}

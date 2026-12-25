@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/vda-guard", "crates/vda-connectors", "crates/vda-core", "crates/vda-server", "crates/vda-discovery"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.1"
 edition = "2021"
 rust-version = "1.91.1"
 license = "Apache-2.0"
@@ -55,7 +55,7 @@ mime_guess = "2"
 argon2 = "0.5"
 aes-gcm = "0.10"
 rand = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 sha2 = "0.10"
 hmac = "0.12"
 subtle = "2"

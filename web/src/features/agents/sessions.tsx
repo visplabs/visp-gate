@@ -4,10 +4,9 @@ import { Link } from 'react-router-dom';
 import type { Agent, AgentSession, AgentSteps, Page } from '../../api/types';
 import { request } from '../../api/client';
 import { useResource } from '../../lib/query';
-import { relativeTime } from '../../lib/time';
+import { formatTime } from '../../lib/time';
 import { Button, ErrorPanel, Skeleton } from '../../components/ui';
 import { RelativeTime } from '../../components/ui/time';
-import { formatTime } from '../../lib/utils';
 import {
   earlierRange,
   firstMarker,
@@ -21,22 +20,6 @@ import {
 import { sessionPath } from './session-trail';
 
 const PAGE = 20;
-
-/** A relative time inside a sentence: "Last step just now", "… 5 min ago".
- * The shared `RelativeTime` starts with a capital, for a cell of its own. */
-export function InlineTime({ value }: { value: string }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60000);
-    return () => clearInterval(timer);
-  }, []);
-  const text = relativeTime(value, now);
-  return (
-    <time dateTime={value} title={`${formatTime(value)} · ${value}`}>
-      {text.charAt(0).toLowerCase() + text.slice(1)}
-    </time>
-  );
-}
 
 /** The sessions of one agent, newest first. Each opens its own page. On a
  * narrow screen each row is a card with every field named. */
@@ -112,7 +95,11 @@ export function SessionList({ agent }: { agent: Agent }) {
                 <td data-label="Refused" className="numeric">
                   {session.refusals.toLocaleString('en')}
                 </td>
-                <td data-label="First task" className="session-task">
+                <td
+                  data-label="First task"
+                  className="session-task"
+                  title={session.first_task ?? undefined}
+                >
                   {session.first_task ?? (
                     <span className="muted">No task given</span>
                   )}

@@ -4,7 +4,7 @@ import { Badge, Button, ErrorPanel, Skeleton } from '../../components/ui';
 import { useQuery } from '@tanstack/react-query';
 import { request } from '../../api/client';
 import { useCopy } from '../../lib/clipboard';
-import { formatTime } from '../../lib/utils';
+import { DateTime } from '../../components/ui/time';
 import {
   receiptState,
   receiptStateDetail,
@@ -76,21 +76,27 @@ export function ReceiptSection({ approval }: { approval: Approval }) {
                 receipt.requested_by.email
               )}
             </span>
-            <span className="muted">{formatTime(receipt.requested_at)}</span>
+            <span className="muted">
+              <DateTime value={receipt.requested_at} />
+            </span>
           </dd>
         </div>
         <div>
           <dt>Approved by</dt>
           <dd>
             {receipt.approved_by.email}
-            <span className="muted">{formatTime(receipt.approved_at)}</span>
+            <span className="muted">
+              <DateTime value={receipt.approved_at} />
+            </span>
           </dd>
         </div>
         <div>
           <dt>Ran by</dt>
           <dd>
             {receipt.executed_by.email}
-            <span className="muted">{formatTime(receipt.executed_at)}</span>
+            <span className="muted">
+              <DateTime value={receipt.executed_at} />
+            </span>
           </dd>
         </div>
         <div>

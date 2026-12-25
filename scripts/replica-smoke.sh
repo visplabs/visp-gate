@@ -24,6 +24,8 @@ disabled=$(helm template test "$chart" --set ingress.enabled=true,ingress.hashBy
 [[ $disabled != *upstream-hash-by* ]]
 defaults=$(helm template test "$chart")
 [[ $defaults != *'kind: Ingress'* && $defaults == *'replicas: 2'* ]]
+# A pod's use of the node's disk has a limit.
+grep -Fq 'ephemeral-storage: 1Gi' <<<"$defaults"
 
 dir=$(mktemp -d)
 bin=${CARGO_TARGET_DIR:-target}/debug/visp-gate

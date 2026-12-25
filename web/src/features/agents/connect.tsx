@@ -28,7 +28,7 @@ import { useAction } from '../../lib/query';
 import { verdictOfStep } from '../../lib/verdict';
 import { toolText } from '../../lib/sessions';
 import { sessionPath } from './session-trail';
-import { formatTime, message } from '../../lib/utils';
+import { counted, message } from '../../lib/utils';
 import {
   ActorBadge,
   Button,
@@ -37,7 +37,7 @@ import {
   SegmentedControl,
   VerdictChip,
 } from '../../components/ui';
-import { RelativeTime } from '../../components/ui/time';
+import { DateTime, RelativeTime } from '../../components/ui/time';
 
 /** The name every MCP config printed by the console gives the gate. */
 export const SERVER_NAME = 'visp-gate';
@@ -467,7 +467,11 @@ export function ConnectWizard({
                   </Choice>
                 </div>
               </fieldset>
-              <Field label="Token lasts" hint="1 to 90 days." group>
+              <Field
+                label="Token lasts"
+                hint="After that it stops working; you can make a new one."
+                group
+              >
                 <SegmentedControl
                   label="Token lasts"
                   value={days}
@@ -539,8 +543,8 @@ export function ConnectWizard({
               </fieldset>
               {!token && (
                 <p className="muted">
-                  Continue makes the agent and its token. The token shows once,
-                  on the next step.
+                  “Create token” makes the agent and its token. The token shows
+                  once, on the next step.
                 </p>
               )}
               {failure && (
@@ -581,7 +585,7 @@ export function ConnectWizard({
               <SnippetNote />
               <p className="muted connect-small">
                 Token ending <span className="mono">{token.hint}</span>, valid
-                until {formatTime(token.expires_at)}.
+                until <DateTime value={token.expires_at} year="always" />.
               </p>
               <Actions>
                 <Button type="button" onClick={() => setStep(1)}>
@@ -673,8 +677,8 @@ export function GateAnswers({
             ? 'the databases you pick'
             : databases.length === 1 && unseen === 0
               ? databases[0]!.name
-              : `${count} databases`}
-          , within their row and time limits.
+              : counted(count, 'database')}
+          , within {count === 1 ? 'its' : 'their'} row and time limits.
         </span>
       </li>
       <li>
@@ -736,7 +740,7 @@ function GateCard({
         {budget !== undefined && (
           <div>
             <dt>Budget</dt>
-            <dd>{budget.toLocaleString('en')} queries an hour</dd>
+            <dd>{counted(budget, 'query', 'queries')} an hour</dd>
           </div>
         )}
       </dl>

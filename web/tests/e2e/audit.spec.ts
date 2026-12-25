@@ -210,7 +210,7 @@ test('"Verify now" checks the chain, shows the result in place and records the c
   // The line above is read again, and the check itself is now an event.
   await expect.poll(() => reads(page)).toBeGreaterThan(before);
   await page
-    .getByRole('textbox', { name: 'Filter audit action' })
+    .getByRole('combobox', { name: 'Filter audit action' })
     .fill('audit.verify');
   await expect(rows(page)).toHaveCount(1);
   await expect(rows(page).first()).toContainText('Positions 1 to 120 · intact');

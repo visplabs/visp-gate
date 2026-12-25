@@ -310,6 +310,18 @@ const STATUSES: [&str; 8] = [
     "expired",
     "withdrawn",
 ];
+/// The `status` filter of the list: one or more statuses, separated by commas.
+fn statuses(list: &str) -> Result<Vec<String>, ApiError> {
+    list.split(',')
+        .map(|status| {
+            if STATUSES.contains(&status) {
+                Ok(status.to_owned())
+            } else {
+                Err(ApiError::validation("Invalid approval status"))
+            }
+        })
+        .collect()
+}
 pub(crate) const LIST_VISIBLE: &str = "(viewer.org_role='admin' OR a.requester_id=$1 OR EXISTS(
             SELECT 1 FROM grants g WHERE g.user_id=$1 AND g.level='admin'
             AND (g.expires_at IS NULL OR g.expires_at>now())
@@ -321,13 +333,7 @@ pub async fn list(
     Extension(user): Extension<User>,
     Query(filters): Query<ApprovalFilters>,
 ) -> Result<Json<Value>, ApiError> {
-    if filters
-        .status
-        .as_ref()
-        .is_some_and(|s| !STATUSES.contains(&s.as_str()))
-    {
-        return Err(ApiError::validation("Invalid approval status"));
-    }
+    let status = filters.status.as_deref().map(statuses).transpose()?;
     expire_due(&state, Due::All).await?;
     let limit = filters.limit.unwrap_or(50);
     if !(1..=100).contains(&limit) {
@@ -382,16 +388,19 @@ pub async fn list(
         WHERE {LIST_VISIBLE}
         AND ($3::uuid IS NULL OR a.cluster_id=$3)
         AND (a.status <> 'pending' OR a.expires_at>now())
-        AND ($9::text IS NULL OR strpos(lower(concat_ws(' ',a.reason,a.sql,u.name,a.agent_name)),lower($9))>0)
+        AND ($9::text IS NULL OR strpos(lower(concat_ws(' ',a.reason,a.sql,u.name,a.agent_name)),lower($9))>0
+            OR strpos(lower(u.email),lower($9))>0 OR strpos(lower(c.name),lower($9))>0)
     ), totals AS (
         SELECT jsonb_build_object('all',count(*),'mine',count(*) FILTER(WHERE requester_id=$1),
             'pending',count(*) FILTER(WHERE status='pending'),
             'approved',count(*) FILTER(WHERE status='approved'),
+            'executing',count(*) FILTER(WHERE status='executing'),
+            'done',count(*) FILTER(WHERE status IN ('executed','failed','rejected','withdrawn','expired')),
             'reviewable',count(*) FILTER(WHERE status='pending' AND requester_id<>$1)) AS counts
         FROM visible
     ), batch AS (
         SELECT id,priority,{time} AS sort_time FROM visible
-        WHERE ($2::text IS NULL OR status=$2) AND (NOT $4 OR requester_id=$1)
+        WHERE ($2::text[] IS NULL OR status=ANY($2)) AND (NOT $4 OR requester_id=$1)
         AND (NOT $8 OR (status='pending' AND requester_id<>$1))
         AND ($5::timestamptz IS NULL OR (priority,{time},id) {op} ($10,$5,$6))
         ORDER BY priority {direction},{time} {direction},id {direction} LIMIT $7
@@ -401,7 +410,7 @@ pub async fn list(
     ORDER BY b.priority {direction},b.sort_time {direction},b.id {direction}");
     let rows: Vec<(Value, Option<Value>, Option<i32>)> = sqlx::query_as(&sql)
         .bind(user.id)
-        .bind(filters.status)
+        .bind(status)
         .bind(filters.cluster_id)
         .bind(filters.mine)
         .bind(cursor.as_ref().map(|c| c.created_at))
@@ -635,6 +644,14 @@ pub async fn preview(
                     .assigned
                     .as_ref()
                     .map(|assigned| assigned.iter().map(|(name, _)| name.clone()).collect());
+                // The check creates a temporary view over `select` (parse
+                // analysis, no planning, no execution of the statement) and
+                // reads the catalog, in a transaction that is rolled back. A
+                // cast of a column is not evaluated then, but code that a
+                // database administrator attached to a type is: a domain's
+                // CHECK runs when a literal is coerced, and can read rows. So
+                // on a cluster whose policy masks any column, every database
+                // error of the check is hidden (`query::database_functions`).
                 vda_core::query::database_functions(
                     &state.core,
                     cluster,
@@ -944,6 +961,7 @@ async fn execute_inner(
         state,
         requester: original,
         executor: user.clone(),
+        agent: agent_name.and(agent_id),
         cluster,
         sql,
         id,
@@ -959,6 +977,8 @@ struct Execution {
     state: AppState,
     requester: User,
     executor: User,
+    /// The agent whose request this is.
+    agent: Option<Uuid>,
     cluster: Uuid,
     sql: String,
     id: Uuid,
@@ -972,6 +992,7 @@ impl Execution {
             state,
             requester,
             executor,
+            agent,
             cluster,
             sql,
             id,
@@ -998,7 +1019,12 @@ impl Execution {
             ip,
             timeout_ms,
             expected,
-            Some(id),
+            vda_core::query::Executor {
+                approval_id: id,
+                user_id: executor.id,
+                email: executor.email.clone(),
+                agent_id: agent,
+            },
         )
         .await;
         // Retry only the metadata transaction. The executing -> terminal
@@ -1353,15 +1379,19 @@ const OPEN_REQUESTS_LISTED: i64 = 20;
 const FAILED_CHANGED: &str = "The data changed after the approval, so the write was not run.";
 const FAILED_UNKNOWN: &str = "Nobody knows whether the write ran. Your owner can see more.";
 const FAILED_OTHER: &str = "The write failed when it ran. Your owner can see why.";
+const FAILED_ABOVE_LIMIT: &str = "The write was not run: it changes more rows than this database's row limit now allows. The request is used up.";
 /// What an agent is told about a failed write, from the code stored for
-/// people: one of three codes, a fixed sentence and a fix. The data changed
-/// (ask again), nobody knows whether it ran (stop), and any other failure,
-/// or none stored (ask the owner). A failed write is never told to retry, to
-/// pick another database or to rewrite its SQL.
+/// people: one of four codes, a fixed sentence and a fix. The data changed
+/// (ask again), nobody knows whether it ran (stop), the database's row
+/// limit is now below the approved count (ask the owner; ask again only if the
+/// limit was raised), and any other failure, or none stored (ask the
+/// owner). A failed write is never told to retry, to pick another database
+/// or to rewrite its SQL.
 fn failure(stored: Option<&str>) -> (&'static str, &'static str, vda_core::teach::Fix) {
     let (code, text) = match stored {
         Some("effect_changed") => ("effect_changed", FAILED_CHANGED),
         Some("outcome_unknown") => ("outcome_unknown", FAILED_UNKNOWN),
+        Some("approved_above_limit") => ("approved_above_limit", FAILED_ABOVE_LIMIT),
         _ => ("write_failed", FAILED_OTHER),
     };
     let fix = vda_core::teach::for_error(&ApiError::new(StatusCode::CONFLICT, code, text));
@@ -1369,7 +1399,7 @@ fn failure(stored: Option<&str>) -> (&'static str, &'static str, vda_core::teach
 }
 /// What an agent may know about its request: the state, whether a person
 /// has previewed it, the reviewer's note, and after it ran the count of
-/// changed rows. When it failed: one of three codes, a fixed sentence and a
+/// changed rows. When it failed: one of four codes, a fixed sentence and a
 /// fix. Never rows, never counts before a person approved it.
 pub(crate) async fn status_for_agent(
     state: &AppState,
@@ -1397,7 +1427,7 @@ pub(crate) async fn status_for_agent(
             "No request of this agent has this id",
         )
     })?;
-    // The stored code is for people; the agent reads one of three.
+    // The stored code is for people; the agent reads one of four.
     if view.get("status").and_then(Value::as_str) == Some("failed") {
         let (code, text, fix) = failure(stored.as_deref());
         if let Some(object) = view.as_object_mut() {
@@ -1427,10 +1457,15 @@ mod tests {
     use super::{canonical, failure, read_check_task};
 
     #[test]
-    fn an_agent_reads_one_of_three_outcomes_of_a_failed_write() {
+    fn an_agent_reads_one_of_four_outcomes_of_a_failed_write() {
         for (stored, code, action) in [
             (Some("effect_changed"), "effect_changed", "propose_write"),
             (Some("outcome_unknown"), "outcome_unknown", "stop"),
+            (
+                Some("approved_above_limit"),
+                "approved_above_limit",
+                "ask_owner",
+            ),
             (Some("upstream"), "write_failed", "ask_owner"),
             (Some("busy"), "write_failed", "ask_owner"),
             (None, "write_failed", "ask_owner"),
@@ -1443,6 +1478,13 @@ mod tests {
         assert!(failure(Some("outcome_unknown"))
             .1
             .starts_with("Nobody knows"));
+        // The sentence and the fix agree: the write did not run, the
+        // request is used up, and only a raised limit makes asking again
+        // worth it.
+        let (_, text, fix) = failure(Some("approved_above_limit"));
+        assert!(text.starts_with("The write was not run"), "{text}");
+        assert!(fix.hint.contains("only if"), "{}", fix.hint);
+        assert!(!fix.hint.contains("failed when it ran"), "{}", fix.hint);
     }
 
     #[test]

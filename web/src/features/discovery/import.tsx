@@ -152,6 +152,11 @@ export function ImportResource({
                 value: project.id,
                 label: project.name,
               }))}
+              emptyText={
+                projects.isPending
+                  ? 'Loading projects…'
+                  : 'No projects yet. Create one in Settings first.'
+              }
             />
           </Field>
           <Field label="Cluster name">

@@ -1,7 +1,7 @@
 // A small Markdown reader for the console's own documents. It builds React
 // elements (never HTML strings), so the text cannot inject markup. It covers
 // what docs/*.md use: headings, paragraphs, lists, code blocks, tables,
-// block quotes, rules, and inline code, emphasis and links.
+// block quotes, rules, pictures, and inline code, emphasis and links.
 import { Fragment, type ReactNode } from 'react';
 
 export type Heading = { level: number; text: string; id: string };
@@ -75,9 +75,17 @@ type Block =
   | { kind: 'list'; ordered: boolean; items: string[][] }
   | { kind: 'table'; head: string[]; rows: string[][] }
   | { kind: 'quote'; lines: string[] }
-  | { kind: 'rule' };
+  | { kind: 'rule' }
+  | { kind: 'image'; alt: string; src: string; width: number; height: number };
 
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s(.*)$/;
+/**
+ * A picture on a line of its own, as scripts/sync-docs.mjs publishes it:
+ * `![alt](images/name.png "880x550")`, the title holding the size shown.
+ * Only a picture published beside the documents is shown.
+ */
+const IMAGE =
+  /^!\[([^[\]]+)\]\((images\/[a-z0-9-]+\.png)\s+(["'])(\d{1,4})x(\d{1,4})\3\)$/;
 const cells = (line: string) =>
   line
     .trim()
@@ -170,6 +178,18 @@ export function parse(source: string): Block[] {
       blocks.push({ kind: 'quote', lines: quote });
       continue;
     }
+    const image = IMAGE.exec(line.trim());
+    if (image) {
+      blocks.push({
+        kind: 'image',
+        alt: image[1] ?? '',
+        src: `/docs/${image[2] ?? ''}`,
+        width: Number(image[4]),
+        height: Number(image[5]),
+      });
+      i++;
+      continue;
+    }
     const item = LIST_ITEM.exec(line);
     if (item) {
       const ordered = /\d/.test(item[2] ?? '');
@@ -197,7 +217,8 @@ export function parse(source: string): Block[] {
       i < lines.length &&
       (lines[i] ?? '').trim() &&
       !/^(#{1,6}\s|\s*(```|~~~)|\s*>)/.test(lines[i] ?? '') &&
-      !LIST_ITEM.test(lines[i] ?? '')
+      !LIST_ITEM.test(lines[i] ?? '') &&
+      !IMAGE.test((lines[i] ?? '').trim())
     )
       paragraph.push((lines[i++] ?? '').trim());
     blocks.push({ kind: 'paragraph', text: paragraph.join(' ') });
@@ -326,6 +347,20 @@ export function Markdown({ blocks }: { blocks: Block[] }) {
             );
           case 'rule':
             return <hr key={key} />;
+          case 'image':
+            // The size keeps the page in place while the picture loads; the
+            // style lets it shrink to the column.
+            return (
+              <img
+                key={key}
+                src={block.src}
+                alt={block.alt}
+                width={block.width}
+                height={block.height}
+                loading="lazy"
+                decoding="async"
+              />
+            );
           default:
             return <Fragment key={key} />;
         }

@@ -6,7 +6,7 @@
     clippy::indexing_slicing
 )]
 use serde_json::{json, Value};
-use sqlx::{mysql::MySqlPoolOptions, postgres::PgPoolOptions};
+use sqlx::{mysql::MySqlPoolOptions, postgres::PgPoolOptions, Connection};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use vda_connectors::{ConnectorError, Engine, ExecLimits, TargetPool};
@@ -75,17 +75,125 @@ async fn write(
 fn table() -> String {
     format!("vda_test_{}", uuid::Uuid::new_v4().simple())
 }
+/// Limits for a test's own setup and teardown, not for the behaviour under
+/// test: on a loaded machine creating or dropping a table, or opening the
+/// new connection that a discarded one leaves room for, can take longer
+/// than `limits()` allows, and MySQL can make a DROP wait until the server
+/// has closed a discarded session that read the table.
+fn setup_limits() -> ExecLimits {
+    ExecLimits {
+        statement_timeout: Duration::from_secs(60),
+        lock_timeout: Duration::from_secs(30),
+        ..limits()
+    }
+}
+async fn setup(pool: &TargetPool, sql: &str, cap: u64) {
+    pool.execute_write(sql, &setup_limits(), cap, CancellationToken::new())
+        .await
+        .unwrap();
+}
 async fn create(pool: &TargetPool, name: &str) {
-    write(
+    setup(
         pool,
         &format!("CREATE TABLE {name} (id BIGINT PRIMARY KEY, value VARCHAR(100) NULL)"),
         0,
     )
-    .await
-    .unwrap();
+    .await;
 }
 async fn drop_table(pool: &TargetPool, name: &str) {
-    write(pool, &format!("DROP TABLE {name}"), 0).await.unwrap();
+    setup(pool, &format!("DROP TABLE {name}"), 0).await;
+}
+/// The pool's health, once it has had the time to open a connection again:
+/// after a cancellation the pool's one connection is closed and a new one is
+/// opened, which a loaded machine can take more than one probe for. The
+/// retries do not prove that the server stopped the query: SQLx gives the
+/// slot back a few seconds after a close even when the query still runs.
+/// Wherever the product stops the query on the server, a test proves that
+/// with `Watcher::assert_stopped` before it calls this.
+async fn healthy_again(pool: &TargetPool) -> vda_connectors::HealthReport {
+    let mut report = pool.health().await;
+    for _ in 0..2 {
+        if report.ok {
+            break;
+        }
+        report = pool.health().await;
+    }
+    report
+}
+
+/// A plain connection of its own, outside the pool under test, that watches
+/// the server's list of running statements. The databases are shared with
+/// other test runs, so a statement is found by a marker unique to this test.
+enum Watcher {
+    Postgres(sqlx::PgConnection),
+    Mysql(sqlx::MySqlConnection),
+}
+impl Watcher {
+    async fn connect(engine: Engine) -> Self {
+        match engine {
+            Engine::Postgres => Self::Postgres(
+                sqlx::PgConnection::connect(&std::env::var("VISP_GATE_TEST_PG_URL").unwrap())
+                    .await
+                    .unwrap(),
+            ),
+            Engine::Mysql => Self::Mysql(
+                sqlx::MySqlConnection::connect(&std::env::var("VISP_GATE_TEST_MYSQL_URL").unwrap())
+                    .await
+                    .unwrap(),
+            ),
+        }
+    }
+    /// How many statements other sessions are running whose text holds `marker`.
+    async fn running(&mut self, marker: &str) -> i64 {
+        let like = format!("%{marker}%");
+        match self {
+            Self::Postgres(connection) => sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%pg_sleep%' AND query LIKE $1",
+            )
+            .bind(like)
+            .fetch_one(connection)
+            .await
+            .unwrap(),
+            Self::Mysql(connection) => sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.processlist WHERE id <> CONNECTION_ID() AND info LIKE '%SLEEP%' AND info LIKE ?",
+            )
+            .bind(like)
+            .fetch_one(connection)
+            .await
+            .unwrap(),
+        }
+    }
+    /// The server runs the statement marked `marker`: waits up to five
+    /// seconds for it to start, so that a cancel or a drop hits a running
+    /// statement and not one still being set up.
+    async fn assert_running(&mut self, marker: &str) {
+        let start = Instant::now();
+        while self.running(marker).await == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the statement marked {marker} never started"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    /// The server itself stopped the statement marked `marker`, within a
+    /// bound far shorter than its sleep: a client that only drops its
+    /// connection leaves the sleep running on the server.
+    async fn assert_stopped(&mut self, marker: &str, what: &str) {
+        let start = Instant::now();
+        loop {
+            let running = self.running(marker).await;
+            if running == 0 {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "{what}: the server still runs {running} statement(s) marked {marker} after {:?}",
+                start.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
 }
 
 async fn truncation(engine: Engine) {
@@ -195,36 +303,49 @@ async fn cancellation(engine: Engine) {
     let Some(pool) = pool(engine).await else {
         return;
     };
-    let slow = match engine {
-        Engine::Postgres => "SELECT pg_sleep(20)",
-        Engine::Mysql => "SELECT SLEEP(20)",
+    // A 20 second sleep, marked by an alias unique to this run so the
+    // watcher finds this test's statement and no other.
+    let slow = |marker: &str| match engine {
+        Engine::Postgres => format!("SELECT pg_sleep(20) AS {marker}"),
+        Engine::Mysql => format!("SELECT SLEEP(20) AS {marker}"),
     };
+    let mut watcher = Watcher::connect(engine).await;
+    let cancelled = format!("vda_cancelled_{}", uuid::Uuid::new_v4().simple());
+    let cancelled_sql = slow(&cancelled);
+    let dropped = format!("vda_dropped_{}", uuid::Uuid::new_v4().simple());
+    let dropped_sql = slow(&dropped);
     let token = CancellationToken::new();
     let trigger = token.clone();
     let mut budget = limits();
     budget.statement_timeout = Duration::from_secs(30);
-    let start = Instant::now();
-    let query = pool.execute_read(slow, &budget, token);
-    let cancel = async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+    let query = pool.execute_read(&cancelled_sql, &budget, token);
+    let cancel = async {
+        watcher.assert_running(&cancelled).await;
         trigger.cancel();
+        Instant::now()
     };
-    let (result, ()) = tokio::join!(query, cancel);
+    let (result, cancelled_at) = tokio::join!(query, cancel);
     assert!(matches!(result, Err(ConnectorError::Cancelled)));
-    assert!(start.elapsed() < Duration::from_secs(3));
-    assert!(pool.health().await.ok);
+    assert!(cancelled_at.elapsed() < Duration::from_secs(3));
+    watcher
+        .assert_stopped(&cancelled, "a cancelled query")
+        .await;
+    let health = healthy_again(&pool).await;
+    assert!(health.ok, "{health:?}");
     let query_pool = pool.clone();
     let task = tokio::spawn(async move {
         query_pool
-            .execute_read(slow, &budget, CancellationToken::new())
+            .execute_read(&dropped_sql, &budget, CancellationToken::new())
             .await
     });
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    watcher.assert_running(&dropped).await;
     task.abort();
     let _ = task.await;
+    watcher.assert_stopped(&dropped, "a dropped query").await;
+    let health = healthy_again(&pool).await;
     assert!(
-        pool.health().await.ok,
-        "dropping a future must release its connection"
+        health.ok,
+        "dropping a future must release its connection: {health:?}"
     );
     pool.close().await;
 }
@@ -249,6 +370,211 @@ async fn health_and_explain(engine: Engine) {
     drop_table(&pool, &name).await;
     pool.close().await;
 }
+/// The phase of a refused statement: `Some((while_preparing, code))`.
+fn phase(
+    result: Result<vda_connectors::QueryResult, ConnectorError>,
+) -> Option<(bool, Option<String>)> {
+    match result {
+        Err(ConnectorError::Database(error)) => Some((error.while_preparing, error.code)),
+        _ => None,
+    }
+}
+/// A statement that names something wrong is refused while it is prepared;
+/// one that fails on a value read from a row is refused while it runs.
+async fn phases(engine: Engine) {
+    let Some(pool) = pool(engine).await else {
+        return;
+    };
+    let name = table();
+    create(&pool, &name).await;
+    write(
+        &pool,
+        &format!("INSERT INTO {name} (id, value) VALUES (1, 'alice@secret.example')"),
+        1,
+    )
+    .await
+    .unwrap();
+    let read = |sql: String| {
+        let pool = &pool;
+        async move {
+            pool.execute_read(&sql, &limits(), CancellationToken::new())
+                .await
+        }
+    };
+    let postgres = engine == Engine::Postgres;
+    let code = |pg: &str, my: &str| Some(if postgres { pg } else { my }.to_owned());
+    assert_eq!(
+        phase(read(format!("SELECT nosuch FROM {name}")).await),
+        Some((true, code("42703", "1054")))
+    );
+    assert_eq!(
+        phase(
+            write(
+                &pool,
+                &format!("UPDATE {name} SET nosuch = 1 WHERE id = 1"),
+                1
+            )
+            .await
+        ),
+        Some((true, code("42703", "1054")))
+    );
+    assert_eq!(
+        phase(read(format!("SELECT id FROM {name}_none")).await),
+        Some((true, code("42P01", "1146")))
+    );
+    // A duplicate key quotes the value; it is raised while running.
+    assert_eq!(
+        phase(
+            write(
+                &pool,
+                &format!("INSERT INTO {name} (id, value) VALUES (1, 'x')"),
+                1
+            )
+            .await
+        ),
+        Some((false, code("23505", "1062")))
+    );
+    if postgres {
+        // A value cast to a catalog type comes back as a name, while running.
+        assert_eq!(
+            phase(
+                read(format!(
+                    "SELECT id FROM {name} WHERE value::regclass IS NULL"
+                ))
+                .await
+            ),
+            Some((false, code("3F000", "")))
+        );
+        assert_eq!(
+            phase(
+                read(format!(
+                    "SELECT id FROM {name} WHERE substr(value, 1, 1)::regclass IS NULL"
+                ))
+                .await
+            ),
+            Some((false, code("42P01", "")))
+        );
+    } else {
+        // A statement the prepared protocol does not take is refused while
+        // preparing, with 1295, and never runs.
+        assert_eq!(
+            phase(write(&pool, &format!("LOCK TABLES {name} READ"), 0).await),
+            Some((true, code("", "1295")))
+        );
+        assert_eq!(
+            phase(
+                write(
+                    &pool,
+                    &format!("UPDATE {name} SET id = value WHERE id = 1"),
+                    1
+                )
+                .await
+            ),
+            Some((false, code("", "1366")))
+        );
+    }
+    drop_table(&pool, &name).await;
+    pool.close().await;
+}
+/// A read that stops early (at its row or byte budget) leaves the rest of
+/// its response unread, and a later row can fail on a value. That pending
+/// error must never come back as the next statement's error while preparing.
+#[tokio::test]
+async fn postgres_an_error_left_by_a_stopped_read_is_never_a_preparing_error() {
+    let Some(pool) = pool(Engine::Postgres).await else {
+        return;
+    };
+    let name = table();
+    create(&pool, &name).await;
+    write(
+        &pool,
+        &format!(
+            "INSERT INTO {name} (id, value) SELECT n, 'qqsecret' || n FROM generate_series(1, 12) AS n"
+        ),
+        12,
+    )
+    .await
+    .unwrap();
+    let condition = "CASE WHEN id >= 6 THEN value::regclass IS NULL ELSE true END";
+    let target = format!("SELECT * FROM {name} WHERE {condition} FOR UPDATE");
+    let written = format!("UPDATE {name} SET value = value WHERE {condition}");
+    for (cap, max_bytes) in [(100, 64), (2, 1024 * 1024)] {
+        let mut budget = limits();
+        budget.max_bytes = max_bytes;
+        let result = pool
+            .dry_run_write(
+                vda_connectors::WriteSql {
+                    write: &written,
+                    target_rows: Some(&target),
+                    target_keys: None,
+                    bound_write: None,
+                    table: Some(&name),
+                },
+                &budget,
+                cap,
+                CancellationToken::new(),
+            )
+            .await;
+        match result {
+            Err(ConnectorError::Database(error)) => {
+                assert!(
+                    !error.while_preparing,
+                    "cap {cap}, {max_bytes} bytes: {error:?}"
+                );
+                assert!(error.message.contains("qqsecret"), "{error:?}");
+            }
+            other => panic!("cap {cap}, {max_bytes} bytes: {other:?}"),
+        }
+    }
+    drop_table(&pool, &name).await;
+    pool.close().await;
+}
+/// A MySQL read that stops at its budget leaves the rest of its response
+/// unread. Its connection is never used again, so no statement (and no
+/// prepare) can meet that leftover: the next read runs on a new connection.
+#[tokio::test]
+async fn mysql_a_truncated_read_discards_its_connection() {
+    let Some(pool) = pool(Engine::Mysql).await else {
+        return;
+    };
+    let name = table();
+    create(&pool, &name).await;
+    setup(
+        &pool,
+        &format!(
+            "INSERT INTO {name} (id, value) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30) SELECT i, 'x' FROM n"
+        ),
+        30,
+    )
+    .await;
+    let session = "SELECT CONNECTION_ID() AS session";
+    let before = read(&pool, session).await.rows[0][0].clone();
+    let truncated = read(
+        &pool,
+        &format!("SELECT CONNECTION_ID() AS session FROM {name}"),
+    )
+    .await;
+    assert!(truncated.truncated);
+    assert_eq!(truncated.rows[0][0], before, "the pool has one connection");
+    let after = read(&pool, session).await.rows[0][0].clone();
+    assert_ne!(
+        after, before,
+        "a truncated read's connection was used again"
+    );
+    // A read that is not truncated keeps its connection.
+    assert_eq!(read(&pool, session).await.rows[0][0], after);
+    drop_table(&pool, &name).await;
+    pool.close().await;
+}
+#[tokio::test]
+async fn postgres_errors_say_whether_they_were_raised_while_preparing() {
+    phases(Engine::Postgres).await;
+}
+#[tokio::test]
+async fn mysql_errors_say_whether_they_were_raised_while_preparing() {
+    phases(Engine::Mysql).await;
+}
+
 #[tokio::test]
 async fn postgres_truncation() {
     truncation(Engine::Postgres).await;
@@ -584,13 +910,17 @@ async fn mysql_factory_health_replica_and_cancellation_discard() {
     let trigger = token.clone();
     let mut budget = limits();
     budget.statement_timeout = Duration::from_secs(20);
-    let query = pool.execute_read("SELECT SLEEP(10)", &budget, token);
+    let mut watcher = Watcher::connect(Engine::Mysql).await;
+    let marker = format!("vda_factory_{}", uuid::Uuid::new_v4().simple());
+    let slow = format!("SELECT SLEEP(10) AS {marker}");
+    let query = pool.execute_read(&slow, &budget, token);
     let cancel = async {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        watcher.assert_running(&marker).await;
         trigger.cancel();
     };
     let (result, ()) = tokio::join!(query, cancel);
     assert!(matches!(result, Err(ConnectorError::Cancelled)));
+    watcher.assert_stopped(&marker, "a cancelled query").await;
     let after = read(&pool, "SELECT CONNECTION_ID()").await;
     assert_ne!(before.rows[0][0], after.rows[0][0]);
     // KILL QUERY used a fresh connection: the single execution slot stayed occupied.

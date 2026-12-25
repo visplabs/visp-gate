@@ -35,6 +35,10 @@ const LOCKING_READ: &str = "This statement locks rows. Remove the locking clause
 /// with a statement that tool cannot take.
 const LOCKING_READ_AGENT: &str = "This statement locks rows, so it does not run as a read, and it changes no data, so it cannot be proposed as a write. Remove the locking clause (FOR UPDATE or FOR SHARE) and run it again.";
 
+/// What a person is told about a schema change on MySQL. No policy or access
+/// lets it run here, so nobody is sent to change one.
+const MYSQL_SCHEMA_CHANGE: &str = "Schema changes cannot run through the gateway on MySQL: MySQL commits most of them by itself, so they could be neither limited nor undone, and a temporary table would end with the gateway's connection. Make the change with your migration tool or the database's own administration.";
+
 /// What one guard or masking issue code teaches: the next step, and the
 /// words for it. An agent and a person get the same step from this one table;
 /// only the wording differs, because a person has no tools to call and an
@@ -125,6 +129,12 @@ fn lesson(code: &str) -> Option<Lesson> {
             "Your access level does not allow this statement. Ask your owner; do not retry.",
             "Your access to this database does not allow this statement.",
         ),
+        // Nothing makes it run here: no policy, no access, no rewrite.
+        "mysql_schema_change" => (
+            "stop",
+            "Schema changes cannot run through the gateway on MySQL: MySQL commits most of them by itself, so they could be neither limited nor undone, and a temporary table would end with the gateway's connection. Do not send schema changes for this database. Tell your owner if the change is needed.",
+            MYSQL_SCHEMA_CHANGE,
+        ),
         "writes_disabled" | "ddl_disabled" => (
             "stop",
             "This database does not accept this kind of change from anyone. Do not retry.",
@@ -162,14 +172,20 @@ fn deciding<'a>(
     issues: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Option<(&'a str, &'a str)> {
     // `min_by_key` keeps the first of equals, which is the guard's own order.
-    issues
-        .into_iter()
-        .min_by_key(|(code, message)| rank(for_issue(code, message).action))
+    // A schema change on MySQL decides before any other stop: whatever else
+    // is refused, and whatever a policy or access allows, it never runs.
+    issues.into_iter().min_by_key(|(code, message)| {
+        (
+            *code != "mysql_schema_change",
+            rank(for_issue(code, message).action),
+        )
+    })
 }
 
 /// Of several blocking issues, the one whose fix is the hardest stop wins:
-/// `stop`, then `ask_owner`, then the rest in the guard's order. Otherwise an
-/// agent is told to repair one thing and is then refused for another.
+/// `mysql_schema_change`, then `stop`, then `ask_owner`, then the rest in the
+/// guard's order. Otherwise an agent is told to repair one thing and is then
+/// refused for another.
 pub fn strongest<'a>(issues: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Fix> {
     deciding(issues).map(|(code, message)| for_issue(code, message))
 }
@@ -417,7 +433,10 @@ pub fn preflight(analysis: &vda_guard::Analysis, asker: Asker) -> Preflight {
                 .as_ref()
                 .map_or("rewrite_sql", |lesson| lesson.action);
             let words = lesson.as_ref().map_or(message, |lesson| lesson.person);
-            if action != "rewrite_sql" {
+            // Who can help is a person who can change the policy or the
+            // access. For a schema change on MySQL nobody can: the SQL must
+            // change.
+            if action != "rewrite_sql" && code != "mysql_schema_change" {
                 let (action, label, who) = who_can_help(action, level, schema);
                 return step(
                     "blocked",
@@ -508,6 +527,10 @@ pub fn for_error(error: &ApiError) -> Fix {
             "propose_write",
             "The data changed after the approval, so the write did not run. Check the rows again, then call propose_write again if the change is still needed.",
         ),
+        ("approved_above_limit", _) => Fix::new(
+            "ask_owner",
+            "The write did not run, and the request is used up: it changes more rows than this database's row limit now allows. Tell your owner. Propose the write again only if they say the limit was raised, or propose a smaller change.",
+        ),
         ("outcome_unknown", _) => Fix::new(
             "stop",
             "Nobody knows whether the write ran. Do not ask for it again; tell your owner.",
@@ -592,14 +615,24 @@ pub fn for_error(error: &ApiError) -> Fix {
                 "stop",
                 "The query was cancelled by a person, or your access ended while it ran. Do not run it again. Tell your owner.",
             ),
+            // A refused privilege, by its code: the database refuses a column
+            // or table while the statement runs, so the message itself is
+            // usually hidden. The fix says what to do without repeating it.
             (crate::error::ErrorKind::Database, message)
-                if message.contains("permission denied") || message.contains("masked data") =>
+                if message.contains("permission denied")
+                    || error
+                        .database_code
+                        .is_some_and(|code| refused_privilege(&code.text())) =>
             {
                 Fix::new(
                     "rewrite_sql",
                     "The database does not let you read a table or column in this query. Call describe_table, name the columns you need instead of `*`, and leave out the ones marked protected.",
                 )
             }
+            (crate::error::ErrorKind::Database, crate::diagnostics::HIDDEN) => Fix::new(
+                "rewrite_sql",
+                "The database's message is hidden because it could contain protected values. Errors about names and syntax are shown, so this one is most likely about values: check the casts, comparisons and inserted values against the column types from describe_table, then correct the SQL.",
+            ),
             (crate::error::ErrorKind::Database, _) => Fix::new(
                 "rewrite_sql",
                 "The database reported an error. Check names and types with describe_table, then correct the SQL.",
@@ -640,6 +673,13 @@ pub fn for_error(error: &ApiError) -> Fix {
             ..Fix::new("retry_later", "The gateway could not finish this call. Try once more later.")
         },
     }
+}
+
+/// Codes of a refused privilege: PostgreSQL `insufficient_privilege`; MySQL
+/// table, column and database access denied. The two kinds of code never
+/// collide: SQLSTATEs have five characters, these MySQL numbers four.
+fn refused_privilege(code: &str) -> bool {
+    matches!(code, "42501" | "1142" | "1143" | "1044")
 }
 
 #[cfg(test)]
@@ -687,6 +727,38 @@ mod tests {
         );
         database.kind = crate::error::ErrorKind::Database;
         assert_eq!(for_error(&database).action, "rewrite_sql");
+        // A hidden message says why, and what the error is most likely about.
+        let mut hidden = ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "upstream",
+            crate::diagnostics::HIDDEN,
+        );
+        hidden.kind = crate::error::ErrorKind::Database;
+        let fix = for_error(&hidden);
+        assert_eq!(fix.action, "rewrite_sql");
+        assert!(
+            fix.hint.contains("hidden") && fix.hint.contains("values"),
+            "{}",
+            fix.hint
+        );
+        let mut denied = ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "upstream",
+            "permission denied for table customers",
+        );
+        denied.kind = crate::error::ErrorKind::Database;
+        assert!(for_error(&denied).hint.contains("does not let you read"));
+        // Hidden, but refused for a privilege: the code says so.
+        for code in ["42501", "1142", "1143", "1044"] {
+            let mut refused = hidden.clone();
+            refused.database_code = crate::error::DatabaseCode::new(code, false);
+            let fix = for_error(&refused);
+            assert!(fix.hint.contains("does not let you read"), "{code}");
+            assert!(!fix.hint.contains(crate::diagnostics::HIDDEN), "{code}");
+        }
+        let mut other = hidden.clone();
+        other.database_code = crate::error::DatabaseCode::new("22P02", false);
+        assert!(for_error(&other).hint.contains("most likely about values"));
         for (message, action) in [
             ("Query timed out", "rewrite_sql"),
             ("Target database unavailable", "retry_later"),
@@ -697,6 +769,7 @@ mod tests {
         for (code, action) in [
             ("approval_required", "propose_write"),
             ("effect_changed", "propose_write"),
+            ("approved_above_limit", "ask_owner"),
             ("outcome_unknown", "stop"),
             ("write_failed", "ask_owner"),
             ("approval_not_found", "fix_arguments"),
@@ -1142,5 +1215,46 @@ mod tests {
         );
         let all = text("SELECT id FROM users LIMIT ALL", pg);
         assert!(!all.contains("lowers"), "{all}");
+    }
+
+    #[test]
+    fn a_schema_change_on_mysql_decides_the_preflight_whatever_else_is_refused() {
+        use vda_guard::AccessLevel::{Admin, Read, Write};
+        for sql in [
+            "TRUNCATE t",
+            "CREATE TABLE t2 (id INT)",
+            // A nested write: writes_disabled would otherwise come first.
+            "CREATE TABLE t2 AS WITH d AS (DELETE FROM t WHERE id = 1 RETURNING id) SELECT id FROM d",
+            // Another statement's refusal comes first in the guard's order.
+            "UPDATE t SET n = 1 WHERE id = 1; TRUNCATE t",
+        ] {
+            for level in [Read, Write, Admin] {
+                for (allow_writes, allow_ddl) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let policy = vda_guard::GuardPolicy {
+                        allow_writes,
+                        allow_ddl,
+                        ..guard_policy()
+                    };
+                    let analysis =
+                        vda_guard::analyze(sql, vda_guard::Dialect::MySql, level, &policy);
+                    let shown = preflight(&analysis, asker(level));
+                    let case = format!("{sql} {level:?} writes={allow_writes} ddl={allow_ddl}");
+                    assert_eq!((shown.state, shown.action), ("blocked", "edit_sql"), "{case}");
+                    assert_eq!(shown.code.as_deref(), Some("mysql_schema_change"), "{case}");
+                    assert_eq!(shown.hint, MYSQL_SCHEMA_CHANGE, "{case}");
+                    // An agent is told to stop, for the same reason.
+                    let blocking = analysis
+                        .issues
+                        .iter()
+                        .filter(|issue| issue.severity == vda_guard::Severity::Block)
+                        .map(|issue| (issue.code.as_str(), issue.message.as_str()));
+                    let fix = strongest(blocking).unwrap();
+                    assert_eq!(fix.action, "stop", "{case}");
+                    assert!(fix.hint.starts_with("Schema changes cannot run"), "{case}");
+                }
+            }
+        }
     }
 }

@@ -2,10 +2,13 @@ FROM node:22-bookworm-slim AS web
 WORKDIR /app/web
 COPY web/package*.json ./
 RUN npm ci
-COPY docs/API.md docs/ARCHITECTURE.md /app/docs/
+# The console publishes the docs and their pictures (web/scripts/sync-docs.mjs).
+COPY docs/ /app/docs/
 COPY web/ ./
 RUN npm run build
 
+# The tag's own Rust (1.93) does not build anything: the image's rustup installs
+# the version in rust-toolchain.toml when cargo first runs.
 FROM rust:1.93-bookworm AS builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./

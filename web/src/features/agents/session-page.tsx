@@ -8,15 +8,17 @@ import { useResource } from '../../lib/query';
 import {
   ActorBadge,
   Button,
+  Duration,
   EnvBadge,
   ErrorPanel,
   Skeleton,
   SqlText,
   VerdictChip,
 } from '../../components/ui';
-import { ClockTime } from '../../components/ui/time';
-import { formatTime } from '../../lib/utils';
+import { ClockTime, RelativeTime } from '../../components/ui/time';
+import { formatTime } from '../../lib/time';
 import { verdictOfApproval, verdictOfStep } from '../../lib/verdict';
+import { latencyText } from '../../lib/utils';
 import {
   historyLink,
   approvalLink,
@@ -24,7 +26,7 @@ import {
   sessionState,
   toolText,
 } from '../../lib/sessions';
-import { InlineTime, useHidden, useSessionSteps } from './sessions';
+import { useHidden, useSessionSteps } from './sessions';
 import { PauseButton } from './pause';
 import {
   approvalText,
@@ -37,6 +39,10 @@ import {
   summarize,
   type TrailFilter,
 } from './session-trail';
+import { isMissing } from '../../lib/missing';
+import { MissingPage } from '../../components/not-found';
+import { ApprovalBadge } from '../approvals/request-state';
+import { usePageTitle } from '../../lib/page-title';
 
 const FILTERS: readonly TrailFilter[] = [
   'all',
@@ -49,13 +55,6 @@ const FILTERS: readonly TrailFilter[] = [
 ];
 const filterOf = (value: string | null): TrailFilter =>
   FILTERS.find((filter) => filter === value) ?? 'all';
-
-/** A missing or invisible agent or session: the server says 404, or 400 for
- * an id that is not one. */
-const isMissing = (error: unknown) => {
-  const status = (error as { status?: number } | null)?.status;
-  return status === 404 || status === 400;
-};
 
 /** One agent session on a page of its own: a decision trail of every call. */
 export function SessionPage() {
@@ -72,11 +71,13 @@ export function SessionPage() {
     encodeURIComponent(sessionId),
     paused,
   );
-  if (
-    (agent.error && isMissing(agent.error)) ||
-    (steps.error && !steps.data && isMissing(steps.error))
-  )
-    return <SessionMissing />;
+  const missing =
+    (!!agent.error && isMissing(agent.error)) ||
+    (!!steps.error && !steps.data && isMissing(steps.error));
+  usePageTitle(
+    !missing && agent.data ? `Session · ${agent.data.name} · Agents` : null,
+  );
+  if (missing) return <SessionMissing />;
   if (agent.error && !agent.data)
     return (
       <ErrorPanel error={agent.error} retry={() => void agent.refetch()} />
@@ -102,17 +103,17 @@ function SessionMissing() {
   return (
     <div className="trail-page">
       <Crumbs />
-      {/* The page's own heading: a page that is not there is still a page. */}
-      <section className="empty trail-missing" aria-labelledby="trail-missing">
-        <h1 id="trail-missing">Session not found</h1>
-        <p>
-          It may have been deleted with its agent or after the retention time,
-          or you may not be able to see this agent.
-        </p>
-        <Link className="button primary" to="/agents">
-          Back to agents
-        </Link>
-      </section>
+      <MissingPage
+        title="Session not found"
+        action={
+          <Link className="button primary" to="/agents">
+            Back to agents
+          </Link>
+        }
+      >
+        It may have been deleted with its agent or after the retention time, or
+        you may not be able to see this agent.
+      </MissingPage>
     </div>
   );
 }
@@ -190,7 +191,7 @@ function SessionTrail({
           </div>
           {session && (
             <p className="trail-times">
-              Last step <InlineTime value={session.last_step_at} />.{' '}
+              Last step <RelativeTime value={session.last_step_at} sentence />.{' '}
               {session.steps.toLocaleString('en')}{' '}
               {session.steps === 1 ? 'step' : 'steps'},{' '}
               {session.refusals.toLocaleString('en')} refused.
@@ -481,7 +482,10 @@ export function StepRow({
   const reason = reasonText(step);
   const history = historyLink(step),
     requestLink = approvalLink(step);
-  const requestVerdict = approval ? verdictOfApproval(approval) : undefined;
+  // Only a waiting request is the gate's (Held); a decided one has its own
+  // outcome, never the guard's Allowed or Blocked.
+  const requestVerdict =
+    approval === 'pending' ? verdictOfApproval(approval) : undefined;
   return (
     <li
       className="trail-step"
@@ -536,7 +540,11 @@ export function StepRow({
               {step.row_count !== null && (
                 <span>{rowsText(step.row_count)} returned</span>
               )}
-              <span>{step.elapsed_ms.toLocaleString('en')} ms</span>
+              {latencyText(step.elapsed_ms) && (
+                <span>
+                  <Duration ms={step.elapsed_ms} />
+                </span>
+              )}
             </p>
           )}
         </div>
@@ -591,7 +599,7 @@ export function StepRow({
                 label={approvalText[approval]}
               />
             ) : (
-              <span className="muted">{approvalText[approval]}</span>
+              <ApprovalBadge status={approval} label={approvalText[approval]} />
             )}
           </p>
         )}
