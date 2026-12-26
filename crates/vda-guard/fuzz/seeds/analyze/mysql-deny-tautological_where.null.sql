@@ -1,0 +1,1 @@
+DELETE FROM shop.x WHERE (1 IS NOT NULL) IS TRUE AND (`id`) = id

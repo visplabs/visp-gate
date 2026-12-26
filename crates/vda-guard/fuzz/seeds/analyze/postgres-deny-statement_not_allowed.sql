@@ -1,0 +1,1 @@
+COPY (SELECT id FROM shop.x) TO STDOUT

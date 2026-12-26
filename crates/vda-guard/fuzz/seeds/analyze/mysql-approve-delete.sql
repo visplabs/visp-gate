@@ -1,0 +1,1 @@
+DELETE FROM shop.x WHERE id > 5 ORDER BY id LIMIT 3

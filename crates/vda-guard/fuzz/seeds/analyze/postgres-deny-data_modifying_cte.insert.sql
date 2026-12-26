@@ -1,0 +1,1 @@
+INSERT INTO shop.y WITH d AS (DELETE FROM shop.x WHERE id = 1 RETURNING id) SELECT id FROM d

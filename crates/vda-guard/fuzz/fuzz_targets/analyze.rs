@@ -1,7 +1,7 @@
 //! libFuzzer target: the guard must never panic, must be deterministic, and
 //! must never return SQL to run for a statement it denied.
 //!
-//! Run with `cargo +nightly fuzz run analyze` from `crates/vda-guard`.
+//! `docs/DEVELOPMENT.md` says how to run it from the SQL in `fuzz/seeds`.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

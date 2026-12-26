@@ -1,0 +1,1 @@
+SELECT id FROM shop.x FOR KEY SHARE

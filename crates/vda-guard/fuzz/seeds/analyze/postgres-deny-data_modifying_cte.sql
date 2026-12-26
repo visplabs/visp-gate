@@ -1,0 +1,1 @@
+WITH gone AS (DELETE FROM shop.x WHERE id = 2 RETURNING *) SELECT * FROM gone

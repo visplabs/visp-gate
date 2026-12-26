@@ -1,0 +1,1 @@
+GRANT SELECT ON shop.x TO y

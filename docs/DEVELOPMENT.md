@@ -224,10 +224,27 @@ toolchain and `cargo-fuzz`, built from source with
 `cargo install cargo-fuzz`:
 
 ```sh
-cd crates/vda-guard && cargo +nightly fuzz run analyze -- -max_total_time=600
+cd crates/vda-guard
+mkdir -p fuzz/corpus/analyze
+cargo +nightly fuzz run analyze fuzz/corpus/analyze fuzz/seeds/analyze -- -max_total_time=600
 ```
+
+It starts from the SQL in `fuzz/seeds/analyze`, one statement a file, and keeps
+what it finds in `fuzz/corpus/analyze`, which git ignores. Keep the two folders
+in this order: libFuzzer writes to the first. The name of a seed says what the
+guard answers, and `cargo test` checks it. Write table names with a schema
+(`shop.orders`): the fuzz policy blocks `audit.*`, so the guard denies every
+name without one.
 
 A prebuilt `cargo-fuzz` for Linux builds for musl by default, which fails. With
 one, add `--target x86_64-unknown-linux-gnu` before `analyze`, as CI does.
+
+The log of the weekly run is public, so it never shows what the fuzzer found.
+It shows build errors, and otherwise only that the run failed. To look for the
+cause, run the command above on your own machine. Each run tries different
+input, so it may need a longer `-max_total_time` or several runs. The input that
+failed is then in `fuzz/artifacts/analyze`. It may be a way past the guard: do
+not put it in an issue, a pull request or a commit. Report it as
+[SECURITY.md](../SECURITY.md) describes.
 
 An advisory may be ignored in `deny.toml` only with a written reason.

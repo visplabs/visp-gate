@@ -1,0 +1,1 @@
+CREATE TABLE shop.y AS SELECT id FROM shop.x

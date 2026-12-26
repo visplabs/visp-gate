@@ -1,0 +1,1 @@
+SELECT * FROM shop.x CROSS JOIN LATERAL ts_stat('SELECT 1')

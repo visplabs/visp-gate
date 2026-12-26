@@ -1,0 +1,1 @@
+SELECT id FROM shop.orders LIMIT ALL OFFSET 5
