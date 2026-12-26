@@ -3,11 +3,13 @@
 //!
 //! This is the stable-toolchain companion of the libFuzzer target in
 //! `fuzz/`. It runs on every `cargo test`; the fuzz target runs on a schedule.
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 #[path = "support/invariants.rs"]
 mod invariants;
 
-use invariants::check;
+use invariants::{check, policy};
+use vda_guard::{analyze, AccessLevel, Dialect, Verdict};
 
 const SEEDS: &[&str] = &[
     "SELECT id, name FROM users WHERE id = 42 ORDER BY id LIMIT 10",
@@ -128,4 +130,39 @@ fn guard_survives_mutated_sql() {
     for _ in 0..20_000 {
         check(&mutate(&mut rng));
     }
+}
+
+/// The fuzzer starts from `fuzz/seeds/analyze`. A seed that no longer parses
+/// would weaken it silently, so each file name says what the guard answers:
+/// `<dialect>-allow-<name>`, `<dialect>-approve-<name>` or
+/// `<dialect>-deny-<issue code>`, with `.<name>` after a code used twice.
+#[test]
+fn fuzz_seeds_reach_the_rule_they_name() {
+    let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/seeds/analyze");
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(seeds).unwrap() {
+        let path = entry.unwrap().path();
+        let file = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        let sql = std::fs::read_to_string(&path).unwrap();
+        let (dialect, rest) = file.split_once('-').unwrap();
+        let (verdict, rule) = rest.split_once('-').unwrap();
+        let parser = match dialect {
+            "postgres" => Dialect::Postgres,
+            "mysql" => Dialect::MySql,
+            _ => panic!("{file}: unknown dialect"),
+        };
+        let a = analyze(&sql, parser, AccessLevel::Admin, &policy());
+        let expected = match verdict {
+            "allow" => a.verdict == Verdict::Allow,
+            "approve" => a.verdict == Verdict::RequiresApproval,
+            _ => {
+                let code = rule.split('.').next().unwrap();
+                assert_ne!(code, "parse_error", "{file}: it must parse");
+                a.verdict == Verdict::Deny && a.issues.iter().any(|i| i.code == code)
+            }
+        };
+        assert!(expected, "{file}: {a:?}");
+        seen.insert(format!("{dialect}-{verdict}"));
+    }
+    assert_eq!(seen.len(), 6, "a dialect lost a verdict: {seen:?}");
 }

@@ -1,0 +1,1 @@
+EXPLAIN (VERBOSE, COSTS false) DELETE FROM shop.orders WHERE id = 1

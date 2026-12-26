@@ -1,0 +1,1 @@
+EXPLAIN ANALYSE UPDATE shop.x SET a = 1 WHERE id = 1

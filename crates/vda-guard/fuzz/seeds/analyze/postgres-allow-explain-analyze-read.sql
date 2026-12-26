@@ -1,0 +1,1 @@
+EXPLAIN (ANALYSE) SELECT id FROM shop.orders

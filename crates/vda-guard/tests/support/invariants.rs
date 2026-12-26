@@ -4,14 +4,18 @@
 
 use vda_guard::{analyze, AccessLevel, Dialect, GuardPolicy, Verdict};
 
-pub fn check(sql: &str) {
-    let policy = GuardPolicy {
+pub fn policy() -> GuardPolicy {
+    GuardPolicy {
         max_rows: 100,
         allow_writes: true,
         require_approval_for_writes: true,
         allow_ddl: false,
         blocked_tables: vec!["public.users".into(), "audit.*".into()],
-    };
+    }
+}
+
+pub fn check(sql: &str) {
+    let policy = policy();
     for dialect in [Dialect::Postgres, Dialect::MySql] {
         for level in [AccessLevel::Read, AccessLevel::Admin] {
             let first = analyze(sql, dialect, level, &policy);

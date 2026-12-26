@@ -18,7 +18,11 @@ jobs:
       # return SQL to run for a statement it denied.
       # The prebuilt cargo-fuzz is a musl binary and builds for its own target
       # by default. AddressSanitizer needs the gnu one, so name it.
-      - run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu analyze -- -max_total_time=600 -max_len=4096
+      # libFuzzer writes what it finds to the first folder and only reads the
+      # second, the committed SQL it starts from.
+      - run: |
+          mkdir -p fuzz/corpus/analyze
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu analyze fuzz/corpus/analyze fuzz/seeds/analyze -- -max_total_time=600 -max_len=4096
         working-directory: crates/vda-guard
       - uses: actions/upload-artifact@v4
         if: failure()

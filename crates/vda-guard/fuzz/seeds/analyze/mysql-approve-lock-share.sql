@@ -1,0 +1,1 @@
+SELECT id FROM shop.x WHERE id = 1 FOR SHARE

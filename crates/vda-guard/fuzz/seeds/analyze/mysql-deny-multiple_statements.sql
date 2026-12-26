@@ -1,0 +1,1 @@
+DELETE FROM shop.x WHERE id = 1; SELECT 1;
