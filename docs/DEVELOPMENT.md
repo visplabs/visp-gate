@@ -220,10 +220,14 @@ CI runs every check below; run them locally before you push.
 
 The SQL guard also has a libFuzzer target that runs weekly in CI
 (`.github/workflows/fuzz.yml`). To run it locally you need the nightly
-toolchain and `cargo-fuzz`:
+toolchain and `cargo-fuzz`, built from source with
+`cargo install cargo-fuzz`:
 
 ```sh
 cd crates/vda-guard && cargo +nightly fuzz run analyze -- -max_total_time=600
 ```
+
+A prebuilt `cargo-fuzz` for Linux builds for musl by default, which fails. With
+one, add `--target x86_64-unknown-linux-gnu` before `analyze`, as CI does.
 
 An advisory may be ignored in `deny.toml` only with a written reason.
