@@ -332,16 +332,11 @@ async fn an_answer_that_is_not_http_or_has_a_huge_head_is_a_protocol_failure() {
             .await;
         assert_eq!(outcome, Err(Failure::Protocol));
     }
-    // Nothing listens there.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Nothing listens on port 1. The port of a listener that was just closed
+    // is not safe here: the `openssl` that another test starts can hold a copy
+    // of the listener for a moment, and the port then still answers.
     let outcome = sender
-        .send(
-            &format!("http://127.0.0.1:{port}/hook"),
-            &[],
-            b"{}".to_vec(),
-        )
+        .send("http://127.0.0.1:1/hook", &[], b"{}".to_vec())
         .await;
     assert_eq!(outcome, Err(Failure::Connect));
 }
