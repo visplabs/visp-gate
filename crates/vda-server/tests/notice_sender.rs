@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpSocket},
 };
 use tokio_rustls::rustls::{
     self,
@@ -332,10 +332,12 @@ async fn an_answer_that_is_not_http_or_has_a_huge_head_is_a_protocol_failure() {
             .await;
         assert_eq!(outcome, Err(Failure::Protocol));
     }
-    // Nothing listens there.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Nothing listens there: the port is taken but refuses connections. A
+    // closed listener is not enough. The `openssl` that another test starts can
+    // hold a copy of it for a moment, and the port then still answers.
+    let reserved = TcpSocket::new_v4().unwrap();
+    reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = reserved.local_addr().unwrap().port();
     let outcome = sender
         .send(
             &format!("http://127.0.0.1:{port}/hook"),
