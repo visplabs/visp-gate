@@ -134,7 +134,7 @@ jobs:
           docker compose -f deploy/demo/docker-compose.yml config -q
           image=$(sed -n 's|^    image: \(ghcr.io/.*/visp-gate:.*\)$|\1|p' deploy/demo/docker-compose.yml)
           echo "image=$image" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       # Loaded under the name the demo files use, so the demo below runs this
       # build and pulls nothing of the gateway.
       - uses: docker/build-push-action@v6
